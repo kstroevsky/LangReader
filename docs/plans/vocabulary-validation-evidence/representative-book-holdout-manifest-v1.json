@@ -1360,7 +1360,7 @@
   "goldMustFreezeBeforeCheckpointOutputs": true,
   "protocolVersion": "representative-book-validation-v1",
   "samplingPolicies": {
-    "ordinaryOccurrence": "representative-book-ordinary-occurrence-v1",
+    "ordinaryOccurrence": "representative-book-ordinary-occurrence-v2",
     "representative": "representative-book-representative-v2"
   },
   "samplingPolicy": "representative-book-representative-v2",

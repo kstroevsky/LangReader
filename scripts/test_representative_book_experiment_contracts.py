@@ -113,7 +113,7 @@ def test_gold_freeze_contract() -> None:
         "protocolVersion": "self-test",
         "checkpoints": {"A": "a", "B": "b", "C": "c"},
         "samplingPolicies": {
-            "ordinaryOccurrence": "representative-book-ordinary-occurrence-v1",
+            "ordinaryOccurrence": "representative-book-ordinary-occurrence-v2",
             "representative": "representative-book-representative-v2",
             "developmentChallenge": "representative-book-challenge-v3",
         },
@@ -131,7 +131,7 @@ def test_gold_freeze_contract() -> None:
     base = {
         "schemaVersion": 3,
         "panel": "ordinaryOccurrence",
-        "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v1",
+        "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v2",
         "sampledTextSHA256": "b" * 64,
         "source": {
             "alias": "book",
@@ -265,7 +265,7 @@ def test_confirmatory_bundle_panel_binding() -> None:
         "sourceSHA256": "a" * 64,
         "annotationSHA256": "b" * 64,
         "sampledTextSHA256": "c" * 64,
-        "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v1",
+        "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v2",
     }
     freeze = {
         "status": "frozen",
@@ -279,7 +279,7 @@ def test_confirmatory_bundle_panel_binding() -> None:
             "representative": "2" * 64,
         },
         "samplingPolicies": {
-            "ordinaryOccurrence": "representative-book-ordinary-occurrence-v1",
+            "ordinaryOccurrence": "representative-book-ordinary-occurrence-v2",
             "representative": "representative-book-representative-v2",
         },
         "documents": [
@@ -316,7 +316,7 @@ def test_confirmatory_freeze_cli() -> None:
         "protocolVersion": "self-test",
         "checkpoints": checkpoints,
         "samplingPolicies": {
-            "ordinaryOccurrence": "representative-book-ordinary-occurrence-v1",
+            "ordinaryOccurrence": "representative-book-ordinary-occurrence-v2",
             "representative": "representative-book-representative-v2",
         },
         "documents": [

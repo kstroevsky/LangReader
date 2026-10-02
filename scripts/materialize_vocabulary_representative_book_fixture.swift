@@ -17,6 +17,7 @@ private struct AnnotationTemplate: Decodable {
         let sourceUnitKind: String?
         let sourceUnitCount: Int?
         let sampledUnitNumbers: [Int]?
+        let sampledWindows: [RepresentativeBookSourceWindow]?
     }
 
     struct Anchor: Decodable {
@@ -252,7 +253,8 @@ private func schemaV2Texts(template: AnnotationTemplate, sourceURL: URL) throws 
             sourceURL: sourceURL,
             sourceUnitKind: sourceUnitKind,
             sourceUnitCount: sourceUnitCount,
-            unitNumbers: sampledUnitNumbers
+            unitNumbers: sampledUnitNumbers,
+            windows: template.source.sampledWindows
         )
     } catch {
         throw MaterializeError.invalid("\(error)")
@@ -332,7 +334,8 @@ private func selfTest() throws {
         sampledPageNumbers: [1],
         sourceUnitKind: nil,
         sourceUnitCount: nil,
-        sampledUnitNumbers: nil
+        sampledUnitNumbers: nil,
+        sampledWindows: nil
     )
     let occurrences = [
         AnnotationTemplate.Occurrence(

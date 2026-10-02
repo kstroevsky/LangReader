@@ -1,0 +1,106 @@
+{
+  "schemaVersion": 1,
+  "status": "candidate-generation-only",
+  "protocolVersion": "representative-book-validation-v1",
+  "containsExtractedProse": false,
+  "annotationCompleted": false,
+  "checkpointPredictionsRun": false,
+  "holdoutPredictionsRun": false,
+  "pilotPurpose": "Exercise prediction-independent ordinary-window generation and estimate annotation volume across English, German, PDF, and EPUB before freezing any budget.",
+  "supersededUnboundedPilot": {
+    "policyVersion": "representative-book-ordinary-occurrence-v1",
+    "disposition": "rejected-before-annotation",
+    "reason": "The source-unit population was not bounded: four selected EPUB units yielded 4050 English and 4503 German scoring occurrences. One selected English PDF had no PDFKit-readable text and remains an extraction outcome rather than being silently replaced.",
+    "observedScoringOccurrenceCounts": {
+      "de-epub": 4503,
+      "de-pdf": 768,
+      "en-epub": 4050,
+      "en-pdf": null
+    }
+  },
+  "boundedPilot": {
+    "policyVersion": "representative-book-ordinary-occurrence-v2",
+    "parameters": {
+      "ordinaryWindowMaximumUTF16Length": 800,
+      "sampledSourceUnitsPerDocument": 4,
+      "reconciliationMaximumAnchors": 12,
+      "maximumOccurrencesPerReconciliationAnchor": 6
+    },
+    "budgetStatus": "development-observation-not-frozen",
+    "documents": [
+      {
+        "alias": "pilot-v2-en-pdf",
+        "documentID": "8204b437568091ae",
+        "documentFormat": "pdf",
+        "language": "en",
+        "sourceSHA256": "03887b2ef47a051c5335228129e87eb92cdea7640bbbe892d6b5f419acd377ec",
+        "sampledTextSHA256": "f5db7e2b6c551e563d78e40d7068b8ce279ce8ea4283437252ce7ef2f9cc88d7",
+        "sampledUnitNumbers": [28, 37, 109, 120],
+        "ordinaryOccurrenceCount": 621,
+        "reconciliationOccurrenceCount": 50,
+        "challengeOccurrenceCount": 60,
+        "sampledWindows": [
+          {"sourceUnitNumber": 28, "sourceUnitUTF16Length": 2659, "utf16Location": 718, "utf16Length": 791},
+          {"sourceUnitNumber": 37, "sourceUnitUTF16Length": 3740, "utf16Location": 930, "utf16Length": 795},
+          {"sourceUnitNumber": 109, "sourceUnitUTF16Length": 2347, "utf16Location": 883, "utf16Length": 793},
+          {"sourceUnitNumber": 120, "sourceUnitUTF16Length": 1599, "utf16Location": 296, "utf16Length": 792}
+        ]
+      },
+      {
+        "alias": "pilot-v2-en-epub",
+        "documentID": "9836952acaddea20",
+        "documentFormat": "epub",
+        "language": "en",
+        "sourceSHA256": "17f31e13af2e7d4112ed4499838f0b4480913bce0474a8c10203d44a4aaf38f4",
+        "sampledTextSHA256": "f5b1a8924b38d73861fc7ce83c2ec9f38922825df74eedeefc8a268f2e1e243c",
+        "sampledUnitNumbers": [6, 9, 33, 40],
+        "ordinaryOccurrenceCount": 564,
+        "reconciliationOccurrenceCount": 50,
+        "challengeOccurrenceCount": 59,
+        "sampledWindows": [
+          {"sourceUnitNumber": 6, "sourceUnitUTF16Length": 8000, "utf16Location": 4001, "utf16Length": 789},
+          {"sourceUnitNumber": 9, "sourceUnitUTF16Length": 8000, "utf16Location": 3401, "utf16Length": 794},
+          {"sourceUnitNumber": 33, "sourceUnitUTF16Length": 6036, "utf16Location": 2825, "utf16Length": 791},
+          {"sourceUnitNumber": 40, "sourceUnitUTF16Length": 8000, "utf16Location": 1349, "utf16Length": 789}
+        ]
+      },
+      {
+        "alias": "pilot-v2-de-pdf",
+        "documentID": "e1cb18f0db4d78f4",
+        "documentFormat": "pdf",
+        "language": "de",
+        "sourceSHA256": "030a28bc2e3ff8cbb3f242def0db11ecfb4328e0104c36f96aa8522809421d50",
+        "sampledTextSHA256": "acb2199fb459c475dc9f04de788b9753bb43581401357b55ae4f55bbbc80134f",
+        "sampledUnitNumbers": [87, 131, 151, 225],
+        "ordinaryOccurrenceCount": 483,
+        "reconciliationOccurrenceCount": 35,
+        "challengeOccurrenceCount": 44,
+        "sampledWindows": [
+          {"sourceUnitNumber": 87, "sourceUnitUTF16Length": 1292, "utf16Location": 106, "utf16Length": 790},
+          {"sourceUnitNumber": 131, "sourceUnitUTF16Length": 1265, "utf16Location": 99, "utf16Length": 790},
+          {"sourceUnitNumber": 151, "sourceUnitUTF16Length": 1507, "utf16Location": 182, "utf16Length": 798},
+          {"sourceUnitNumber": 225, "sourceUnitUTF16Length": 1659, "utf16Location": 345, "utf16Length": 794}
+        ]
+      },
+      {
+        "alias": "pilot-v2-de-epub",
+        "documentID": "c2866686aa29c16b",
+        "documentFormat": "epub",
+        "language": "de",
+        "sourceSHA256": "79beef36313e1dd8b8a098e3ecc072cb34e9bf0733d1740a6b046027c7f7ad0f",
+        "sampledTextSHA256": "2d114aee00b062240cc028f17b2d5943efcd21ea96e627c788b3f2548abd4b1b",
+        "sampledUnitNumbers": [4, 14, 45, 54],
+        "ordinaryOccurrenceCount": 530,
+        "reconciliationOccurrenceCount": 52,
+        "challengeOccurrenceCount": 60,
+        "sampledWindows": [
+          {"sourceUnitNumber": 4, "sourceUnitUTF16Length": 8000, "utf16Location": 6048, "utf16Length": 789},
+          {"sourceUnitNumber": 14, "sourceUnitUTF16Length": 8000, "utf16Location": 1582, "utf16Length": 796},
+          {"sourceUnitNumber": 45, "sourceUnitUTF16Length": 8000, "utf16Location": 1066, "utf16Length": 784},
+          {"sourceUnitNumber": 54, "sourceUnitUTF16Length": 1481, "utf16Location": 655, "utf16Length": 788}
+        ]
+      }
+    ]
+  },
+  "interpretation": "Bounded v2 removes the order-of-magnitude EPUB annotation explosion and exercises all four language/format cells. The observed 483-621 ordinary occurrences per four-window document still requires human timing and rejection-rate measurement before any full-corpus annotation budget, support minimum, or confirmatory policy can be frozen."
+}

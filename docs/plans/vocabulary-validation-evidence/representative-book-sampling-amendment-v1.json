@@ -8,8 +8,8 @@
   "confirmatoryExecutionAuthorized": false,
   "panels": {
     "ordinaryOccurrence": {
-      "policyVersion": "representative-book-ordinary-occurrence-v1",
-      "selection": "Seeded outcome-independent source-unit sampling followed by exhaustive retention of every eligible lexical token inside each selected scoring unit.",
+      "policyVersion": "representative-book-ordinary-occurrence-v2",
+      "selection": "Seeded outcome-independent source-unit sampling and bounded deterministic UTF-16 windows followed by exhaustive retention of every eligible lexical token inside each selected scoring window.",
       "estimand": "Lexical correctness, abstention, and exact-range missing/extra output on the frozen ordinary-occurrence sample, including singleton surfaces and varied inflections."
     },
     "representative": {

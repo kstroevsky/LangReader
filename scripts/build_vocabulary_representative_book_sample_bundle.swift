@@ -11,6 +11,7 @@ private struct AnnotationTemplate: Decodable {
         let sourceUnitKind: String
         let sourceUnitCount: Int
         let sampledUnitNumbers: [Int]
+        let sampledWindows: [RepresentativeBookSourceWindow]?
     }
 
     let schemaVersion: Int
@@ -85,7 +86,8 @@ private enum RepresentativeBookSampleBundleCLI {
                 sourceURL: sourceURL,
                 sourceUnitKind: annotation.source.sourceUnitKind,
                 sourceUnitCount: annotation.source.sourceUnitCount,
-                unitNumbers: annotation.source.sampledUnitNumbers
+                unitNumbers: annotation.source.sampledUnitNumbers,
+                windows: annotation.source.sampledWindows
             )
             let joined = texts.joined(separator: "\n\u{001E}\n")
             guard sha256(Data(joined.utf8)) == annotation.sampledTextSHA256 else {

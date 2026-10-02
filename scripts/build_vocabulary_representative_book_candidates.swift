@@ -5,7 +5,8 @@ import NaturalLanguage
 
 private let challengePolicyVersion = "representative-book-challenge-v3"
 private let representativePolicyVersion = "representative-book-representative-v2"
-private let ordinaryOccurrencePolicyVersion = "representative-book-ordinary-occurrence-v1"
+private let ordinaryOccurrencePolicyVersion = "representative-book-ordinary-occurrence-v2"
+private let defaultOrdinaryWindowUTF16Length = 800
 
 private enum CandidatePanel: String, Codable {
     case challenge
@@ -28,6 +29,8 @@ private struct SourceDescriptor: Codable {
     let sampledUnitSelectionProbability: Double
     let unitSelectionPolicy: String
     let unitSelectionSeed: String?
+    let sampledWindows: [RepresentativeBookSourceWindow]?
+    let ordinaryWindowMaximumUTF16Length: Int?
     let sampledCharacterCount: Int
     let sampledTokenCount: Int
 }
@@ -122,7 +125,7 @@ private enum ToolError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--max-anchors <n>] [--max-occurrences <n>] | --self-test"
+            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--ordinary-window-utf16-length <n>] [--max-anchors <n>] [--max-occurrences <n>] | --self-test"
         case .invalid(let message):
             return message
         }
@@ -139,6 +142,7 @@ private struct Options {
     let panel: CandidatePanel
     let dataRole: String
     let sampleUnits: Int
+    let ordinaryWindowUTF16Length: Int
     let maxAnchors: Int
     let maxOccurrences: Int
 }
@@ -438,10 +442,19 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
     }
 
     let sampleUnits = Int(values["--sample-units"] ?? values["--sample-pages"] ?? "32") ?? 0
+    let ordinaryWindowUTF16Length = Int(
+        values["--ordinary-window-utf16-length"]
+            ?? String(defaultOrdinaryWindowUTF16Length)
+    ) ?? 0
     let maxAnchors = Int(values["--max-anchors"] ?? "80") ?? 0
     let maxOccurrences = Int(values["--max-occurrences"] ?? "12") ?? 0
-    guard sampleUnits > 0, maxAnchors > 0, maxOccurrences > 0 else {
-        throw ToolError.invalid("sample-units, max-anchors, and max-occurrences must be positive")
+    guard sampleUnits > 0,
+          ordinaryWindowUTF16Length > 0,
+          maxAnchors > 0,
+          maxOccurrences > 0 else {
+        throw ToolError.invalid(
+            "sample-units, ordinary-window-utf16-length, max-anchors, and max-occurrences must be positive"
+        )
     }
     guard !alias.isEmpty,
           alias.allSatisfy({ $0.isLowercase || $0.isNumber || $0 == "-" }) else {
@@ -461,6 +474,7 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
         panel: panel,
         dataRole: dataRole,
         sampleUnits: sampleUnits,
+        ordinaryWindowUTF16Length: ordinaryWindowUTF16Length,
         maxAnchors: maxAnchors,
         maxOccurrences: maxOccurrences
     )
@@ -485,16 +499,36 @@ private func build(_ options: Options) throws {
     let ordinarySelectionSeed = options.panel == .ordinaryOccurrence
         ? "\(ordinaryOccurrencePolicyVersion)|\(options.alias)"
         : nil
-    let sample = try RepresentativeBookSourceSupport.sample(
+    let sourceSample = try RepresentativeBookSourceSupport.sample(
         sourceURL: options.source,
         requestedCount: options.sampleUnits,
         selectionSeed: ordinarySelectionSeed
     )
+    let sampledWindows: [RepresentativeBookSourceWindow]?
+    let sampledTexts: [String]
+    if let ordinarySelectionSeed {
+        let values = try zip(
+            sourceSample.sampledUnitNumbers,
+            sourceSample.sampledTexts
+        ).map { unitNumber, text in
+            try RepresentativeBookSourceSupport.deterministicWindow(
+                text: text,
+                sourceUnitNumber: unitNumber,
+                maximumUTF16Length: options.ordinaryWindowUTF16Length,
+                selectionSeed: ordinarySelectionSeed
+            )
+        }
+        sampledWindows = values.map(\.window)
+        sampledTexts = values.map(\.text)
+    } else {
+        sampledWindows = nil
+        sampledTexts = sourceSample.sampledTexts
+    }
     let language = NLLanguage(rawValue: options.languageCode)
     var occurrences: [RawOccurrence] = []
-    for (sampledUnitIndex, text) in sample.sampledTexts.enumerated() {
+    for (sampledUnitIndex, text) in sampledTexts.enumerated() {
         occurrences.append(contentsOf: rawOccurrences(
-            sourceUnitNumber: sample.sampledUnitNumbers[sampledUnitIndex],
+            sourceUnitNumber: sourceSample.sampledUnitNumbers[sampledUnitIndex],
             sampledUnitIndex: sampledUnitIndex,
             text: text,
             language: language,
@@ -513,7 +547,7 @@ private func build(_ options: Options) throws {
     }
 
     let sourceData = try Data(contentsOf: options.source)
-    let sampledText = sample.sampledTexts.joined(separator: "\n\u{001E}\n")
+    let sampledText = sampledTexts.joined(separator: "\n\u{001E}\n")
     let sampledTextSHA256 = sha256(Data(sampledText.utf8))
     let policyVersion: String
     switch options.panel {
@@ -530,17 +564,21 @@ private func build(_ options: Options) throws {
         sourceSHA256: sha256(sourceData),
         languageCode: options.languageCode,
         genre: options.genre,
-        documentFormat: sample.documentFormat,
+        documentFormat: sourceSample.documentFormat,
         dataRole: options.dataRole,
-        sourceUnitKind: sample.sourceUnitKind,
-        sourceUnitCount: sample.sourceUnitCount,
-        eligibleSourceUnitCount: sample.eligibleSourceUnitCount,
-        sampledUnitNumbers: sample.sampledUnitNumbers,
-        sampledUnitSelectionProbability: Double(sample.sampledUnitNumbers.count)
-            / Double(sample.eligibleSourceUnitCount),
-        unitSelectionPolicy: sample.unitSelectionPolicy,
+        sourceUnitKind: sourceSample.sourceUnitKind,
+        sourceUnitCount: sourceSample.sourceUnitCount,
+        eligibleSourceUnitCount: sourceSample.eligibleSourceUnitCount,
+        sampledUnitNumbers: sourceSample.sampledUnitNumbers,
+        sampledUnitSelectionProbability: Double(sourceSample.sampledUnitNumbers.count)
+            / Double(sourceSample.eligibleSourceUnitCount),
+        unitSelectionPolicy: sourceSample.unitSelectionPolicy,
         unitSelectionSeed: ordinarySelectionSeed,
-        sampledCharacterCount: sample.sampledTexts.reduce(0) { $0 + $1.count },
+        sampledWindows: sampledWindows,
+        ordinaryWindowMaximumUTF16Length: options.panel == .ordinaryOccurrence
+            ? options.ordinaryWindowUTF16Length
+            : nil,
+        sampledCharacterCount: sampledTexts.reduce(0) { $0 + $1.count },
         sampledTokenCount: occurrences.count
     )
     let template = AnnotationTemplate(
@@ -602,6 +640,42 @@ private func selfTest() throws {
             selectionSeed: "ordinary-self-test"
           ) else {
         throw ToolError.invalid("seeded ordinary-occurrence unit sampling is not deterministic")
+    }
+    let sourceWindowText = String(repeating: "prefix ", count: 80)
+        + "target words stay complete inside the selected window "
+        + String(repeating: "suffix ", count: 80)
+    let firstWindow = try RepresentativeBookSourceSupport.deterministicWindow(
+        text: sourceWindowText,
+        sourceUnitNumber: 7,
+        maximumUTF16Length: 160,
+        selectionSeed: "ordinary-window-self-test"
+    )
+    let secondWindow = try RepresentativeBookSourceSupport.deterministicWindow(
+        text: sourceWindowText,
+        sourceUnitNumber: 7,
+        maximumUTF16Length: 160,
+        selectionSeed: "ordinary-window-self-test"
+    )
+    let reconstructedWindow = try RepresentativeBookSourceSupport.windowText(
+        in: sourceWindowText,
+        window: firstWindow.window
+    )
+    guard firstWindow.window == secondWindow.window,
+          firstWindow.text == secondWindow.text,
+          reconstructedWindow == firstWindow.text,
+          firstWindow.window.utf16Length <= 160,
+          firstWindow.text.utf16.count == firstWindow.window.utf16Length,
+          !firstWindow.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw ToolError.invalid("ordinary-occurrence source-window selection changed")
+    }
+    let boundarylessWindow = try? RepresentativeBookSourceSupport.deterministicWindow(
+        text: String(repeating: "a", count: 1_000),
+        sourceUnitNumber: 8,
+        maximumUTF16Length: 160,
+        selectionSeed: "ordinary-window-self-test"
+    )
+    guard boundarylessWindow == nil else {
+        throw ToolError.invalid("ordinary-occurrence window accepted a partial boundaryless token")
     }
     guard canonicalToken("Record") == "record",
           canonicalToken("Fußgänger") == "fußgänger",

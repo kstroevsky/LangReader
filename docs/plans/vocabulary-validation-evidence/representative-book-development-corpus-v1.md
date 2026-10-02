@@ -19,10 +19,12 @@ The role split was made from source/cohort structure before checkpoint predictio
 Every development source may produce three distinct panels:
 
 - `representative-book-challenge-v3`: development-only failure finding. NaturalLanguage lemma/POS output may prioritize suspicious anchors.
-- `representative-book-ordinary-occurrence-v1`: prediction-independent seeded source-unit selection with exhaustive eligible-token retention inside each scoring unit, including singletons and varied inflections.
+- `representative-book-ordinary-occurrence-v2`: prediction-independent seeded source-unit and bounded-window selection with exhaustive eligible-token retention inside each scoring window, including singletons and varied inflections. The unbounded v1 pilot was rejected before annotation because EPUB units produced thousands of scoring tokens.
 - `representative-book-representative-v2`: prediction-independent source-position/canonical-surface sampling over repeated canonical surface forms. Its estimand is behavior on repeated lexical-surface candidates eligible for reconciliation, not arbitrary vocabulary occurrences or a probability sample of all books.
 
 The three panels are reported separately and are never pooled into one book-accuracy estimate.
+
+`representative-book-development-pilot-v1.json` records the first cross-format candidate-generation pilot. It rejected the unbounded ordinary v1 policy before annotation, then exercised bounded v2 across English/German and PDF/EPUB. Four 800-UTF-16 windows produced 483–621 ordinary scoring occurrences per document. These are workload observations only: annotation time, rejection, split-event yield, and variance remain unmeasured.
 
 PDF v3/v2 sampling operates across readable PDFKit pages and preserves original page numbers in provenance. EPUB uses deterministic `epub-paragraph-pack-v1` units extracted through the production `WebDocumentLoader`.
 
@@ -45,6 +47,6 @@ Schema-v2 PDF/EPUB annotations use the same production extraction policy for gen
 
 ## Current boundary
 
-The 20-source role/corpus freeze and executable tooling are ready, but broad development human gold has not been completed. All three development panels may be generated and reviewed iteratively. Confirmatory execution remains blocked until both holdout scoring panels have independent double annotation, all numeric margins/support/coverage budgets and bootstrap settings are frozen, and the complete execution certificate binds every required companion evidence suite.
+The 20-source role/corpus freeze and executable tooling are ready, and candidate generation has been piloted in all four language/format cells. Human annotation has not begun. All three development panels may be reviewed iteratively. Confirmatory execution remains blocked until both holdout scoring panels have independent double annotation, all numeric margins/support/coverage budgets and bootstrap settings are frozen, and the complete execution certificate binds every required companion evidence suite.
 
 DOCX controlled parity, deliberate NLP degradation, assessment-path consequences, and unsupported-language routing remain separate required experiment strata; they are not inferred from the natural PDF/EPUB book sample.

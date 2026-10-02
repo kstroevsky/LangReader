@@ -1926,7 +1926,7 @@
   },
   "samplingPolicies": {
     "developmentChallenge": "representative-book-challenge-v3",
-    "ordinaryOccurrence": "representative-book-ordinary-occurrence-v1",
+    "ordinaryOccurrence": "representative-book-ordinary-occurrence-v2",
     "representative": "representative-book-representative-v2"
   },
   "schemaVersion": 1,

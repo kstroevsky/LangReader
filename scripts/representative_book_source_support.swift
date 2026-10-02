@@ -23,6 +23,14 @@ struct RepresentativeBookSampledSource {
     let unitSelectionPolicy: String
 }
 
+struct RepresentativeBookSourceWindow: Codable, Equatable {
+    let sourceUnitNumber: Int
+    let utf16Location: Int
+    let utf16Length: Int
+    let sourceUnitUTF16Length: Int
+    let sampledSpanFraction: Double
+}
+
 enum RepresentativeBookSourceSupport {
     static let epubChunkCharacterLimit = 8_000
 
@@ -90,8 +98,10 @@ enum RepresentativeBookSourceSupport {
         sourceURL: URL,
         sourceUnitKind: String,
         sourceUnitCount: Int,
-        unitNumbers: [Int]
+        unitNumbers: [Int],
+        windows: [RepresentativeBookSourceWindow]? = nil
     ) throws -> [String] {
+        let fullTexts: [String]
         switch sourceURL.pathExtension.lowercased() {
         case "pdf":
             guard sourceUnitKind == "pdf-page",
@@ -99,7 +109,7 @@ enum RepresentativeBookSourceSupport {
                   document.pageCount == sourceUnitCount else {
                 throw RepresentativeBookSourceError.invalid("PDF source units do not match annotation provenance")
             }
-            return try unitNumbers.map { number in
+            fullTexts = try unitNumbers.map { number in
                 guard number >= 1,
                       number <= document.pageCount,
                       let text = document.page(at: number - 1)?.string,
@@ -120,7 +130,7 @@ enum RepresentativeBookSourceSupport {
             guard units.count == sourceUnitCount else {
                 throw RepresentativeBookSourceError.invalid("EPUB source units do not match annotation provenance")
             }
-            return try unitNumbers.map { number in
+            fullTexts = try unitNumbers.map { number in
                 guard number >= 1, number <= units.count else {
                     throw RepresentativeBookSourceError.invalid("sampled EPUB unit \(number) is unavailable")
                 }
@@ -131,6 +141,71 @@ enum RepresentativeBookSourceSupport {
                 "representative-book source must be PDF or EPUB: \(sourceURL.lastPathComponent)"
             )
         }
+        guard let windows else { return fullTexts }
+        guard windows.count == fullTexts.count else {
+            throw RepresentativeBookSourceError.invalid(
+                "sampled source-window count does not match sampled source units"
+            )
+        }
+        return try zip(zip(unitNumbers, fullTexts), windows).map { pair, window in
+            let (unitNumber, text) = pair
+            guard window.sourceUnitNumber == unitNumber else {
+                throw RepresentativeBookSourceError.invalid(
+                    "sampled source-window unit does not match sampled-unit provenance"
+                )
+            }
+            return try windowText(in: text, window: window)
+        }
+    }
+
+    static func deterministicWindow(
+        text: String,
+        sourceUnitNumber: Int,
+        maximumUTF16Length: Int,
+        selectionSeed: String
+    ) throws -> (window: RepresentativeBookSourceWindow, text: String) {
+        guard maximumUTF16Length > 0 else {
+            throw RepresentativeBookSourceError.invalid(
+                "ordinary-occurrence window length must be positive"
+            )
+        }
+        let nsText = text as NSString
+        let sourceLength = nsText.length
+        guard sourceLength > 0 else {
+            throw RepresentativeBookSourceError.invalid(
+                "ordinary-occurrence source unit is empty"
+            )
+        }
+        let targetLength = min(sourceLength, maximumUTF16Length)
+        let maximumStart = sourceLength - targetLength
+        let digest = SHA256.hash(
+            data: Data("\(selectionSeed)|window|\(sourceUnitNumber)".utf8)
+        )
+        let randomValue = digest.prefix(8).reduce(UInt64(0)) { value, byte in
+            (value << 8) | UInt64(byte)
+        }
+        let rawStart = maximumStart == 0
+            ? 0
+            : Int(randomValue % UInt64(maximumStart + 1))
+        let rawEnd = min(sourceLength, rawStart + targetLength)
+        let start = adjustedWindowStart(nsText, rawStart: rawStart, rawEnd: rawEnd)
+        let end = adjustedWindowEnd(nsText, start: start, rawEnd: rawEnd)
+        guard (rawStart == 0 || start > rawStart),
+              (rawEnd == sourceLength || end < rawEnd),
+              end > start else {
+            throw RepresentativeBookSourceError.invalid(
+                "ordinary-occurrence window has no complete token-bounded span"
+            )
+        }
+        let range = NSRange(location: start, length: end - start)
+        let window = RepresentativeBookSourceWindow(
+            sourceUnitNumber: sourceUnitNumber,
+            utf16Location: range.location,
+            utf16Length: range.length,
+            sourceUnitUTF16Length: sourceLength,
+            sampledSpanFraction: Double(range.length) / Double(sourceLength)
+        )
+        return (window, nsText.substring(with: range))
     }
 
     static func epubTextUnits(_ text: String, characterLimit: Int = epubChunkCharacterLimit) -> [String] {
@@ -259,5 +334,53 @@ enum RepresentativeBookSourceSupport {
         SHA256.hash(data: Data("\(seed)|\(index)".utf8))
             .map { String(format: "%02x", $0) }
             .joined()
+    }
+
+    static func windowText(
+        in source: String,
+        window: RepresentativeBookSourceWindow
+    ) throws -> String {
+        let nsText = source as NSString
+        guard window.sourceUnitUTF16Length == nsText.length,
+              window.utf16Location >= 0,
+              window.utf16Length > 0,
+              window.utf16Location + window.utf16Length <= nsText.length else {
+            throw RepresentativeBookSourceError.invalid(
+                "sampled source-window range does not match source-unit provenance"
+            )
+        }
+        return nsText.substring(
+            with: NSRange(location: window.utf16Location, length: window.utf16Length)
+        )
+    }
+
+    private static func adjustedWindowStart(
+        _ text: NSString,
+        rawStart: Int,
+        rawEnd: Int
+    ) -> Int {
+        guard rawStart > 0, rawStart < rawEnd else { return rawStart }
+        for index in rawStart..<rawEnd where isWhitespace(text.character(at: index)) {
+            return index + 1
+        }
+        return rawStart
+    }
+
+    private static func adjustedWindowEnd(
+        _ text: NSString,
+        start: Int,
+        rawEnd: Int
+    ) -> Int {
+        guard rawEnd < text.length, rawEnd > start else { return rawEnd }
+        for index in stride(from: rawEnd - 1, through: start, by: -1)
+        where isWhitespace(text.character(at: index)) {
+            return index
+        }
+        return rawEnd
+    }
+
+    private static func isWhitespace(_ codeUnit: unichar) -> Bool {
+        guard let scalar = UnicodeScalar(codeUnit) else { return false }
+        return CharacterSet.whitespacesAndNewlines.contains(scalar)
     }
 }

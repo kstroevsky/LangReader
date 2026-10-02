@@ -1,6 +1,8 @@
 # Representative-Book Validation Experiment v1
 
-Status: **development / pre-confirmatory**. The corpus roles and source hashes are frozen. Human gold and non-inferiority margins are not yet frozen, so confirmatory A/B/C execution remains blocked.
+Status: **development / pre-confirmatory**. The corpus roles and source hashes are frozen. Human gold and non-inferiority margins are not yet frozen, so confirmatory four-mode checkpoint execution remains blocked.
+
+Candidate generation has now been piloted on one English and one German source in each of PDF and EPUB. `representative-book-development-pilot-v1.json` records the safe, prose-free outcome. No pilot occurrence has human gold and no checkpoint prediction was run.
 
 ## Checkpoints
 
@@ -33,10 +35,10 @@ The generated `representative-book-holdout-manifest-v1.json` is the confirmatory
 `build_vocabulary_representative_book_candidates.swift` supports PDF and EPUB with three explicitly different policies:
 
 - `representative-book-challenge-v3` is development-only and may use NaturalLanguage lemma/POS output to prioritize likely failure cases;
-- `representative-book-ordinary-occurrence-v1` selects source units by a recorded seeded SHA-256 order and retains every eligible lexical token in each selected scoring unit, including singletons and varied inflections;
+- `representative-book-ordinary-occurrence-v2` selects source units by a recorded seeded SHA-256 order, selects a bounded deterministic window inside each unit, and retains every eligible lexical token in each scoring window, including singletons and varied inflections;
 - `representative-book-representative-v2` groups and orders candidates only from source position, canonical surface, and deterministic hashes. It retains only canonical surface groups observed at least twice, so its estimand is explicitly **repeated lexical-surface candidates eligible for reconciliation**.
 
-Ordinary-occurrence, repeated-surface reconciliation, and challenge results are separate estimands. They must never be pooled into one “book accuracy” number. The pre-output amendment is recorded in `representative-book-sampling-amendment-v1.json`; it preserves the existing 50-document membership and does not authorize confirmatory execution.
+Ordinary-occurrence, repeated-surface reconciliation, and challenge results are separate estimands. They must never be pooled into one “book accuracy” number. The initial unbounded ordinary-window v1 development pilot was rejected before annotation after four EPUB units produced more than 4,000 scoring occurrences. Policy v2 adds explicit bounded-window provenance. The pre-output amendment is recorded in `representative-book-sampling-amendment-v1.json`; it preserves the existing 50-document membership and does not authorize confirmatory execution.
 
 Both policies sample PDFs across readable PDFKit pages rather than sampling all page indexes and silently dropping empty pages. Original PDF page numbers and total page count remain frozen in provenance. EPUB continues to use `epub-paragraph-pack-v1` units from the production `WebDocumentLoader`.
 
