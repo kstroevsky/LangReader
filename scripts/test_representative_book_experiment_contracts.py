@@ -215,7 +215,11 @@ def test_frozen_rule_prerequisites() -> None:
         "plannedStratification": ["language"],
         "missingDataPolicy": {"fixedDenominator": True},
         "stoppingEnrollmentRule": {"automaticSplitAdequacyTarget": 250},
-        "retryPolicy": {"allowed": "infrastructure-only"},
+        "retryPolicy": {
+            "allowed": "infrastructure-only",
+            "maximumInfrastructureRetriesPerScheduledRun": 1,
+            "allowedInfrastructureFailureClasses": ["compiler-or-runner-interruption"],
+        },
         "splitAdequacy": {
             "minimumEvaluableEventsPerLanguage": 50,
             "minimumEvaluableEventsPerDependencyGroup": 1,
@@ -342,7 +346,11 @@ def test_confirmatory_freeze_cli() -> None:
         "plannedStratification": ["language"],
         "missingDataPolicy": {"fixedDenominator": True},
         "stoppingEnrollmentRule": {"automaticSplitAdequacyTarget": 250},
-        "retryPolicy": {"allowed": "infrastructure-only"},
+        "retryPolicy": {
+            "allowed": "infrastructure-only",
+            "maximumInfrastructureRetriesPerScheduledRun": 1,
+            "allowedInfrastructureFailureClasses": ["compiler-or-runner-interruption"],
+        },
         "splitAdequacy": {
             "minimumEvaluableEventsPerLanguage": 50,
             "minimumEvaluableEventsPerDependencyGroup": 1,

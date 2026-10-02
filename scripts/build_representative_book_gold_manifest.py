@@ -186,7 +186,7 @@ def build_gold_manifest(
     if (freeze or require_all) and missing:
         raise ValueError(f"gold manifest is missing {len(missing)} selected documents: {', '.join(missing[:8])}")
     if not rows:
-        raise ValueError("no schema-v2 annotations matched the selected corpus role")
+        raise ValueError("no schema-v2 or schema-v3 annotations matched the selected corpus role")
 
     rows.sort(key=lambda row: row["documentID"])
     return {

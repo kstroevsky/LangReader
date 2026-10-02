@@ -552,7 +552,7 @@ private func build(_ options: Options) throws {
         instructions: [
             options.dataRole == "development"
                 ? "Development material only. Do not convert this source into fresh holdout evidence after inspecting predictions."
-                : "Confirmatory source. Freeze human gold before running or revealing A/B/C predictions.",
+                : "Confirmatory source. Freeze human gold before running or revealing any checkpoint or language-mode predictions.",
             panelInstruction(options.panel),
             "For confirmatory scoring, every retained occurrence requires two independent annotation passes from distinct annotators before either pass is revealed to the other. Adjudicate disagreements with a recorded reason while preserving both original passes.",
             "Before confirmatory freeze, copy the agreed or adjudicated final review status, lemma, and coarse POS into the canonical reviewStatus/gold fields; freeze validation rejects any mismatch.",

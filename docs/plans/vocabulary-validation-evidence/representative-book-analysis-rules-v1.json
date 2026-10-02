@@ -110,7 +110,9 @@
   ],
   "retryPolicy": {
     "allowed": "Infrastructure-only failures may be rerun with the identical frozen source/sample, checkpoint revision, experiment harness, and runtime policy.",
+    "allowedInfrastructureFailureClasses": [],
     "forbidden": "Linguistic/model failures, poor metrics, difficult documents, or unfavorable checkpoint differences are not retry reasons.",
+    "maximumInfrastructureRetriesPerScheduledRun": null,
     "provenanceFailure": "Hash, range, or provenance failures must be investigated and regenerated from the frozen source inputs; they must not be repaired by changing gold or the frozen sample after checkpoint outputs are opened."
   },
   "stoppingEnrollmentRule": {

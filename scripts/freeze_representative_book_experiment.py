@@ -81,6 +81,14 @@ def require_frozen_rules(rules: dict) -> None:
         value = rules.get(field)
         if value in (None, "", [], {}):
             raise ValueError(f"analysis rules are missing frozen {field}")
+    retry = rules.get("retryPolicy", {})
+    retry_count = retry.get("maximumInfrastructureRetriesPerScheduledRun")
+    if not isinstance(retry_count, int) or isinstance(retry_count, bool) or retry_count < 0:
+        raise ValueError("retry policy must freeze a non-negative infrastructure retry count")
+    retry_classes = retry.get("allowedInfrastructureFailureClasses")
+    if not isinstance(retry_classes, list) or not retry_classes \
+            or any(not isinstance(value, str) or not value.strip() for value in retry_classes):
+        raise ValueError("retry policy must freeze explicit infrastructure failure classes")
     stopping = rules.get("stoppingEnrollmentRule", {})
     target = stopping.get("automaticSplitAdequacyTarget") if isinstance(stopping, dict) else None
     if not is_positive_int(target):
