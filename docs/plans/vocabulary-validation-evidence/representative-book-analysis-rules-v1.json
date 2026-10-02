@@ -23,13 +23,19 @@
     "supportedNonEnglishReceivesUndeclaredEnglishProvider": 0,
     "unknownLanguageSilentlyBecomesEnglish": 0
   },
+  "metricDefinitions": {
+    "b3AndPairMetrics": "Resolved-only partition metrics; interpret jointly with resolvedOccurrenceCoverage and resolvedAnchorCoverage so abstention cannot be mistaken for unconditional improvement.",
+    "falseMergePairRate": "Within-document rate among resolved occurrence pairs with different gold lexical keys that receive the same predicted lexical key; includes cross-lemma collisions.",
+    "splitPrecision": "Precision of deciding that a gold lemma anchor should be split; it does not measure correctness of occurrence assignment within the resulting children.",
+    "withinGoldLemmaFalseMergePairRate": "Narrow diagnostic among resolved occurrence pairs with different gold lexical keys inside the same gold lemma anchor."
+  },
   "nonInferiorityMargins": {
     "assessmentInstability": null,
     "falseMergeRate": null
   },
   "nonInferioritySemantics": {
     "assessmentInstability": "maximum acceptable B-to-C increase; lower is better",
-    "falseMergeRate": "maximum acceptable B-to-C increase; upper work-family-bootstrap confidence bound must not exceed the margin"
+    "falseMergeRate": "maximum acceptable B-to-C increase in broad falseMergePairRate; upper work-family-bootstrap confidence bound must not exceed the margin"
   },
   "reporting": {
     "macroGroupings": [
@@ -41,6 +47,7 @@
     ],
     "micro": true
   },
+  "representativeSamplingEstimand": "Repeated canonical-surface candidates with at least two sampled occurrences that are eligible for lexical reconciliation; not arbitrary vocabulary occurrences and not a probability sample of all books.",
   "plannedStratification": [
     "language",
     "genre",

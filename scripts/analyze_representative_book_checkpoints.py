@@ -170,6 +170,41 @@ def b3_metrics(resolved: list[dict], checkpoint: str) -> tuple[float, float, flo
     return precision, recall, f1
 
 
+def pair_count(count: int) -> int:
+    return count * (count - 1) // 2
+
+
+def broad_false_merge_pairs(
+    resolved: list[dict],
+    checkpoint: str,
+) -> tuple[int, int]:
+    """Count cross-gold-key collisions across every resolved pair in one document scope."""
+    by_scope: dict[str, list[dict]] = defaultdict(list)
+    for row in resolved:
+        by_scope[row.get("_scope", row["documentID"])].append(row)
+
+    false_merge_pairs = 0
+    different_gold_pairs = 0
+    for rows in by_scope.values():
+        gold_counts: dict[str, int] = defaultdict(int)
+        predicted_gold_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for row in rows:
+            gold_key = row["goldLexicalKey"]
+            predicted_key = row["predictions"][checkpoint]["predictedLexicalKey"]
+            gold_counts[gold_key] += 1
+            predicted_gold_counts[predicted_key][gold_key] += 1
+
+        different_gold_pairs += pair_count(len(rows)) - sum(
+            pair_count(count) for count in gold_counts.values()
+        )
+        for counts_by_gold in predicted_gold_counts.values():
+            predicted_count = sum(counts_by_gold.values())
+            false_merge_pairs += pair_count(predicted_count) - sum(
+                pair_count(count) for count in counts_by_gold.values()
+            )
+    return false_merge_pairs, different_gold_pairs
+
+
 def metrics(observations: list[dict], checkpoint: str) -> dict:
     total = len(observations)
     resolved = [
@@ -203,8 +238,8 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
     correct_predicted_splits = 0
     false_split_pairs = 0
     same_gold_pairs = 0
-    false_merge_pairs = 0
-    different_gold_pairs = 0
+    within_gold_lemma_false_merge_pairs = 0
+    within_gold_lemma_different_gold_pairs = 0
     for rows in anchors.values():
         anchor_resolved = [
             row
@@ -226,10 +261,11 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
                 same_gold_pairs += 1
                 false_split_pairs += lhs_prediction != rhs_prediction
             else:
-                different_gold_pairs += 1
-                false_merge_pairs += lhs_prediction == rhs_prediction
+                within_gold_lemma_different_gold_pairs += 1
+                within_gold_lemma_false_merge_pairs += lhs_prediction == rhs_prediction
 
     b3 = b3_metrics(resolved, checkpoint)
+    false_merge_pairs, different_gold_pairs = broad_false_merge_pairs(resolved, checkpoint)
     split_precision = ratio(correct_predicted_splits, predicted_splits)
     ambiguous_occurrences = sum(
         row["predictions"][checkpoint]["resolutionState"] == "ambiguous"
@@ -249,6 +285,16 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
         row
         for row in routed_available
         if row["predictions"][checkpoint]["routedLanguage"] == row["language"]
+    ]
+    detected_available = [
+        row
+        for row in observations
+        if row["predictions"][checkpoint]["detectedLanguage"] is not None
+    ]
+    detected_correct = [
+        row
+        for row in detected_available
+        if row["predictions"][checkpoint]["detectedLanguage"] == row["language"]
     ]
     false_english = sum(
         row["language"] != "en"
@@ -276,14 +322,23 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
         "splitPrecisionWilson95": wilson95(correct_predicted_splits, predicted_splits),
         "falseSplitPairRate": ratio(false_split_pairs, same_gold_pairs),
         "falseMergePairRate": ratio(false_merge_pairs, different_gold_pairs),
+        "withinGoldLemmaFalseMergePairRate": ratio(
+            within_gold_lemma_false_merge_pairs,
+            within_gold_lemma_different_gold_pairs,
+        ),
         "sameGoldPairCount": same_gold_pairs,
         "differentGoldPairCount": different_gold_pairs,
+        "withinGoldLemmaDifferentGoldPairCount": within_gold_lemma_different_gold_pairs,
         "multipleResolvedAssignmentOccurrenceCount": len(multi),
         "missingCheckpointOutputOccurrenceCount": total - len(output_covered),
         "ambiguousOccurrenceRate": ratio_zero(ambiguous_occurrences, total),
         "explicitlyUnresolvedOccurrenceRate": ratio_zero(explicitly_unresolved_occurrences, total),
         "routedLanguageCoverage": ratio_zero(len(routed_available), total),
         "routedLanguageAccuracyWhenResolved": ratio(len(routed_correct), len(routed_available)),
+        "detectedLanguageCoverage": ratio_zero(len(detected_available), total),
+        "detectedLanguageAccuracyWhenResolved": ratio(
+            len(detected_correct), len(detected_available)
+        ),
         "falseEnglishFallbackCount": false_english,
     }
 
@@ -317,6 +372,7 @@ def macro_mean(groups: list[dict]) -> dict:
         "b3F1",
         "falseSplitPairRate",
         "falseMergePairRate",
+        "withinGoldLemmaFalseMergePairRate",
     )
     result: dict[str, float | None] = {}
     for field in fields:
@@ -783,15 +839,36 @@ def analyze(
         ("splitPrecision", "splitPrecisionMinimum"),
         ("falseSplitPairRate", None),
         ("falseMergePairRate", "nonInferiority:falseMergeRate"),
+        ("withinGoldLemmaFalseMergePairRate", None),
+        ("detectedLanguageCoverage", None),
+        ("detectedLanguageAccuracyWhenResolved", None),
         ("routedLanguageCoverage", None),
         ("routedLanguageAccuracyWhenResolved", None),
     )
+    c_only_routing_metrics = {
+        "detectedLanguageCoverage",
+        "detectedLanguageAccuracyWhenResolved",
+        "routedLanguageCoverage",
+        "routedLanguageAccuracyWhenResolved",
+    }
     decision_table = []
     for field, gate in decision_metrics:
-        values = {
-            checkpoint: checkpoint_reports[checkpoint]["micro"].get(field)
-            for checkpoint in CHECKPOINT_IDS
-        }
+        if field in c_only_routing_metrics:
+            values = {
+                "A": None,
+                "B": None,
+                "C": checkpoint_reports["C"]["micro"].get(field),
+            }
+            comparison_scope = (
+                "C-only against gold language; A and B receive requested/oracle language "
+                "and are not comparable ADR-0002 baselines"
+            )
+        else:
+            values = {
+                checkpoint: checkpoint_reports[checkpoint]["micro"].get(field)
+                for checkpoint in CHECKPOINT_IDS
+            }
+            comparison_scope = "A/B/C comparable on the same frozen occurrence population"
         decision_table.append(
             {
                 "metric": field,
@@ -812,6 +889,7 @@ def analyze(
                     else None
                 ),
                 "gate": gate,
+                "comparisonScope": comparison_scope,
             }
         )
 
@@ -845,7 +923,7 @@ def analyze(
     }
 
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "protocolVersion": corpus.get("protocolVersion"),
         "dataRole": gold.get("dataRole"),
         "goldPanel": gold.get("panel"),
@@ -864,18 +942,52 @@ def analyze(
             },
         },
         "routingDiagnostics": {
-            checkpoint: {
-                "falseEnglishFallbackCount": checkpoint_reports[checkpoint]["micro"][
+            "comparisonScope": (
+                "Checkpoint C is evaluated directly against frozen gold language. "
+                "A/B language fields are oracle/requested inputs and are excluded from ADR-0002 deltas."
+            ),
+            "A": {"status": "notComparableOracleLanguage"},
+            "B": {"status": "notComparableOracleLanguage"},
+            "C": {
+                "status": "measuredAgainstGoldLanguage",
+                "falseEnglishFallbackCount": checkpoint_reports["C"]["micro"][
                     "falseEnglishFallbackCount"
                 ],
-                "routedLanguageCoverage": checkpoint_reports[checkpoint]["micro"][
+                "detectedLanguageCoverage": checkpoint_reports["C"]["micro"][
+                    "detectedLanguageCoverage"
+                ],
+                "detectedLanguageAccuracyWhenResolved": checkpoint_reports["C"]["micro"][
+                    "detectedLanguageAccuracyWhenResolved"
+                ],
+                "routedLanguageCoverage": checkpoint_reports["C"]["micro"][
                     "routedLanguageCoverage"
                 ],
-                "routedLanguageAccuracyWhenResolved": checkpoint_reports[checkpoint][
-                    "micro"
-                ]["routedLanguageAccuracyWhenResolved"],
-            }
-            for checkpoint in CHECKPOINT_IDS
+                "routedLanguageAccuracyWhenResolved": checkpoint_reports["C"]["micro"][
+                    "routedLanguageAccuracyWhenResolved"
+                ],
+            },
+        },
+        "metricInterpretation": {
+            "samplingPopulation": (
+                "Representative-panel estimates apply to repeated canonical-surface candidates "
+                "with at least two sampled occurrences that are eligible for lexical reconciliation; "
+                "they are not estimates over arbitrary vocabulary occurrences in all books."
+            ),
+            "b3AndPairMetrics": (
+                "B3 and pair-error metrics use resolved occurrences; interpret them jointly with "
+                "resolvedOccurrenceCoverage and resolvedAnchorCoverage."
+            ),
+            "splitPrecision": (
+                "Precision of deciding that a lexical anchor should split; assignment quality within "
+                "the resulting partition is assessed separately by joint lemma/POS correctness and B3."
+            ),
+            "falseMergePairRate": (
+                "Rate of resolved within-document occurrence pairs with different gold lexical keys "
+                "that collide on the same predicted lexical key, including cross-lemma collisions."
+            ),
+            "withinGoldLemmaFalseMergePairRate": (
+                "Narrow diagnostic restricted to different gold lexical keys within the same gold lemma anchor."
+            ),
         },
         "notMeasuredByThisAnalyzer": [
             "automatic splits with NLP deliberately unavailable",
@@ -889,20 +1001,27 @@ def analyze(
 
 
 def self_test() -> None:
-    def prediction(key: str | None) -> dict:
+    def prediction(
+        key: str | None,
+        *,
+        routed_language: str | None = "en",
+        detected_language: str | None = None,
+    ) -> dict:
         return {
             "predictedLexicalKey": key,
             "distinctResolvedKeyCount": 1 if key else 0,
             "assignmentCount": 1,
             "resolutionState": "resolvedSingle" if key else "unresolved",
-            "routedLanguage": "en",
-            "detectedLanguage": None,
+            "routedLanguage": routed_language,
+            "detectedLanguage": detected_language,
             "providers": [],
         }
 
     noun = lexical_key("en", "record", "noun")
     verb = lexical_key("en", "record", "verb")
     old = lexical_key("en", "record", "unknown")
+    archive_noun = lexical_key("en", "archive", "noun")
+    archive_old = lexical_key("en", "archive", "unknown")
     observations = []
     for index, gold_key in enumerate((noun, verb)):
         observations.append(
@@ -918,19 +1037,51 @@ def self_test() -> None:
                 "predictions": {
                     "A": prediction(old),
                     "B": prediction(gold_key),
-                    "C": prediction(gold_key),
+                    "C": prediction(
+                        gold_key,
+                        routed_language="en",
+                        detected_language="en",
+                    ),
                 },
             }
         )
+    observations.append(
+        {
+            "documentID": "book-1",
+            "workFamilyID": "work-1",
+            "genre": "fiction",
+            "language": "en",
+            "documentFormat": "pdf",
+            "occurrenceID": "2",
+            "goldAnchor": "en|archive",
+            "goldLexicalKey": archive_noun,
+            "predictions": {
+                "A": prediction(archive_old),
+                "B": prediction(archive_noun),
+                "C": prediction(
+                    noun,
+                    routed_language="en",
+                    detected_language="en",
+                ),
+            },
+        }
+    )
     add_gold_strata(observations)
-    if {row["goldPartition"] for row in observations} != {"multiplePOS"}:
+    if {row["goldPartition"] for row in observations} != {"singlePOS", "multiplePOS"}:
         raise AssertionError("self-test gold partition stratification changed")
-    if {row["occurrenceCountBand"] for row in observations} != {"2-3"}:
+    if {row["occurrenceCountBand"] for row in observations} != {"1", "2-3"}:
         raise AssertionError("self-test occurrence-count stratification changed")
     before = metrics(observations, "A")
     after = metrics(observations, "B")
-    if before["falseMergePairRate"] != 1.0:
-        raise AssertionError("self-test baseline false merge was not detected")
+    contaminated = metrics(observations, "C")
+    if before["withinGoldLemmaFalseMergePairRate"] != 1.0:
+        raise AssertionError("self-test baseline within-lemma false merge was not detected")
+    if before["falseMergePairRate"] != 1 / 3:
+        raise AssertionError("self-test broad baseline false-merge denominator changed")
+    if contaminated["withinGoldLemmaFalseMergePairRate"] != 0.0:
+        raise AssertionError("self-test within-lemma metric incorrectly counted cross-lemma collision")
+    if contaminated["falseMergePairRate"] != 1 / 3:
+        raise AssertionError("self-test broad false-merge metric missed cross-lemma collision")
     if after["jointLemmaPartOfSpeechAccuracyWhenResolved"] != 1.0:
         raise AssertionError("self-test correct split was not scored correctly")
     if after["predictedSplitCount"] != 1 or after["correctPredictedSplitCount"] != 1:
@@ -938,6 +1089,24 @@ def self_test() -> None:
     boot = paired_bootstrap(observations, "A", "B", 50, 0.95, 7)
     if boot["bootstrap"]["status"] != "complete":
         raise AssertionError("self-test bootstrap did not run")
+    report = analyze(
+        {"protocolVersion": "self-test"},
+        {"dataRole": "development", "panel": "representative", "status": "development"},
+        observations,
+        {"bootstrap": {"replicates": None}},
+    )
+    routing_rows = {
+        row["metric"]: row
+        for row in report["decisionTable"]
+        if row["metric"] in {
+            "detectedLanguageAccuracyWhenResolved",
+            "routedLanguageAccuracyWhenResolved",
+        }
+    }
+    if any(row["A"] is not None or row["B"] is not None for row in routing_rows.values()):
+        raise AssertionError("self-test A/B oracle language leaked into ADR-0002 comparison")
+    if any(row["C"] != 1.0 for row in routing_rows.values()):
+        raise AssertionError("self-test C language accuracy was not evaluated against gold")
     print("representative-book checkpoint analyzer self-test passed")
 
 

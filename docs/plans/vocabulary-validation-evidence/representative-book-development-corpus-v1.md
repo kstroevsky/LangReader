@@ -19,7 +19,7 @@ The role split was made from source/cohort structure before checkpoint predictio
 Every development source may produce two distinct panels:
 
 - `representative-book-challenge-v3`: development-only failure finding. NaturalLanguage lemma/POS output may prioritize suspicious anchors.
-- `representative-book-representative-v2`: prediction-independent source-position/canonical-surface sampling used to estimate ordinary-book behavior.
+- `representative-book-representative-v2`: prediction-independent source-position/canonical-surface sampling over repeated canonical surface forms. Its estimand is behavior on repeated lexical-surface candidates eligible for reconciliation, not arbitrary vocabulary occurrences or a probability sample of all books.
 
 PDF v3/v2 sampling operates across readable PDFKit pages and preserves original page numbers in provenance. EPUB uses deterministic `epub-paragraph-pack-v1` units extracted through the production `WebDocumentLoader`.
 

@@ -452,7 +452,7 @@ private func build(_ options: Options) throws {
                 : "Confirmatory source. Freeze human gold before running or revealing A/B/C predictions.",
             options.panel == .challenge
                 ? "Observed NaturalLanguage values exist only to prioritize development failures; never copy them into gold."
-                : "Selection is prediction-independent. Annotators must remain blind to A/B/C predictions while filling gold lemma and coarse POS.",
+                : "Selection is prediction-independent and contains only canonical surface forms observed at least twice in sampled text. The panel estimates repeated lexical-surface candidates eligible for reconciliation, not arbitrary vocabulary occurrences. Annotators must remain blind to A/B/C predictions while filling gold lemma and coarse POS.",
             "Review every retained occurrence in context and reject extraction/alignment errors instead of forcing a lexical label.",
             "Only occurrences marked approved may be materialized into the lexical-partition evaluator schema."
         ],
@@ -535,6 +535,17 @@ private func selfTest() throws {
             lemma: nil,
             partOfSpeech: nil,
             context: "A record."
+        ),
+        RawOccurrence(
+            sourceUnitNumber: 3,
+            sampledUnitIndex: 2,
+            ordinal: 0,
+            utf16Location: 0,
+            utf16Length: 7,
+            surface: "archive",
+            lemma: nil,
+            partOfSpeech: nil,
+            context: "An archive."
         )
     ]
     let representative = candidateAnchors(
@@ -546,6 +557,7 @@ private func selfTest() throws {
     )
     guard representative.count == 1,
           representative[0].anchorBasis == "canonicalSurface",
+          representative[0].anchorValue == "record",
           representative[0].observedPartsOfSpeech.isEmpty,
           representative[0].priorityScore == nil else {
         throw ToolError.invalid("representative selection depends on prediction fields")

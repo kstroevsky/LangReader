@@ -73,6 +73,9 @@ python3 ./scripts/check_vocabulary_sap_template.py --self-test
 bash ./scripts/test_vocabulary_lexical_partitions.sh
 bash ./scripts/test_vocabulary_representative_book_candidates.sh
 bash ./scripts/test_vocabulary_representative_book_materializer.sh
+bash ./scripts/test_vocabulary_representative_book_sample_bundle.sh
+python3 ./scripts/analyze_representative_book_checkpoints.py --self-test
+python3 ./scripts/run_representative_book_checkpoint_exports.py --self-test
 
 echo "==> Testing vocabulary cross-format fixtures"
 python3 ./scripts/generate_vocabulary_preparation_fixtures.py --check
