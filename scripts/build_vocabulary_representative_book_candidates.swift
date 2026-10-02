@@ -5,9 +5,11 @@ import NaturalLanguage
 
 private let challengePolicyVersion = "representative-book-challenge-v3"
 private let representativePolicyVersion = "representative-book-representative-v2"
+private let ordinaryOccurrencePolicyVersion = "representative-book-ordinary-occurrence-v1"
 
 private enum CandidatePanel: String, Codable {
     case challenge
+    case ordinaryOccurrence
     case representative
 }
 
@@ -21,9 +23,31 @@ private struct SourceDescriptor: Codable {
     let dataRole: String
     let sourceUnitKind: String
     let sourceUnitCount: Int
+    let eligibleSourceUnitCount: Int
     let sampledUnitNumbers: [Int]
+    let sampledUnitSelectionProbability: Double
+    let unitSelectionPolicy: String
+    let unitSelectionSeed: String?
     let sampledCharacterCount: Int
     let sampledTokenCount: Int
+}
+
+private struct HumanAnnotationPass: Codable {
+    let annotatorID: String?
+    let submittedAtUTC: String?
+    let reviewStatus: String?
+    let goldLemma: String?
+    let goldPartOfSpeech: String?
+    let rejectionReason: String?
+}
+
+private struct HumanAdjudication: Codable {
+    let adjudicatorID: String?
+    let adjudicatedAtUTC: String?
+    let reviewStatus: String?
+    let goldLemma: String?
+    let goldPartOfSpeech: String?
+    let reason: String?
 }
 
 private struct CandidateOccurrence: Codable {
@@ -40,6 +64,8 @@ private struct CandidateOccurrence: Codable {
     let goldLemma: String
     let goldPartOfSpeech: String
     let reviewStatus: String
+    let annotationPasses: [HumanAnnotationPass]
+    let adjudication: HumanAdjudication?
 }
 
 private struct CandidateAnchor: Codable {
@@ -96,7 +122,7 @@ private enum ToolError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|representative] [--data-role development|confirmatory] [--sample-units <n>] [--max-anchors <n>] [--max-occurrences <n>] | --self-test"
+            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--max-anchors <n>] [--max-occurrences <n>] | --self-test"
         case .invalid(let message):
             return message
         }
@@ -236,10 +262,57 @@ private func candidateAnchors(
     maxAnchors: Int,
     maxOccurrences: Int
 ) -> [CandidateAnchor] {
+    if panel == .ordinaryOccurrence {
+        let byWindow = Dictionary(grouping: occurrences, by: \.sampledUnitIndex)
+        return byWindow
+            .sorted { lhs, rhs in lhs.key < rhs.key }
+            .map { _, rows in
+                let orderedRows = rows.sorted { lhs, rhs in
+                    if lhs.sourceUnitNumber != rhs.sourceUnitNumber {
+                        return lhs.sourceUnitNumber < rhs.sourceUnitNumber
+                    }
+                    return lhs.ordinal < rhs.ordinal
+                }
+                let sourceUnitNumber = orderedRows[0].sourceUnitNumber
+                let selected = orderedRows.map { row in
+                    CandidateOccurrence(
+                        occurrenceID: "\(alias)-u\(row.sourceUnitNumber)-t\(row.ordinal)",
+                        sourceUnitNumber: row.sourceUnitNumber,
+                        sampledUnitIndex: row.sampledUnitIndex,
+                        utf16Location: row.utf16Location,
+                        utf16Length: row.utf16Length,
+                        surface: row.surface,
+                        observedLemma: nil,
+                        observedPartOfSpeech: nil,
+                        context: row.context,
+                        contextFingerprint: sha256(Data(row.context.utf8)),
+                        goldLemma: "",
+                        goldPartOfSpeech: "",
+                        reviewStatus: "unreviewed",
+                        annotationPasses: [],
+                        adjudication: nil
+                    )
+                }
+                return CandidateAnchor(
+                    anchorID: "\(alias)-window-u\(sourceUnitNumber)",
+                    anchorBasis: "sampledSourceUnit",
+                    anchorValue: String(sourceUnitNumber),
+                    occurrenceCountInSample: orderedRows.count,
+                    distinctUnitCount: 1,
+                    observedPartsOfSpeech: [],
+                    capitalizationPatterns: [],
+                    priorityScore: nil,
+                    occurrences: selected
+                )
+            }
+    }
+
     let grouped = Dictionary(grouping: occurrences) { occurrence in
         switch panel {
         case .challenge:
             occurrence.lemma ?? canonicalToken(occurrence.surface) ?? ""
+        case .ordinaryOccurrence:
+            preconditionFailure("ordinary-occurrence panel is handled before lexical grouping")
         case .representative:
             canonicalToken(occurrence.surface) ?? ""
         }
@@ -286,7 +359,9 @@ private func candidateAnchors(
                 contextFingerprint: sha256(Data(row.context.utf8)),
                 goldLemma: "",
                 goldPartOfSpeech: "",
-                reviewStatus: "unreviewed"
+                reviewStatus: "unreviewed",
+                annotationPasses: [],
+                adjudication: nil
             )
         }
 
@@ -352,7 +427,7 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
         throw ToolError.usage
     }
     guard let panel = CandidatePanel(rawValue: values["--panel"] ?? "challenge") else {
-        throw ToolError.invalid("panel must be challenge or representative")
+        throw ToolError.invalid("panel must be challenge, ordinaryOccurrence, or representative")
     }
     let dataRole = values["--data-role"] ?? "development"
     guard dataRole == "development" || dataRole == "confirmatory" else {
@@ -391,14 +466,29 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
     )
 }
 
+private func panelInstruction(_ panel: CandidatePanel) -> String {
+    switch panel {
+    case .challenge:
+        return "Observed NaturalLanguage values exist only to prioritize development failures; never copy them into gold."
+    case .ordinaryOccurrence:
+        return "Selection is prediction-independent. Every eligible lexical token in every selected scoring source unit is retained, including singletons and varied inflections. Read-only context may support annotation, but only tokens inside these complete scoring units are scored."
+    case .representative:
+        return "Selection is prediction-independent and contains only canonical surface forms observed at least twice in sampled text. This is the repeated-surface reconciliation panel, not arbitrary vocabulary occurrence accuracy."
+    }
+}
+
 private func build(_ options: Options) throws {
     guard FileManager.default.fileExists(atPath: options.source.path) else {
         throw ToolError.invalid("source does not exist: \(options.source.path)")
     }
 
+    let ordinarySelectionSeed = options.panel == .ordinaryOccurrence
+        ? "\(ordinaryOccurrencePolicyVersion)|\(options.alias)"
+        : nil
     let sample = try RepresentativeBookSourceSupport.sample(
         sourceURL: options.source,
-        requestedCount: options.sampleUnits
+        requestedCount: options.sampleUnits,
+        selectionSeed: ordinarySelectionSeed
     )
     let language = NLLanguage(rawValue: options.languageCode)
     var occurrences: [RawOccurrence] = []
@@ -419,13 +509,21 @@ private func build(_ options: Options) throws {
         maxOccurrences: options.maxOccurrences
     )
     guard !anchors.isEmpty else {
-        throw ToolError.invalid("no repeated lexical candidates were found")
+        throw ToolError.invalid("no eligible lexical candidates were found")
     }
 
     let sourceData = try Data(contentsOf: options.source)
     let sampledText = sample.sampledTexts.joined(separator: "\n\u{001E}\n")
     let sampledTextSHA256 = sha256(Data(sampledText.utf8))
-    let policyVersion = options.panel == .challenge ? challengePolicyVersion : representativePolicyVersion
+    let policyVersion: String
+    switch options.panel {
+    case .challenge:
+        policyVersion = challengePolicyVersion
+    case .ordinaryOccurrence:
+        policyVersion = ordinaryOccurrencePolicyVersion
+    case .representative:
+        policyVersion = representativePolicyVersion
+    }
     let source = SourceDescriptor(
         alias: options.alias,
         fileName: options.source.lastPathComponent,
@@ -436,12 +534,17 @@ private func build(_ options: Options) throws {
         dataRole: options.dataRole,
         sourceUnitKind: sample.sourceUnitKind,
         sourceUnitCount: sample.sourceUnitCount,
+        eligibleSourceUnitCount: sample.eligibleSourceUnitCount,
         sampledUnitNumbers: sample.sampledUnitNumbers,
+        sampledUnitSelectionProbability: Double(sample.sampledUnitNumbers.count)
+            / Double(sample.eligibleSourceUnitCount),
+        unitSelectionPolicy: sample.unitSelectionPolicy,
+        unitSelectionSeed: ordinarySelectionSeed,
         sampledCharacterCount: sample.sampledTexts.reduce(0) { $0 + $1.count },
         sampledTokenCount: occurrences.count
     )
     let template = AnnotationTemplate(
-        schemaVersion: 2,
+        schemaVersion: 3,
         panel: options.panel,
         candidateSelectionPolicyVersion: policyVersion,
         sampledTextSHA256: sampledTextSHA256,
@@ -450,16 +553,16 @@ private func build(_ options: Options) throws {
             options.dataRole == "development"
                 ? "Development material only. Do not convert this source into fresh holdout evidence after inspecting predictions."
                 : "Confirmatory source. Freeze human gold before running or revealing A/B/C predictions.",
-            options.panel == .challenge
-                ? "Observed NaturalLanguage values exist only to prioritize development failures; never copy them into gold."
-                : "Selection is prediction-independent and contains only canonical surface forms observed at least twice in sampled text. The panel estimates repeated lexical-surface candidates eligible for reconciliation, not arbitrary vocabulary occurrences. Annotators must remain blind to A/B/C predictions while filling gold lemma and coarse POS.",
+            panelInstruction(options.panel),
+            "For confirmatory scoring, every retained occurrence requires two independent annotation passes from distinct annotators before either pass is revealed to the other. Adjudicate disagreements with a recorded reason while preserving both original passes.",
+            "Before confirmatory freeze, copy the agreed or adjudicated final review status, lemma, and coarse POS into the canonical reviewStatus/gold fields; freeze validation rejects any mismatch.",
             "Review every retained occurrence in context and reject extraction/alignment errors instead of forcing a lexical label.",
             "Only occurrences marked approved may be materialized into the lexical-partition evaluator schema."
         ],
         anchors: anchors
     )
     let metadata = SafeMetadata(
-        schemaVersion: 2,
+        schemaVersion: 3,
         panel: options.panel,
         candidateSelectionPolicyVersion: policyVersion,
         source: source,
@@ -486,6 +589,19 @@ private func selfTest() throws {
     let sample = RepresentativeBookSourceSupport.sampledUnitIndexes(unitCount: 213, requestedCount: 5)
     guard sample == [11, 59, 106, 154, 201] else {
         throw ToolError.invalid("unit sampling changed: \(sample)")
+    }
+    let seededSample = RepresentativeBookSourceSupport.sampledUnitIndexes(
+        unitCount: 213,
+        requestedCount: 5,
+        selectionSeed: "ordinary-self-test"
+    )
+    guard seededSample.count == 5,
+          seededSample == RepresentativeBookSourceSupport.sampledUnitIndexes(
+            unitCount: 213,
+            requestedCount: 5,
+            selectionSeed: "ordinary-self-test"
+          ) else {
+        throw ToolError.invalid("seeded ordinary-occurrence unit sampling is not deterministic")
     }
     guard canonicalToken("Record") == "record",
           canonicalToken("Fußgänger") == "fußgänger",
@@ -561,6 +677,21 @@ private func selfTest() throws {
           representative[0].observedPartsOfSpeech.isEmpty,
           representative[0].priorityScore == nil else {
         throw ToolError.invalid("representative selection depends on prediction fields")
+    }
+    let ordinary = candidateAnchors(
+        occurrences: representativeRows,
+        alias: "self-test",
+        panel: .ordinaryOccurrence,
+        maxAnchors: 1,
+        maxOccurrences: 1
+    )
+    guard ordinary.count == 3,
+          ordinary.allSatisfy({ $0.anchorBasis == "sampledSourceUnit" }),
+          ordinary.reduce(0, { $0 + $1.occurrences.count }) == 3,
+          ordinary.flatMap(\.occurrences).contains(where: { $0.surface == "archive" }) else {
+        throw ToolError.invalid(
+            "ordinary-occurrence selection must exhaust eligible tokens in every selected scoring unit"
+        )
     }
     print("representative book candidate builder self-test passed")
 }

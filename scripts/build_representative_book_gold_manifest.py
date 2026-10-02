@@ -6,20 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-
-VALID_POS = {
-    "noun",
-    "verb",
-    "adjective",
-    "adverb",
-    "pronoun",
-    "determiner",
-    "preposition",
-    "conjunction",
-    "interjection",
-    "particle",
-    "other",
-}
+from representative_book_annotation_contract import resolve_occurrence_annotation
 
 
 def sha256_file(path: Path) -> str:
@@ -42,7 +29,7 @@ def read_annotation(path: Path) -> dict | None:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if value.get("schemaVersion") != 2:
+    if value.get("schemaVersion") not in {2, 3}:
         return None
     if not isinstance(value.get("source"), dict) or not isinstance(value.get("anchors"), list):
         return None
@@ -57,9 +44,9 @@ def build_gold_manifest(
     freeze: bool,
     require_all: bool,
 ) -> dict:
-    if role == "confirmatory" and panel != "representative":
-        raise ValueError("confirmatory gold must use the representative panel")
-    if panel not in {"representative", "challenge"}:
+    if role == "confirmatory" and panel == "challenge":
+        raise ValueError("confirmatory gold cannot use the development-only challenge panel")
+    if panel not in {"ordinaryOccurrence", "representative", "challenge"}:
         raise ValueError(f"unsupported gold panel {panel!r}")
 
     documents = [row for row in corpus["documents"] if row["dataRole"] == role]
@@ -70,10 +57,15 @@ def build_gold_manifest(
     rows: list[dict] = []
     seen_sources: set[str] = set()
     expected_representative = corpus["samplingPolicies"]["representative"]
+    expected_ordinary = corpus["samplingPolicies"].get("ordinaryOccurrence")
     expected_challenge = corpus["samplingPolicies"]["developmentChallenge"]
-    expected_policy = (
-        expected_representative if panel == "representative" else expected_challenge
-    )
+    expected_policy = {
+        "ordinaryOccurrence": expected_ordinary,
+        "representative": expected_representative,
+        "challenge": expected_challenge,
+    }[panel]
+    if not isinstance(expected_policy, str) or not expected_policy:
+        raise ValueError(f"corpus does not declare a sampling policy for {panel}")
 
     for path in files:
         annotation = read_annotation(path)
@@ -87,6 +79,10 @@ def build_gold_manifest(
         annotation_panel = annotation.get("panel")
         if annotation_panel != panel:
             continue
+        if role == "confirmatory" and freeze and annotation.get("schemaVersion") != 3:
+            raise ValueError(
+                f"{path}: confirmatory freeze requires schema-v3 double-annotation provenance"
+            )
         if source_hash in seen_sources:
             raise ValueError(f"multiple annotation files match {document['documentID']}")
         if source.get("dataRole") != role:
@@ -105,6 +101,10 @@ def build_gold_manifest(
         approved = 0
         rejected = 0
         unreviewed = 0
+        double_annotated = 0
+        agreement = 0
+        adjudicated = 0
+        pass_digests: list[str] = []
         occurrence_ids: set[str] = set()
         for anchor in annotation["anchors"]:
             for occurrence in anchor.get("occurrences", []):
@@ -114,19 +114,39 @@ def build_gold_manifest(
                 if occurrence_id in occurrence_ids:
                     raise ValueError(f"{path}: duplicate occurrenceID {occurrence_id}")
                 occurrence_ids.add(occurrence_id)
-                status = occurrence.get("reviewStatus")
+                try:
+                    resolved = resolve_occurrence_annotation(
+                        occurrence,
+                        require_double_annotation=role == "confirmatory" and freeze,
+                    )
+                except ValueError as error:
+                    raise ValueError(f"{path}: occurrence {occurrence_id}: {error}") from error
+                status = resolved["reviewStatus"]
+                if resolved["annotationPassCount"] == 2:
+                    double_annotated += 1
+                    pass_digests.extend(resolved["annotationPassSHA256"])
+                    agreement += resolved["agreement"] == "completeAgreement"
+                    adjudicated += resolved["adjudicated"]
                 if status == "approved":
-                    lemma = occurrence.get("goldLemma")
-                    part = occurrence.get("goldPartOfSpeech")
-                    if not isinstance(lemma, str) or not lemma.strip():
-                        raise ValueError(f"{path}: approved occurrence {occurrence_id} has no gold lemma")
-                    if part not in VALID_POS:
-                        raise ValueError(f"{path}: approved occurrence {occurrence_id} has invalid gold POS")
                     approved += 1
-                elif status in {"unreviewed", None, ""}:
+                elif status == "unreviewed":
                     unreviewed += 1
-                else:
+                elif status == "rejected":
                     rejected += 1
+                else:
+                    raise ValueError(
+                        f"{path}: occurrence {occurrence_id} has invalid resolved status"
+                    )
+
+        if panel == "ordinaryOccurrence":
+            sampled_token_count = source.get("sampledTokenCount")
+            if not isinstance(sampled_token_count, int) or sampled_token_count <= 0:
+                raise ValueError(f"{path}: ordinary-occurrence source is missing sampledTokenCount")
+            if len(occurrence_ids) != sampled_token_count:
+                raise ValueError(
+                    f"{path}: ordinary-occurrence gold must retain all {sampled_token_count} "
+                    f"eligible scoring tokens; found {len(occurrence_ids)}"
+                )
 
         if freeze and unreviewed:
             raise ValueError(f"{path}: cannot freeze gold with {unreviewed} unreviewed occurrences")
@@ -150,9 +170,14 @@ def build_gold_manifest(
                 "sampledTextSHA256": sampled_hash,
                 "sampledUnitNumbers": sampled_units,
                 "candidateSelectionPolicyVersion": policy,
+                "annotationSchemaVersion": annotation.get("schemaVersion"),
                 "approvedOccurrenceCount": approved,
                 "rejectedOccurrenceCount": rejected,
                 "unreviewedOccurrenceCount": unreviewed,
+                "doubleAnnotatedOccurrenceCount": double_annotated,
+                "agreementOccurrenceCount": agreement,
+                "adjudicatedOccurrenceCount": adjudicated,
+                "annotationPassSHA256": sorted(pass_digests),
             }
         )
         seen_sources.add(source_hash)
@@ -165,10 +190,15 @@ def build_gold_manifest(
 
     rows.sort(key=lambda row: row["documentID"])
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "protocolVersion": corpus["protocolVersion"],
         "dataRole": role,
         "panel": panel,
+        "annotationProtocolVersion": (
+            "independent-double-annotation-v1"
+            if role == "confirmatory"
+            else "development-single-or-double-annotation-v1"
+        ),
         "status": "frozen" if freeze else "draft",
         "containsExtractedProse": False,
         "checkpoints": corpus["checkpoints"],
@@ -183,7 +213,10 @@ def main() -> int:
     parser.add_argument("--annotation", type=Path, action="append", default=[])
     parser.add_argument("--annotation-dir", type=Path, action="append", default=[])
     parser.add_argument("--role", choices=["development", "confirmatory"], required=True)
-    parser.add_argument("--panel", choices=["representative", "challenge"])
+    parser.add_argument(
+        "--panel",
+        choices=["ordinaryOccurrence", "representative", "challenge"],
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--freeze", action="store_true")
     parser.add_argument("--require-all", action="store_true")
@@ -193,11 +226,11 @@ def main() -> int:
     files = annotation_files(args.annotation, args.annotation_dir)
     if not files:
         parser.error("provide at least one --annotation or --annotation-dir")
-    if args.role == "development" and args.panel is None:
-        parser.error("--panel is required for development gold")
-    panel = args.panel or "representative"
-    if args.role == "confirmatory" and panel != "representative":
-        parser.error("confirmatory gold must use --panel representative")
+    if args.panel is None:
+        parser.error("--panel is required")
+    panel = args.panel
+    if args.role == "confirmatory" and panel == "challenge":
+        parser.error("confirmatory gold cannot use --panel challenge")
     manifest = build_gold_manifest(
         corpus,
         files,

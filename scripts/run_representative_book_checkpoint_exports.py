@@ -254,7 +254,6 @@ def validate_confirmatory_freeze(path: Path | None, bundle: dict, repo: Path) ->
         raise ValueError("confirmatory freeze record does not match checkpoint A/B/C revisions")
     for field in (
         "corpusManifestSHA256",
-        "goldManifestSHA256",
         "analysisRulesSHA256",
         "analysisCodeSHA256",
         "holdoutManifestSHA256",
@@ -262,6 +261,14 @@ def validate_confirmatory_freeze(path: Path | None, bundle: dict, repo: Path) ->
         value = freeze.get(field)
         if not isinstance(value, str) or len(value) != 64:
             raise ValueError(f"confirmatory freeze record is missing {field}")
+    gold_hashes = freeze.get("goldManifestSHA256ByPanel")
+    if not isinstance(gold_hashes, dict) or set(gold_hashes) != {
+        "ordinaryOccurrence",
+        "representative",
+    }:
+        raise ValueError("confirmatory freeze record is missing both frozen gold panels")
+    if any(not isinstance(value, str) or len(value) != 64 for value in gold_hashes.values()):
+        raise ValueError("confirmatory freeze gold manifest hashes are invalid")
     documents = freeze.get("documents")
     if not isinstance(documents, list):
         raise ValueError("confirmatory freeze record is missing frozen document/sample provenance")
@@ -269,11 +276,18 @@ def validate_confirmatory_freeze(path: Path | None, bundle: dict, repo: Path) ->
         "sourceSHA256": bundle["sourceSHA256"],
         "annotationSHA256": bundle["annotationSHA256"],
         "sampledTextSHA256": bundle["sampledTextSHA256"],
+        "candidateSelectionPolicyVersion": bundle["candidateSelectionPolicyVersion"],
     }
+    panel = bundle.get("panel")
+    if panel not in {"ordinaryOccurrence", "representative"}:
+        raise ValueError("confirmatory sample bundle is missing a frozen scoring panel")
+    expected["panel"] = panel
     if not any(all(row.get(key) == value for key, value in expected.items()) for row in documents):
         raise ValueError("confirmatory sample bundle is not part of the frozen gold population")
-    if bundle.get("candidateSelectionPolicyVersion") != freeze.get("samplingPolicy"):
-        raise ValueError("confirmatory sample bundle does not use the frozen representative sampling policy")
+    sampling_policies = freeze.get("samplingPolicies")
+    if not isinstance(sampling_policies, dict) \
+            or bundle.get("candidateSelectionPolicyVersion") != sampling_policies.get(panel):
+        raise ValueError("confirmatory sample bundle does not use its frozen panel sampling policy")
     expected_harnesses = {
         checkpoint: harness_sha256(repo, checkpoint) for checkpoint in CHECKPOINTS
     }

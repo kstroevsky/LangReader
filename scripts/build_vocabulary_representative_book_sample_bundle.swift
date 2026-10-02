@@ -14,6 +14,7 @@ private struct AnnotationTemplate: Decodable {
     }
 
     let schemaVersion: Int
+    let panel: String
     let candidateSelectionPolicyVersion: String
     let sampledTextSHA256: String
     let source: Source
@@ -21,6 +22,7 @@ private struct AnnotationTemplate: Decodable {
 
 private struct SampleBundle: Encodable {
     let schemaVersion: Int
+    let panel: String
     let documentAlias: String
     let sourceSHA256: String
     let annotationSHA256: String
@@ -43,7 +45,7 @@ private enum BundleError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            "usage: build_vocabulary_representative_book_sample_bundle <annotation-v2.json> <source.pdf|source.epub> <bundle.json>"
+            "usage: build_vocabulary_representative_book_sample_bundle <annotation-v2-or-v3.json> <source.pdf|source.epub> <bundle.json>"
         case .invalid(let message):
             message
         }
@@ -69,8 +71,8 @@ private enum RepresentativeBookSampleBundleCLI {
                 AnnotationTemplate.self,
                 from: annotationData
             )
-            guard annotation.schemaVersion == 2 else {
-                throw BundleError.invalid("sample bundles require schema-v2 annotation provenance")
+            guard annotation.schemaVersion == 2 || annotation.schemaVersion == 3 else {
+                throw BundleError.invalid("sample bundles require schema-v2 or schema-v3 annotation provenance")
             }
             guard annotation.source.documentFormat == sourceURL.pathExtension.lowercased() else {
                 throw BundleError.invalid("source format does not match annotation provenance")
@@ -91,7 +93,8 @@ private enum RepresentativeBookSampleBundleCLI {
             }
 
             let bundle = SampleBundle(
-                schemaVersion: 1,
+                schemaVersion: 2,
+                panel: annotation.panel,
                 documentAlias: annotation.source.alias,
                 sourceSHA256: annotation.source.sourceSHA256,
                 annotationSHA256: sha256(annotationData),

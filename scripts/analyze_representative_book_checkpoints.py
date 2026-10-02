@@ -11,6 +11,8 @@ from collections import defaultdict
 from itertools import combinations
 from pathlib import Path
 
+from representative_book_annotation_contract import resolve_occurrence_annotation
+
 
 RUNS = {
     "A-requested": ("A", "requested"),
@@ -682,25 +684,32 @@ def validate_confirmatory_freeze(
         raise ValueError("confirmatory freeze record is not frozen")
     if freeze.get("checkpoints") != checkpoints:
         raise ValueError("confirmatory freeze checkpoint revisions differ from the corpus")
-    if gold.get("panel") != "representative" or freeze.get("goldPanel") != "representative":
-        raise ValueError("confirmatory freeze must bind representative-panel gold")
+    panel = gold.get("panel")
+    if panel not in {"ordinaryOccurrence", "representative"}:
+        raise ValueError("confirmatory analysis requires a frozen scoring panel")
+    if panel not in freeze.get("goldPanels", []):
+        raise ValueError(f"confirmatory freeze does not bind {panel} gold")
     expected = {
         "corpusManifestSHA256": sha256_file(corpus_path),
-        "goldManifestSHA256": sha256_file(gold_path),
         "analysisRulesSHA256": sha256_file(rules_path),
         "analysisCodeSHA256": sha256_file(Path(__file__).resolve()),
     }
     for field, value in expected.items():
         if freeze.get(field) != value:
             raise ValueError(f"confirmatory freeze {field} does not match the current artifact")
+    gold_hashes = freeze.get("goldManifestSHA256ByPanel", {})
+    if gold_hashes.get(panel) != sha256_file(gold_path):
+        raise ValueError(f"confirmatory freeze gold hash does not match {panel} gold")
     frozen_documents = {
         (
             row.get("documentID"),
             row.get("sourceSHA256"),
             row.get("annotationSHA256"),
             row.get("sampledTextSHA256"),
+            row.get("candidateSelectionPolicyVersion"),
         )
         for row in freeze.get("documents", [])
+        if row.get("panel") == panel
     }
     gold_documents = {
         (
@@ -708,6 +717,7 @@ def validate_confirmatory_freeze(
             row.get("sourceSHA256"),
             row.get("annotationSHA256"),
             row.get("sampledTextSHA256"),
+            row.get("candidateSelectionPolicyVersion"),
         )
         for row in gold.get("documents", [])
     }
@@ -716,8 +726,9 @@ def validate_confirmatory_freeze(
     policies = {
         row.get("candidateSelectionPolicyVersion") for row in gold.get("documents", [])
     }
-    expected_policy = corpus.get("samplingPolicies", {}).get("representative")
-    if policies != {expected_policy} or freeze.get("samplingPolicy") != expected_policy:
+    expected_policy = corpus.get("samplingPolicies", {}).get(panel)
+    if policies != {expected_policy} \
+            or freeze.get("samplingPolicies", {}).get(panel) != expected_policy:
         raise ValueError("confirmatory freeze sampling policy differs from frozen gold/corpus")
 
 
@@ -888,7 +899,11 @@ def build_observations(
         gold_ranges: list[tuple[int, int, int, str]] = []
         for anchor in annotation["anchors"]:
             for occurrence in anchor.get("occurrences", []):
-                if occurrence.get("reviewStatus") != "approved":
+                resolved_annotation = resolve_occurrence_annotation(
+                    occurrence,
+                    require_double_annotation=gold.get("dataRole") == "confirmatory",
+                )
+                if resolved_annotation["reviewStatus"] != "approved":
                     continue
                 occurrence_id = occurrence["occurrenceID"]
                 if occurrence_id in seen_occurrences:
@@ -902,8 +917,8 @@ def build_observations(
                     occurrence["utf16Length"],
                     physical_id,
                 ))
-                gold_lemma = canonical_lemma(occurrence["goldLemma"])
-                gold_pos = occurrence["goldPartOfSpeech"]
+                gold_lemma = canonical_lemma(resolved_annotation["goldLemma"])
+                gold_pos = resolved_annotation["goldPartOfSpeech"]
                 row = {
                     "documentID": document_id,
                     "workFamilyID": document["workFamilyID"],
@@ -1469,7 +1484,12 @@ def analyze(
         "exactJoinDiagnostics": join_diagnostics,
         "metricInterpretation": {
             "samplingPopulation": (
-                "Representative-panel estimates apply to repeated canonical-surface candidates "
+                "Ordinary-occurrence estimates apply to every eligible lexical token inside the "
+                "frozen selected scoring source units, including singletons and varied inflections; "
+                "they are not whole-library exposure estimates without valid design weights."
+                if gold.get("panel") == "ordinaryOccurrence"
+                else
+                "Reconciliation-panel estimates apply to repeated canonical-surface candidates "
                 "with at least two sampled occurrences that are eligible for lexical reconciliation; "
                 "they are not estimates over arbitrary vocabulary occurrences in all books."
             ),
@@ -1819,8 +1839,8 @@ def main() -> int:
     if gold.get("dataRole") == "confirmatory":
         if gold.get("status") != "frozen":
             raise ValueError("confirmatory analysis requires frozen gold")
-        if gold.get("panel") != "representative":
-            raise ValueError("confirmatory analysis requires representative-panel gold")
+        if gold.get("panel") not in {"ordinaryOccurrence", "representative"}:
+            raise ValueError("confirmatory analysis requires a frozen scoring-panel gold manifest")
         if rules.get("analysisStatus") != "frozen":
             raise ValueError("confirmatory analysis requires frozen analysis rules")
         if args.confirmatory_freeze is None:

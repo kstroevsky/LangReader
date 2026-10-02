@@ -1,0 +1,177 @@
+{
+  "schemaVersion": 1,
+  "status": "development-not-frozen",
+  "protocolVersion": "representative-book-validation-v1",
+  "endpoints": [
+    {
+      "endpointID": "adr0001-b3-precision-benefit",
+      "panel": "representative",
+      "contrast": "A-requested->B-requested",
+      "metric": "b3PrecisionAtComparableUsefulCoverage",
+      "direction": "higher-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "adr0001-b3-recall-benefit",
+      "panel": "representative",
+      "contrast": "A-requested->B-requested",
+      "metric": "b3RecallAtComparableUsefulCoverage",
+      "direction": "higher-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "adr0001-assessment-instability",
+      "panel": "ordinaryOccurrence",
+      "contrast": "A-requested->B-requested",
+      "metric": "assessmentInstabilityDelta",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "split-decision-precision",
+      "panel": "ordinaryOccurrence",
+      "contrast": "per-candidate-mode",
+      "metric": "actualSplitDecisionPrecision",
+      "direction": "higher-is-better",
+      "thresholdValue": 0.98,
+      "confidenceMethod": "wilson-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "split-decision-wilson-lower",
+      "panel": "ordinaryOccurrence",
+      "contrast": "per-candidate-mode",
+      "metric": "actualSplitDecisionPrecisionWilson95Lower",
+      "direction": "higher-is-better",
+      "thresholdValue": 0.95,
+      "confidenceMethod": "wilson-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "false-merge-noninferiority",
+      "panel": "ordinaryOccurrence",
+      "contrast": "B-requested->C-requested",
+      "metric": "falseMergePairRateDelta",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "predicted-merge-impurity",
+      "panel": "ordinaryOccurrence",
+      "contrast": "per-candidate-mode",
+      "metric": "predictedMergeImpurity",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "frozen-operating-point",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "collision-affected-occurrence-rate",
+      "panel": "ordinaryOccurrence",
+      "contrast": "per-candidate-mode",
+      "metric": "collisionAffectedOccurrenceRate",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "frozen-operating-point",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "useful-coverage",
+      "panel": "ordinaryOccurrence",
+      "contrast": "per-candidate-mode-and-language",
+      "metric": "usefulResolvedCoverage",
+      "direction": "higher-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "frozen-operating-point",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "correct-output-yield-loss",
+      "panel": "ordinaryOccurrence",
+      "contrast": "paired-candidate-mode-and-language",
+      "metric": "correctOutputYieldLoss",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "direct-evidence-burden",
+      "panel": "ordinaryOccurrence",
+      "contrast": "per-candidate-mode-and-language",
+      "metric": "directEvidenceOnlyBurden",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "frozen-operating-point",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "b-to-c-requested-semantic-parity",
+      "panel": "ordinaryOccurrence",
+      "contrast": "B-requested->C-requested",
+      "metric": "semanticParityMismatchCount",
+      "direction": "lower-is-better",
+      "thresholdValue": 0,
+      "confidenceMethod": "exact-count",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "c-automatic-quality-noninferiority",
+      "panel": "ordinaryOccurrence",
+      "contrast": "C-requested->C-automatic",
+      "metric": "integratedLexicalQualityDelta",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "routing-invariant-violations",
+      "panel": "scenario",
+      "contrast": "C",
+      "metric": "routingInvariantViolationCount",
+      "direction": "lower-is-better",
+      "thresholdValue": 0,
+      "confidenceMethod": "exact-count",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "nlp-degradation-forbidden-splits",
+      "panel": "scenario",
+      "contrast": "B-and-C",
+      "metric": "automaticSplitsWhenRequiredNLPUnavailable",
+      "direction": "lower-is-better",
+      "thresholdValue": 0,
+      "confidenceMethod": "exact-count",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "cross-format-parity",
+      "panel": "scenario",
+      "contrast": "PDF-EPUB-DOCX",
+      "metric": "controlledSemanticParityMismatchCount",
+      "direction": "lower-is-better",
+      "thresholdValue": 0,
+      "confidenceMethod": "exact-count",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "performance-budget",
+      "panel": "scenario",
+      "contrast": "candidate-vs-frozen-budget",
+      "metric": "measuredPerformanceBudget",
+      "direction": "within-budget",
+      "thresholdValue": null,
+      "confidenceMethod": "measured-budget",
+      "requiredForRelease": true
+    }
+  ]
+}

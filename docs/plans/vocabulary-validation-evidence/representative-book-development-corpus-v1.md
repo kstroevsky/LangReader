@@ -16,10 +16,13 @@ The role split was made from source/cohort structure before checkpoint predictio
 
 ## Panels
 
-Every development source may produce two distinct panels:
+Every development source may produce three distinct panels:
 
 - `representative-book-challenge-v3`: development-only failure finding. NaturalLanguage lemma/POS output may prioritize suspicious anchors.
+- `representative-book-ordinary-occurrence-v1`: prediction-independent seeded source-unit selection with exhaustive eligible-token retention inside each scoring unit, including singletons and varied inflections.
 - `representative-book-representative-v2`: prediction-independent source-position/canonical-surface sampling over repeated canonical surface forms. Its estimand is behavior on repeated lexical-surface candidates eligible for reconciliation, not arbitrary vocabulary occurrences or a probability sample of all books.
+
+The three panels are reported separately and are never pooled into one book-accuracy estimate.
 
 PDF v3/v2 sampling operates across readable PDFKit pages and preserves original page numbers in provenance. EPUB uses deterministic `epub-paragraph-pack-v1` units extracted through the production `WebDocumentLoader`.
 
@@ -42,6 +45,6 @@ Schema-v2 PDF/EPUB annotations use the same production extraction policy for gen
 
 ## Current boundary
 
-The 20-source role/corpus freeze and executable tooling are ready, but broad development human gold has not been frozen. Development challenge/representative templates may be generated and reviewed iteratively. Confirmatory A/B/C execution remains separately blocked until the 50-source holdout has blind human gold, numeric non-inferiority margins, bootstrap count, missing-data/enrollment/retry rules, and the final confirmatory freeze record.
+The 20-source role/corpus freeze and executable tooling are ready, but broad development human gold has not been completed. All three development panels may be generated and reviewed iteratively. Confirmatory execution remains blocked until both holdout scoring panels have independent double annotation, all numeric margins/support/coverage budgets and bootstrap settings are frozen, and the complete execution certificate binds every required companion evidence suite.
 
 DOCX controlled parity, deliberate NLP degradation, assessment-path consequences, and unsupported-language routing remain separate required experiment strata; they are not inferred from the natural PDF/EPUB book sample.

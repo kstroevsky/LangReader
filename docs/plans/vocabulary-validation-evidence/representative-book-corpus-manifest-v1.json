@@ -26,6 +26,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Daniel Kehlmann - Tyll [German].epub",
@@ -53,6 +54,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Dudenredaktion - Duden – Die Grammatik, 10. Auflage [German].pdf",
@@ -80,6 +82,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Juli Zeh - Corpus Delicti [German].pdf",
@@ -107,6 +110,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Juli Zeh - Unterleuten [German].pdf",
@@ -134,6 +138,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Patrick Radden Keefe - Sage nichts [German].epub",
@@ -161,6 +166,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Robert Menasse - Die Hauptstadt [German].epub",
@@ -188,6 +194,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Saša Stanišić - Herkunft [German].pdf",
@@ -215,6 +222,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "de/Wolf Haas - Wackelkontakt [German].epub",
@@ -242,6 +250,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Anton Hur - Toward Eternity [English].epub",
@@ -269,6 +278,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Clayton Christensen - The Innovator's Dilemma [English].pdf",
@@ -296,6 +306,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Cormac McCarthy - No Country for Old Men [English].pdf",
@@ -323,6 +334,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Elmore Leonard - Get Shorty [English].pdf",
@@ -350,6 +362,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/George Saunders - Lincoln in the Bardo [English].pdf",
@@ -377,6 +390,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Nell Zink - Sister Europe [English].epub",
@@ -404,6 +418,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Rachel Kushner - Creation Lake [English].epub",
@@ -431,6 +446,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Samin Nosrat - Salt, Fat, Acid, Heat [English].pdf",
@@ -458,6 +474,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/University of Chicago Press Editorial Staff - The Chicago Manual of Style, 18th Edition [English].pdf",
@@ -485,6 +502,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en/Zadie Smith - NW [English].epub",
@@ -511,6 +529,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Andrew Hunt, David Thomas - The Pragmatic Programmer [English].pdf",
@@ -537,6 +556,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Carlo Rovelli - Seven Brief Lessons on Physics [English].epub",
@@ -563,6 +583,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Carlo Rovelli - Sieben kurze Lektionen über Physik [German].pdf",
@@ -589,6 +610,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Christopher Clark - Die Schlafwandler [German].pdf",
@@ -615,6 +637,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Christopher Clark - Frühling der Revolution [German].epub",
@@ -641,6 +664,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Christopher Clark - Revolutionary Spring [English].pdf",
@@ -667,6 +691,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Christopher Clark - The Sleepwalkers [English].pdf",
@@ -693,6 +718,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Daniel Kahneman - Schnelles Denken, langsames Denken [German].pdf",
@@ -719,6 +745,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Daniel Kahneman - Thinking, Fast and Slow [English].pdf",
@@ -745,6 +772,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/EU AI Act [English].pdf",
@@ -771,6 +799,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/EU AI Act [German].pdf",
@@ -797,6 +826,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Ed Yong - An Immense World [English].pdf",
@@ -823,6 +853,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Ed Yong - Die erstaunlichen Sinne der Tiere [German].pdf",
@@ -849,6 +880,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Eliyahu M. Goldratt, Jeff Cox - Das Ziel [German].epub",
@@ -875,6 +907,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Eliyahu M. Goldratt, Jeff Cox - The Goal [English].pdf",
@@ -901,6 +934,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Eric Matthes - Python Crash Course [English].pdf",
@@ -927,6 +961,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Eric Matthes - Python Crashkurs [German].pdf",
@@ -953,6 +988,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Friedrich Dürrenmatt - Der Richter und sein Henker [German].epub",
@@ -979,6 +1015,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Friedrich Dürrenmatt - The Judge and His Hangman [English].epub",
@@ -1005,6 +1042,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/GDPR - DSGVO [German].pdf",
@@ -1031,6 +1069,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/GDPR [English].pdf",
@@ -1057,6 +1096,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Gillian Flynn - Gone Girl [English].pdf",
@@ -1083,6 +1123,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Gillian Flynn - Gone Girl – Das perfekte Opfer [German].pdf",
@@ -1109,6 +1150,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Jenny Erpenbeck - Kairos [English].epub",
@@ -1135,6 +1177,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Jenny Erpenbeck - Kairos [German].pdf",
@@ -1161,6 +1204,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/John Carreyrou - Bad Blood [English].pdf",
@@ -1187,6 +1231,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/John Hersey - Hiroshima [English].epub",
@@ -1213,6 +1258,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/John Hersey - Hiroshima [German].pdf",
@@ -1239,6 +1285,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Kazuo Ishiguro - Klara and the Sun [English].pdf",
@@ -1265,6 +1312,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Kazuo Ishiguro - Klara und die Sonne [German].epub",
@@ -1291,6 +1339,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Martin Kleppmann - Datenintensive Anwendungen designen [German].epub",
@@ -1317,6 +1366,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Martin Kleppmann - Designing Data-Intensive Applications [English].pdf",
@@ -1343,6 +1393,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Mary Beard - SPQR [English].pdf",
@@ -1369,6 +1420,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Mary Beard - SPQR – Die tausendjährige Geschichte Roms [German].pdf",
@@ -1396,6 +1448,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Patrick Radden Keefe - Say Nothing [English].epub",
@@ -1422,6 +1475,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Richard Osman - Der Donnerstagsmordclub [German].pdf",
@@ -1448,6 +1502,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Richard Osman - The Thursday Murder Club [English].pdf",
@@ -1474,6 +1529,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Sally Rooney - Normal People [English].pdf",
@@ -1500,6 +1556,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Sally Rooney - Normale Menschen [German].pdf",
@@ -1527,6 +1584,7 @@
       "period": "pendingBlindAssessment",
       "plannedPanels": [
         "challenge",
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Saša Stanišić - Where You Come From [English].epub",
@@ -1553,6 +1611,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Siddhartha Mukherjee - Das Gen [German].pdf",
@@ -1579,6 +1638,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Siddhartha Mukherjee - The Gene [English].pdf",
@@ -1605,6 +1665,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Svetlana Alexievich - Secondhand Time [English].pdf",
@@ -1631,6 +1692,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Svetlana Alexievich - Secondhand-Zeit [German].epub",
@@ -1657,6 +1719,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Tara Westover - Befreit [German].epub",
@@ -1683,6 +1746,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Tara Westover - Educated [English].pdf",
@@ -1709,6 +1773,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Trevor Noah - Born a Crime [English].pdf",
@@ -1735,6 +1800,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Trevor Noah - Farbenblind [German].epub",
@@ -1761,6 +1827,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Vaclav Smil - How the World Really Works [English].pdf",
@@ -1787,6 +1854,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Vaclav Smil - Wie die Welt wirklich funktioniert [German].epub",
@@ -1813,6 +1881,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Walter Isaacson - Steve Jobs [English].pdf",
@@ -1839,6 +1908,7 @@
       "lengthBand": "pendingBlindAssessment",
       "period": "pendingBlindAssessment",
       "plannedPanels": [
+        "ordinaryOccurrence",
         "representative"
       ],
       "relativePath": "en+de/Walter Isaacson - Steve Jobs [German].pdf",
@@ -1856,6 +1926,7 @@
   },
   "samplingPolicies": {
     "developmentChallenge": "representative-book-challenge-v3",
+    "ordinaryOccurrence": "representative-book-ordinary-occurrence-v1",
     "representative": "representative-book-representative-v2"
   },
   "schemaVersion": 1,

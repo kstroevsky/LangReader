@@ -3,6 +3,7 @@ import Foundation
 
 struct RepresentativeBookSampleBundle: Decodable {
     let schemaVersion: Int
+    let panel: String?
     let documentAlias: String
     let sourceSHA256: String
     let annotationSHA256: String
@@ -218,7 +219,7 @@ func representativeBookReadBundle(_ path: String) throws -> RepresentativeBookSa
         RepresentativeBookSampleBundle.self,
         from: Data(contentsOf: URL(fileURLWithPath: path))
     )
-    guard bundle.schemaVersion == 1,
+    guard (bundle.schemaVersion == 1 || bundle.schemaVersion == 2),
           bundle.containsExtractedProse,
           bundle.sampledTexts.count == bundle.sampledUnitNumbers.count,
           !bundle.sampledTexts.isEmpty else {

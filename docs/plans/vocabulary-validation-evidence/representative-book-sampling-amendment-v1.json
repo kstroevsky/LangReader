@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "status": "development-not-frozen",
+  "protocolVersion": "representative-book-validation-v1",
+  "amendmentID": "representative-book-two-confirmatory-panels-v1",
+  "reason": "Separate ordinary lexical-occurrence estimation from repeated-surface reconciliation measurement without changing the frozen 50-document confirmatory membership.",
+  "documentMembershipChange": false,
+  "confirmatoryExecutionAuthorized": false,
+  "panels": {
+    "ordinaryOccurrence": {
+      "policyVersion": "representative-book-ordinary-occurrence-v1",
+      "selection": "Seeded outcome-independent source-unit sampling followed by exhaustive retention of every eligible lexical token inside each selected scoring unit.",
+      "estimand": "Lexical correctness, abstention, and exact-range missing/extra output on the frozen ordinary-occurrence sample, including singleton surfaces and varied inflections."
+    },
+    "representative": {
+      "policyVersion": "representative-book-representative-v2",
+      "selection": "Existing prediction-independent repeated canonical-surface policy.",
+      "estimand": "Reconciliation behavior among repeated canonical-surface candidates eligible under the existing selection and caps."
+    },
+    "challenge": {
+      "policyVersion": "representative-book-challenge-v3",
+      "selection": "Development-only prediction-assisted failure finding.",
+      "estimand": "Failure discovery only; never pooled into confirmatory ordinary-occurrence or reconciliation accuracy."
+    }
+  },
+  "poolingRule": "The three panels have distinct sampling purposes and may not be pooled into a single book-accuracy estimate.",
+  "goldRule": "Both confirmatory scoring panels require two independent annotation passes per retained scoring occurrence, followed by reasoned adjudication of disagreements, before gold freeze.",
+  "executionRule": "No confirmatory checkpoint export may run until both panel gold manifests and all analysis prerequisites are frozen into one execution certificate."
+}

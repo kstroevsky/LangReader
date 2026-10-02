@@ -264,7 +264,7 @@ private func materialize(annotationURL: URL, sourceURL: URL, outputURL: URL) thr
         AnnotationTemplate.self,
         from: Data(contentsOf: annotationURL)
     )
-    guard template.schemaVersion == 1 || template.schemaVersion == 2 else {
+    guard template.schemaVersion == 1 || template.schemaVersion == 2 || template.schemaVersion == 3 else {
         throw MaterializeError.invalid("unsupported representative-book annotation schema")
     }
     guard template.source.dataRole == "development" || template.source.dataRole == "confirmatory" else {

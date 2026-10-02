@@ -43,6 +43,24 @@
     "assessmentInstability": null,
     "falseMergeRate": null
   },
+  "coverageGuardrails": {
+    "minimumUsefulResolvedCoverageByLanguage": {
+      "de": null,
+      "en": null
+    },
+    "maximumCorrectOutputYieldLossByLanguage": {
+      "de": null,
+      "en": null
+    },
+    "maximumDirectEvidenceOnlyBurdenByLanguage": {
+      "de": null,
+      "en": null
+    }
+  },
+  "mergeSafetyGuardrails": {
+    "maximumCollisionAffectedOccurrenceRate": null,
+    "maximumPredictedMergeImpurity": null
+  },
   "nonInferioritySemantics": {
     "assessmentInstability": "maximum acceptable B-to-C increase; lower is better",
     "falseMergeRate": "maximum acceptable B-requested-to-C-requested increase in broad falseMergePairRate; the upper dependency-group-bootstrap confidence bound must not exceed the margin; work-family bootstrap is sensitivity analysis"
