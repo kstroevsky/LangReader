@@ -6,8 +6,14 @@ private func exportBaseline(
     bundle: RepresentativeBookSampleBundle,
     checkpointID: String,
     revision: String,
-    harnessSHA256: String
+    harnessSHA256: String,
+    languageMode: String
 ) throws -> RepresentativeBookCheckpointExport {
+    guard languageMode == "requested" else {
+        throw RepresentativeBookCheckpointExportError.invalid(
+            "checkpoint A supports requested-language export only"
+        )
+    }
     guard let index = VocabularyDocumentLemmaIndex(
         texts: bundle.sampledTexts,
         language: NLLanguage(rawValue: bundle.languageCode),
@@ -71,8 +77,20 @@ private func exportBaseline(
     }
 
     return RepresentativeBookCheckpointExport(
-        schemaVersion: 1,
+        schemaVersion: 2,
         checkpoint: RepresentativeBookCheckpointDescriptor(id: checkpointID, revision: revision),
+        languageMode: languageMode,
+        languageDecision: RepresentativeBookLanguageDecision(
+            mode: languageMode,
+            requestedLanguage: bundle.languageCode,
+            detectedLanguage: nil,
+            routedLanguage: bundle.languageCode,
+            provenance: "requestedLanguage",
+            status: "resolved",
+            undeterminedReason: nil
+        ),
+        executionStatus: "completed",
+        splitEventCapability: "unavailableHistoricalBaseline",
         documentAlias: bundle.documentAlias,
         sourceSHA256: bundle.sourceSHA256,
         annotationSHA256: bundle.annotationSHA256,
@@ -86,10 +104,11 @@ private func exportBaseline(
         sampledUnitNumbers: bundle.sampledUnitNumbers,
         environment: representativeBookEnvironment(
             naturalLanguageRuntime: "Apple NaturalLanguage; model revision not exposed",
-            languageSelectionMode: "requestedLanguage",
+            languageSelectionMode: languageMode,
             experimentHarnessSHA256: harnessSHA256
         ),
-        records: records
+        records: records,
+        splitEvents: []
     )
 }
 
@@ -98,7 +117,7 @@ private enum CheckpointABaselineExporterCLI {
     static func main() {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            guard arguments.count == 5 else {
+            guard arguments.count == 6 else {
                 throw RepresentativeBookCheckpointExportError.usage
             }
             let bundle = try representativeBookReadBundle(arguments[0])
@@ -106,7 +125,8 @@ private enum CheckpointABaselineExporterCLI {
                 bundle: bundle,
                 checkpointID: arguments[2],
                 revision: arguments[3],
-                harnessSHA256: arguments[4]
+                harnessSHA256: arguments[4],
+                languageMode: arguments[5]
             )
             try representativeBookWriteExport(result, path: arguments[1])
             print("wrote \(result.records.count) checkpoint-A assignments")

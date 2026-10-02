@@ -16,6 +16,11 @@ CHECKPOINTS = {
     "B": "ac321721cdd52d966cc859040106feb544a67735",
     "C": "970b049d7aa3a0770c6b9dfa84e6b40e6e327da9",
 }
+RUN_MODES = {
+    "A": ("requested",),
+    "B": ("requested",),
+    "C": ("requested", "automatic"),
+}
 
 
 def harness_sha256(repo: Path, checkpoint: str) -> str:
@@ -104,12 +109,28 @@ def compile_exporter(repo: Path, checkpoint: str, revision: str, temp: Path) -> 
     return output
 
 
-def validate_export(path: Path, checkpoint: str, bundle: dict, harness_sha: str) -> None:
+def validate_export(
+    path: Path,
+    checkpoint: str,
+    language_mode: str,
+    bundle: dict,
+    harness_sha: str,
+) -> None:
     value = json.loads(path.read_text(encoding="utf-8"))
-    if value.get("schemaVersion") != 1:
+    run_id = f"{checkpoint}-{language_mode}"
+    if value.get("schemaVersion") != 2:
         raise ValueError(f"{checkpoint}: unexpected export schema")
     if value.get("checkpoint") != {"id": checkpoint, "revision": CHECKPOINTS[checkpoint]}:
         raise ValueError(f"{checkpoint}: checkpoint provenance mismatch")
+    if value.get("languageMode") != language_mode:
+        raise ValueError(f"{run_id}: language mode mismatch")
+    language_decision = value.get("languageDecision")
+    if not isinstance(language_decision, dict) or language_decision.get("mode") != language_mode:
+        raise ValueError(f"{run_id}: missing language decision")
+    if language_decision.get("requestedLanguage") != bundle["languageCode"]:
+        raise ValueError(f"{run_id}: requested-language provenance mismatch")
+    if value.get("executionStatus") not in {"completed", "completedWithUndeterminedLanguage"}:
+        raise ValueError(f"{run_id}: invalid execution status")
     if value.get("sourceSHA256") != bundle["sourceSHA256"]:
         raise ValueError(f"{checkpoint}: source hash mismatch")
     if value.get("annotationSHA256") != bundle["annotationSHA256"]:
@@ -139,8 +160,8 @@ def validate_export(path: Path, checkpoint: str, bundle: dict, harness_sha: str)
     if environment["experimentHarnessSHA256"] != harness_sha:
         raise ValueError(f"{checkpoint}: experiment harness hash mismatch")
     records = value.get("records")
-    if not isinstance(records, list) or not records:
-        raise ValueError(f"{checkpoint}: no occurrence records exported")
+    if not isinstance(records, list):
+        raise ValueError(f"{run_id}: occurrence records must be an array")
     for row in records:
         for field in (
             "assignmentID", "physicalOccurrenceID", "sampledUnitIndex", "sourceUnitNumber",
@@ -148,7 +169,44 @@ def validate_export(path: Path, checkpoint: str, bundle: dict, harness_sha: str)
             "contextFingerprint", "providers", "analyses",
         ):
             if field not in row:
-                raise ValueError(f"{checkpoint}: record missing {field}")
+                raise ValueError(f"{run_id}: record missing {field}")
+
+    split_events = value.get("splitEvents")
+    if not isinstance(split_events, list):
+        raise ValueError(f"{run_id}: splitEvents must be an array")
+    if checkpoint == "A":
+        if value.get("splitEventCapability") != "unavailableHistoricalBaseline":
+            raise ValueError("A: historical baseline split-event capability changed")
+        if split_events:
+            raise ValueError("A: historical baseline must not emulate reconciler split events")
+    else:
+        if value.get("splitEventCapability") != "actualReconcilerEvents":
+            raise ValueError(f"{run_id}: actual reconciler split-event capability is missing")
+        decision_ids: set[str] = set()
+        for event in split_events:
+            decision_id = event.get("decisionID")
+            if not isinstance(decision_id, str) or len(decision_id) != 64:
+                raise ValueError(f"{run_id}: split event has invalid decisionID")
+            if decision_id in decision_ids:
+                raise ValueError(f"{run_id}: duplicate split decisionID")
+            decision_ids.add(decision_id)
+            members = event.get("memberPhysicalOccurrenceIDs")
+            children = event.get("children")
+            residuals = event.get("residualPhysicalOccurrenceIDs")
+            if not isinstance(members, list) or not members:
+                raise ValueError(f"{run_id}: split event has no complete membership")
+            if not isinstance(children, list) or len(children) < 2 or not isinstance(residuals, list):
+                raise ValueError(f"{run_id}: split event partition is incomplete")
+            assigned = [
+                occurrence_id
+                for child in children
+                for occurrence_id in child.get("assignedPhysicalOccurrenceIDs", [])
+            ]
+            if len(set(assigned + residuals)) != len(assigned) + len(residuals):
+                raise ValueError(f"{run_id}: split event assigns one member more than once")
+            if set(assigned) | set(residuals) != set(members):
+                raise ValueError(f"{run_id}: split event membership does not equal children plus residuals")
+
     if checkpoint == "A":
         if any(row.get("resolutionState") is not None for row in records):
             raise ValueError("A: baseline must not emulate ADR-0001 resolution state")
@@ -156,6 +214,32 @@ def validate_export(path: Path, checkpoint: str, bundle: dict, harness_sha: str)
             raise ValueError("A: baseline must not emulate ADR-0001 assessment identity policy")
     if checkpoint == "B" and any(row.get("detectedLanguage") is not None for row in records):
         raise ValueError("B: pre-ADR-0002 export unexpectedly contains detected language")
+    if language_mode == "requested":
+        if language_decision.get("status") != "resolved":
+            raise ValueError(f"{run_id}: requested-language run did not resolve requested language")
+        if language_decision.get("detectedLanguage") is not None:
+            raise ValueError(f"{run_id}: requested-language run unexpectedly contains detection")
+        if language_decision.get("routedLanguage") != bundle["languageCode"]:
+            raise ValueError(f"{run_id}: requested-language run routed to another language")
+    elif checkpoint == "C":
+        status = language_decision.get("status")
+        if status == "resolved":
+            if not language_decision.get("detectedLanguage"):
+                raise ValueError("C-automatic: resolved detection is missing detected language")
+            if language_decision.get("routedLanguage") != language_decision.get("detectedLanguage"):
+                raise ValueError("C-automatic: detected and routed languages differ")
+        elif status == "undetermined":
+            if language_decision.get("detectedLanguage") is not None \
+                    or language_decision.get("routedLanguage") is not None:
+                raise ValueError(
+                    "C-automatic: undetermined detection must not fall back to requested/gold language"
+                )
+            if records or split_events:
+                raise ValueError("C-automatic: undetermined language emitted lexical predictions")
+            if value.get("executionStatus") != "completedWithUndeterminedLanguage":
+                raise ValueError("C-automatic: undetermined language status is inconsistent")
+        else:
+            raise ValueError("C-automatic: invalid language decision status")
 
 
 def validate_confirmatory_freeze(path: Path | None, bundle: dict, repo: Path) -> None:
@@ -212,20 +296,22 @@ def run_bundle_with_exporters(
     for checkpoint in checkpoints:
         revision = CHECKPOINTS[checkpoint]
         harness_sha = harness_sha256(repo, checkpoint)
-        output = output_dir / f"checkpoint-{checkpoint.lower()}.json"
-        run(
-            [
-                str(executables[checkpoint]),
-                str(bundle_path),
-                str(output),
-                checkpoint,
-                revision,
-                harness_sha,
-            ],
-            cwd=repo,
-        )
-        validate_export(output, checkpoint, bundle, harness_sha)
-        print(f"validated checkpoint {checkpoint}: {output}")
+        for language_mode in RUN_MODES[checkpoint]:
+            output = output_dir / f"checkpoint-{checkpoint.lower()}-{language_mode}.json"
+            run(
+                [
+                    str(executables[checkpoint]),
+                    str(bundle_path),
+                    str(output),
+                    checkpoint,
+                    revision,
+                    harness_sha,
+                    language_mode,
+                ],
+                cwd=repo,
+            )
+            validate_export(output, checkpoint, language_mode, bundle, harness_sha)
+            print(f"validated checkpoint {checkpoint} {language_mode}: {output}")
 
 
 def export_bundles(

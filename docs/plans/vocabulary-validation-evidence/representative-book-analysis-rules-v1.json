@@ -1,7 +1,9 @@
 {
   "analysisStatus": "development-not-frozen",
   "bootstrap": {
-    "cluster": "workFamilyID",
+    "primaryCluster": "dependencyGroupID",
+    "primaryClusterDefinition": "Connected components of workFamilyID plus verified non-generic authorCluster, so translations and multiple works by the same author are resampled together.",
+    "sensitivityCluster": "workFamilyID",
     "confidenceInterval": 0.95,
     "replicates": null,
     "seed": 20261002
@@ -10,6 +12,12 @@
     "automaticSplitsWhenNLPUnavailable": 0,
     "splitPrecisionMinimum": 0.98,
     "splitPrecisionWilson95LowerMinimum": 0.95
+  },
+  "runConfigurations": {
+    "A-requested": "Historical pre-ADR baseline using the corpus requested language.",
+    "B-requested": "ADR-0001 checkpoint using the corpus requested language.",
+    "C-requested": "ADR-0002 checkpoint forced to the corpus requested language so B-to-C isolates adapter/reconciliation changes.",
+    "C-automatic": "ADR-0002 checkpoint using automatic language detection; compare only against C-requested to isolate detection effects. Undetermined detection must not fall back to requested/gold language."
   },
   "languageRoutingInvariantCounters": {
     "englishRequestFallsThroughToGermanWiktionary": 0,
@@ -24,9 +32,11 @@
     "unknownLanguageSilentlyBecomesEnglish": 0
   },
   "metricDefinitions": {
-    "b3AndPairMetrics": "Resolved-only partition metrics; interpret jointly with resolvedOccurrenceCoverage and resolvedAnchorCoverage so abstention cannot be mistaken for unconditional improvement.",
+    "fixedDenominatorOutcomes": "Every approved scoring occurrence is exactly one of correct resolved (C), incorrect/conflicting resolved (W), explicit abstention/residual (U), or missing exact-range output (M). Useful resolved coverage=(C+W)/N, correct-output yield=C/N, incorrect-resolved burden=W/N, abstention=U/N, and missing=M/N.",
+    "b3AndPairMetrics": "Resolved-only partition metrics; interpret jointly with usefulResolvedCoverage, correctOutputYield, abstentionRate, and missingOutputRate so selective abstention cannot be mistaken for unconditional improvement.",
     "falseMergePairRate": "Within-document rate among resolved occurrence pairs with different gold lexical keys that receive the same predicted lexical key; includes cross-lemma collisions.",
-    "splitPrecision": "Precision of deciding that a gold lemma anchor should be split; it does not measure correctness of occurrence assignment within the resulting children.",
+    "predictedMergeImpurity": "Occurrence-weighted minority-gold mass inside impure predicted lexical clusters; collisionAffectedOccurrenceRate reports every resolved occurrence touched by such a cluster.",
+    "splitPrecision": "Precision of actual VocabularyLexicalReconciler resolvedSplit decisions. Gold-anchor fragmentation inferred from final assignments is diagnostic only and is not a split decision. Split-decision correctness and child-assignment correctness are reported separately.",
     "withinGoldLemmaFalseMergePairRate": "Narrow diagnostic among resolved occurrence pairs with different gold lexical keys inside the same gold lemma anchor."
   },
   "nonInferiorityMargins": {
@@ -35,7 +45,7 @@
   },
   "nonInferioritySemantics": {
     "assessmentInstability": "maximum acceptable B-to-C increase; lower is better",
-    "falseMergeRate": "maximum acceptable B-to-C increase in broad falseMergePairRate; upper work-family-bootstrap confidence bound must not exceed the margin"
+    "falseMergeRate": "maximum acceptable B-requested-to-C-requested increase in broad falseMergePairRate; the upper dependency-group-bootstrap confidence bound must not exceed the margin; work-family bootstrap is sensitivity analysis"
   },
   "reporting": {
     "macroGroupings": [
@@ -47,7 +57,12 @@
     ],
     "micro": true
   },
-  "representativeSamplingEstimand": "Repeated canonical-surface candidates with at least two sampled occurrences that are eligible for lexical reconciliation; not arbitrary vocabulary occurrences and not a probability sample of all books.",
+  "samplingEstimands": {
+    "ordinaryOccurrence": "Prediction-independent ordinary lexical occurrences, including singletons and varied inflections; estimates ordinary occurrence-level lexical behavior on its own frozen panel.",
+    "repeatedSurfaceReconciliation": "Repeated canonical-surface candidates with at least two sampled occurrences that are eligible for lexical reconciliation; estimates reconciliation behavior on its own frozen panel.",
+    "developmentChallenge": "Prediction-assisted failure-finding material used only during development; never pooled with either confirmatory estimand."
+  },
+  "panelPoolingRule": "Ordinary-occurrence, repeated-surface reconciliation, and development challenge results are separate estimands and must never be pooled into a single 'book accuracy' number.",
   "plannedStratification": [
     "language",
     "genre",
@@ -57,16 +72,23 @@
     "occurrenceCountBand"
   ],
   "missingDataPolicy": {
-    "documentLevel": "Every document in the frozen confirmatory holdout must have A, B, and C exports before the confirmatory analysis is complete; documents may not be removed after outputs are opened.",
+    "documentLevel": "Every document in the frozen confirmatory holdout must have A-requested, B-requested, C-requested, and C-automatic exports before the confirmatory analysis is complete; documents may not be removed after outputs are opened.",
     "goldLevel": "Unusable occurrences must be rejected before gold freeze and frozen gold must contain zero unreviewed occurrences.",
-    "modelOutputLevel": "Ambiguous, unresolved, null, or otherwise absent lexical resolution produced by a checkpoint is a model outcome, not missing data, and remains in the frozen occurrence denominator."
+    "modelOutputLevel": "Ambiguous, unresolved, residual, or otherwise abstained lexical resolution is an explicit model outcome. Absence of an exact-range output is missing output. Both remain in the fixed frozen occurrence denominator.",
+    "joinLevel": "Exact physical-range joins are mandatory. Extra outputs, duplicate outputs, and overlapping-but-nonidentical boundary outputs are counted and reported; they may not be silently coerced onto gold occurrences."
+  },
+  "splitAdequacy": {
+    "minimumEvaluableEventsPerLanguage": null,
+    "minimumEvaluableEventsPerDependencyGroup": null,
+    "status": "development-prerequisites-not-frozen"
   },
   "requiredConfirmatoryChecks": [
     "naturalBookCheckpointAnalysis",
     "lexicalReconcilerNLPDegradation",
     "languageRoutingInvariants",
     "controlledCrossFormatParity",
-    "assessmentConsequences"
+    "assessmentConsequences",
+    "performance"
   ],
   "retryPolicy": {
     "allowed": "Infrastructure-only failures may be rerun with the identical frozen source/sample, checkpoint revision, experiment harness, and runtime policy.",
@@ -75,10 +97,10 @@
   },
   "stoppingEnrollmentRule": {
     "automaticSplitAdequacyTarget": 250,
-    "automaticSplitAdequacyTargetMeaning": "Practical evidence-resolution target for predicted automatic split decisions overall; it is not an adaptive stopping trigger.",
+    "automaticSplitAdequacyTargetMeaning": "Practical evidence-resolution target for evaluable actual reconciler split decisions overall; it is not an adaptive stopping trigger. Per-language and per-dependency-group minima must also be frozen before confirmatory execution.",
     "documentEnrollment": "Run every document in the frozen confirmatory holdout through every planned checkpoint; do not add, remove, or replace documents based on partial results.",
     "earlyStopping": "Forbidden.",
     "ifAdequacyTargetIsMissed": "Report insufficient automatic-split decision support from this frozen holdout; do not supplement the same holdout after checkpoint outputs are opened."
   },
-  "schemaVersion": 1
+  "schemaVersion": 2
 }

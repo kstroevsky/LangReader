@@ -9,12 +9,30 @@ private struct FinalAssignment {
     let reconcilerVersion: String
 }
 
-private func assignments(
-    occurrences: [VocabularyOccurrenceAnalysis]
-) -> [VocabularyOccurrenceAnalysisID: FinalAssignment] {
+private struct ReconciliationExport {
+    let assignments: [VocabularyOccurrenceAnalysisID: FinalAssignment]
+    let splitEvents: [RepresentativeBookSplitEvent]
+}
+
+private func reconciliationExport(
+    occurrences: [VocabularyOccurrenceAnalysis],
+    scopeID: String
+) -> ReconciliationExport {
     let reconciler = VocabularyLexicalReconciler()
     let byAnchor = Dictionary(grouping: occurrences, by: \.anchor)
+    let physicalIDs = Dictionary(uniqueKeysWithValues: occurrences.map { occurrence in
+        let range = occurrence.sourceRange
+        return (
+            occurrence.occurrenceID,
+            representativeBookPhysicalOccurrenceID(
+                unitIndex: range.unitIndex,
+                location: range.utf16Location,
+                length: range.utf16Length
+            )
+        )
+    })
     var result: [VocabularyOccurrenceAnalysisID: FinalAssignment] = [:]
+    var splitEvents: [RepresentativeBookSplitEvent] = []
 
     func set(
         ids: [VocabularyOccurrenceAnalysisID],
@@ -34,7 +52,8 @@ private func assignments(
     }
 
     for anchor in byAnchor.keys.sorted(by: { $0.canonicalKey < $1.canonicalKey }) {
-        let resolution = reconciler.reconcile(anchor: anchor, occurrences: byAnchor[anchor] ?? [])
+        let anchorOccurrences = byAnchor[anchor] ?? []
+        let resolution = reconciler.reconcile(anchor: anchor, occurrences: anchorOccurrences)
         switch resolution {
         case .resolvedSingle(let group):
             set(
@@ -68,6 +87,46 @@ private func assignments(
                 policy: "directEvidenceOnly",
                 reconcilerVersion: partition.diagnostics.reconcilerVersion
             )
+
+            let members = anchorOccurrences.compactMap {
+                physicalIDs[$0.occurrenceID]
+            }.sorted()
+            let children = partition.children.map { child in
+                RepresentativeBookSplitChild(
+                    lexicalKey: child.lexicalItemID.canonicalKey,
+                    assignedPhysicalOccurrenceIDs: child.assignedOccurrenceIDs.compactMap {
+                        physicalIDs[$0]
+                    }.sorted()
+                )
+            }.sorted { $0.lexicalKey < $1.lexicalKey }
+            let residuals = partition.residualOccurrenceIDs.compactMap {
+                physicalIDs[$0]
+            }.sorted()
+            let decisionMaterial = [
+                scopeID,
+                anchor.canonicalKey,
+                members.joined(separator: ","),
+                partition.diagnostics.reconcilerVersion
+            ].joined(separator: "|")
+            splitEvents.append(RepresentativeBookSplitEvent(
+                decisionID: representativeBookSHA256(decisionMaterial),
+                anchorKey: anchor.canonicalKey,
+                resolutionState: VocabularyLexicalResolutionState.resolvedSplit.rawValue,
+                memberPhysicalOccurrenceIDs: members,
+                children: children,
+                residualPhysicalOccurrenceIDs: residuals,
+                support: partition.diagnostics.childSupport.map { support in
+                    RepresentativeBookSplitSupport(
+                        partOfSpeech: support.partOfSpeech.rawValue,
+                        supportingOccurrenceCount: support.supportingOccurrenceCount,
+                        distinctContextCount: support.distinctContextCount,
+                        strongContextualOccurrenceCount: support.strongContextualOccurrenceCount,
+                        attestationSources: support.attestationSources.map(\.rawValue).sorted()
+                    )
+                }.sorted { $0.partOfSpeech < $1.partOfSpeech },
+                providers: partition.diagnostics.providers.map(\.rawValue).sorted(),
+                reconcilerVersion: partition.diagnostics.reconcilerVersion
+            ))
         case .ambiguous(let group):
             set(
                 ids: group.occurrenceIDs,
@@ -86,7 +145,11 @@ private func assignments(
             )
         }
     }
-    return result
+
+    return ReconciliationExport(
+        assignments: result,
+        splitEvents: splitEvents.sorted { $0.decisionID < $1.decisionID }
+    )
 }
 
 private func strongestPart(_ analyses: [VocabularyMorphologicalAnalysis]) -> String? {
@@ -98,49 +161,107 @@ private func exportCheckpoint(
     bundle: RepresentativeBookSampleBundle,
     checkpointID: String,
     revision: String,
-    harnessSHA256: String
+    harnessSHA256: String,
+    languageMode: String
 ) throws -> RepresentativeBookCheckpointExport {
     let detectedLanguage: String?
     let routedLanguage: String?
-    let index: VocabularyDocumentLemmaIndex
+    let index: VocabularyDocumentLemmaIndex?
     let runtimeDescription: String
-    let languageSelectionMode: String
+    let languageDecision: RepresentativeBookLanguageDecision
+    let executionStatus: String
 
     #if CHECKPOINT_C
     guard let requestedLanguage = VocabularyLanguageID(bundle.languageCode) else {
         throw RepresentativeBookCheckpointExportError.invalid("invalid BCP-47 language in sample bundle")
     }
-    let detection = VocabularyLanguageDetector.resolution(
-        pageCount: bundle.sampledTexts.count,
-        pageText: { bundle.sampledTexts.indices.contains($0) ? bundle.sampledTexts[$0] : nil },
-        recognizer: AppleVocabularyLanguageRecognizer()
-    )
-    let resolvedLanguage: VocabularyLanguageID?
-    switch detection {
-    case .resolved(let resolved):
-        resolvedLanguage = resolved.id
-    case .undetermined:
-        resolvedLanguage = nil
+    switch languageMode {
+    case "requested":
+        let capabilities = AppleVocabularyLinguisticCapabilities.probe(language: requestedLanguage)
+        guard let built = VocabularyDocumentLemmaIndex(
+            texts: bundle.sampledTexts,
+            language: requestedLanguage,
+            maximumWorkerCount: 1,
+            analyzerFactory: capabilities.analyzerFactory
+        ) else {
+            throw RepresentativeBookCheckpointExportError.invalid(
+                "checkpoint C requested-language mode could not build vocabulary index"
+            )
+        }
+        detectedLanguage = nil
+        routedLanguage = requestedLanguage.bcp47
+        index = built
+        runtimeDescription = capabilities.runtimeSignature
+        executionStatus = "completed"
+        languageDecision = RepresentativeBookLanguageDecision(
+            mode: languageMode,
+            requestedLanguage: bundle.languageCode,
+            detectedLanguage: nil,
+            routedLanguage: requestedLanguage.bcp47,
+            provenance: "requestedLanguage",
+            status: "resolved",
+            undeterminedReason: nil
+        )
+    case "automatic":
+        let detection = VocabularyLanguageDetector.resolution(
+            pageCount: bundle.sampledTexts.count,
+            pageText: { bundle.sampledTexts.indices.contains($0) ? bundle.sampledTexts[$0] : nil },
+            recognizer: AppleVocabularyLanguageRecognizer()
+        )
+        switch detection {
+        case .resolved(let resolved):
+            let capabilities = AppleVocabularyLinguisticCapabilities.probe(language: resolved.id)
+            guard let built = VocabularyDocumentLemmaIndex(
+                texts: bundle.sampledTexts,
+                language: resolved.id,
+                maximumWorkerCount: 1,
+                analyzerFactory: capabilities.analyzerFactory
+            ) else {
+                throw RepresentativeBookCheckpointExportError.invalid(
+                    "checkpoint C automatic mode could not build vocabulary index"
+                )
+            }
+            detectedLanguage = resolved.id.bcp47
+            routedLanguage = resolved.id.bcp47
+            index = built
+            runtimeDescription = capabilities.runtimeSignature
+            executionStatus = "completed"
+            languageDecision = RepresentativeBookLanguageDecision(
+                mode: languageMode,
+                requestedLanguage: bundle.languageCode,
+                detectedLanguage: resolved.id.bcp47,
+                routedLanguage: resolved.id.bcp47,
+                provenance: resolved.provenance.rawValue,
+                status: "resolved",
+                undeterminedReason: nil
+            )
+        case .undetermined(let evidence):
+            detectedLanguage = nil
+            routedLanguage = nil
+            index = nil
+            runtimeDescription = "Apple NaturalLanguage; automatic language undetermined"
+            executionStatus = "completedWithUndeterminedLanguage"
+            languageDecision = RepresentativeBookLanguageDecision(
+                mode: languageMode,
+                requestedLanguage: bundle.languageCode,
+                detectedLanguage: nil,
+                routedLanguage: nil,
+                provenance: "automaticDetection",
+                status: "undetermined",
+                undeterminedReason: evidence.undeterminedReason?.rawValue
+            )
+        }
+    default:
+        throw RepresentativeBookCheckpointExportError.invalid(
+            "checkpoint C language mode must be requested or automatic"
+        )
     }
-    detectedLanguage = resolvedLanguage?.bcp47
-    routedLanguage = resolvedLanguage?.bcp47
-    let indexLanguage = resolvedLanguage ?? requestedLanguage
-    let capabilities = resolvedLanguage.map(AppleVocabularyLinguisticCapabilities.probe)
-        ?? AppleVocabularyLinguisticCapabilities(availableTagSchemes: [])
-    guard let built = VocabularyDocumentLemmaIndex(
-        texts: bundle.sampledTexts,
-        language: indexLanguage,
-        maximumWorkerCount: 1,
-        analyzerFactory: capabilities.analyzerFactory
-    ) else {
-        throw RepresentativeBookCheckpointExportError.invalid("checkpoint C could not build vocabulary index")
-    }
-    index = built
-    runtimeDescription = capabilities.runtimeSignature
-    languageSelectionMode = resolvedLanguage == nil
-        ? "automaticDetectionUndetermined;requestedLanguageExactFormDegradation"
-        : "automaticDetection"
     #else
+    guard languageMode == "requested" else {
+        throw RepresentativeBookCheckpointExportError.invalid(
+            "checkpoint B supports requested-language export only"
+        )
+    }
     detectedLanguage = nil
     routedLanguage = bundle.languageCode
     guard let built = VocabularyDocumentLemmaIndex(
@@ -152,11 +273,24 @@ private func exportCheckpoint(
     }
     index = built
     runtimeDescription = "Apple NaturalLanguage; pre-ADR-0002 routing"
-    languageSelectionMode = "requestedLanguage"
+    executionStatus = "completed"
+    languageDecision = RepresentativeBookLanguageDecision(
+        mode: languageMode,
+        requestedLanguage: bundle.languageCode,
+        detectedLanguage: nil,
+        routedLanguage: bundle.languageCode,
+        provenance: "requestedLanguage",
+        status: "resolved",
+        undeterminedReason: nil
+    )
     #endif
 
-    let occurrences = index.lexicalOccurrenceAnalyses()
-    let finalByID = assignments(occurrences: occurrences)
+    let occurrences = index?.lexicalOccurrenceAnalyses() ?? []
+    let reconciled = reconciliationExport(
+        occurrences: occurrences,
+        scopeID: "\(bundle.documentAlias)|\(bundle.sampledTextSHA256)|\(languageMode)"
+    )
+    let finalByID = reconciled.assignments
     let records = occurrences.compactMap { occurrence -> RepresentativeBookCheckpointRecord? in
         let range = occurrence.sourceRange
         guard bundle.sampledTexts.indices.contains(range.unitIndex),
@@ -211,8 +345,12 @@ private func exportCheckpoint(
     }
 
     return RepresentativeBookCheckpointExport(
-        schemaVersion: 1,
+        schemaVersion: 2,
         checkpoint: RepresentativeBookCheckpointDescriptor(id: checkpointID, revision: revision),
+        languageMode: languageMode,
+        languageDecision: languageDecision,
+        executionStatus: executionStatus,
+        splitEventCapability: "actualReconcilerEvents",
         documentAlias: bundle.documentAlias,
         sourceSHA256: bundle.sourceSHA256,
         annotationSHA256: bundle.annotationSHA256,
@@ -226,10 +364,11 @@ private func exportCheckpoint(
         sampledUnitNumbers: bundle.sampledUnitNumbers,
         environment: representativeBookEnvironment(
             naturalLanguageRuntime: runtimeDescription,
-            languageSelectionMode: languageSelectionMode,
+            languageSelectionMode: languageMode,
             experimentHarnessSHA256: harnessSHA256
         ),
-        records: records
+        records: records,
+        splitEvents: reconciled.splitEvents
     )
 }
 
@@ -238,7 +377,7 @@ private enum CheckpointBCExporterCLI {
     static func main() {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            guard arguments.count == 5 else {
+            guard arguments.count == 6 else {
                 throw RepresentativeBookCheckpointExportError.usage
             }
             let bundle = try representativeBookReadBundle(arguments[0])
@@ -246,13 +385,21 @@ private enum CheckpointBCExporterCLI {
                 bundle: bundle,
                 checkpointID: arguments[2],
                 revision: arguments[3],
-                harnessSHA256: arguments[4]
+                harnessSHA256: arguments[4],
+                languageMode: arguments[5]
             )
             try representativeBookWriteExport(result, path: arguments[1])
-            print("wrote \(result.records.count) checkpoint-\(arguments[2]) occurrence records")
+            print(
+                "wrote \(result.records.count) checkpoint-\(arguments[2]) "
+                    + "\(languageModeLabel(result.languageMode)) occurrence records"
+            )
         } catch {
             FileHandle.standardError.write(Data("\(error)\n".utf8))
             exit(2)
         }
+    }
+
+    private static func languageModeLabel(_ mode: String) -> String {
+        "\(mode)-language"
     }
 }

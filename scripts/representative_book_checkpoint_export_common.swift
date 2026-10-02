@@ -43,6 +43,41 @@ struct RepresentativeBookExportAnalysis: Encodable {
     let confidence: String
 }
 
+struct RepresentativeBookLanguageDecision: Encodable {
+    let mode: String
+    let requestedLanguage: String
+    let detectedLanguage: String?
+    let routedLanguage: String?
+    let provenance: String
+    let status: String
+    let undeterminedReason: String?
+}
+
+struct RepresentativeBookSplitSupport: Encodable {
+    let partOfSpeech: String
+    let supportingOccurrenceCount: Int
+    let distinctContextCount: Int
+    let strongContextualOccurrenceCount: Int
+    let attestationSources: [String]
+}
+
+struct RepresentativeBookSplitChild: Encodable {
+    let lexicalKey: String
+    let assignedPhysicalOccurrenceIDs: [String]
+}
+
+struct RepresentativeBookSplitEvent: Encodable {
+    let decisionID: String
+    let anchorKey: String
+    let resolutionState: String
+    let memberPhysicalOccurrenceIDs: [String]
+    let children: [RepresentativeBookSplitChild]
+    let residualPhysicalOccurrenceIDs: [String]
+    let support: [RepresentativeBookSplitSupport]
+    let providers: [String]
+    let reconcilerVersion: String
+}
+
 struct RepresentativeBookCheckpointRecord: Encodable {
     let assignmentID: String
     let physicalOccurrenceID: String
@@ -69,6 +104,10 @@ struct RepresentativeBookCheckpointRecord: Encodable {
 struct RepresentativeBookCheckpointExport: Encodable {
     let schemaVersion: Int
     let checkpoint: RepresentativeBookCheckpointDescriptor
+    let languageMode: String
+    let languageDecision: RepresentativeBookLanguageDecision
+    let executionStatus: String
+    let splitEventCapability: String
     let documentAlias: String
     let sourceSHA256: String
     let annotationSHA256: String
@@ -82,6 +121,7 @@ struct RepresentativeBookCheckpointExport: Encodable {
     let sampledUnitNumbers: [Int]
     let environment: RepresentativeBookExportEnvironment
     let records: [RepresentativeBookCheckpointRecord]
+    let splitEvents: [RepresentativeBookSplitEvent]
 }
 
 enum RepresentativeBookCheckpointExportError: Error, CustomStringConvertible {
@@ -91,7 +131,7 @@ enum RepresentativeBookCheckpointExportError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            "usage: checkpoint-export <sample-bundle.json> <output.json> <checkpoint-id> <revision> <harness-sha256>"
+            "usage: checkpoint-export <sample-bundle.json> <output.json> <checkpoint-id> <revision> <harness-sha256> <requested|automatic>"
         case .invalid(let message):
             message
         }

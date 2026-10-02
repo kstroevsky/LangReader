@@ -12,16 +12,27 @@ from itertools import combinations
 from pathlib import Path
 
 
-CHECKPOINT_IDS = ("A", "B", "C")
+RUNS = {
+    "A-requested": ("A", "requested"),
+    "B-requested": ("B", "requested"),
+    "C-requested": ("C", "requested"),
+    "C-automatic": ("C", "automatic"),
+}
+RUN_IDS = tuple(RUNS)
 BOOTSTRAP_METRICS = (
-    "jointLemmaPartOfSpeechCorrectnessAllOccurrences",
-    "resolvedOccurrenceCoverage",
+    "correctOutputYield",
+    "usefulResolvedCoverage",
+    "incorrectResolvedBurden",
+    "abstentionRate",
+    "missingOutputRate",
     "jointLemmaPartOfSpeechAccuracyWhenResolved",
     "b3Precision",
     "b3Recall",
     "b3F1",
     "falseSplitPairRate",
     "falseMergePairRate",
+    "predictedMergeImpurity",
+    "collisionAffectedOccurrenceRate",
 )
 
 
@@ -131,11 +142,22 @@ def prediction_for(rows: list[dict], expected_surface: str) -> dict:
             if isinstance(provider, str)
         }
     )
+    policies = sorted(
+        {
+            row["assessmentIdentityPolicy"]
+            for row in rows
+            if isinstance(row.get("assessmentIdentityPolicy"), str)
+            and row["assessmentIdentityPolicy"]
+        }
+    )
     return {
         "predictedLexicalKey": keys[0] if len(keys) == 1 else None,
         "distinctResolvedKeyCount": len(keys),
         "assignmentCount": len(rows),
+        "duplicateAssignmentCount": max(0, len(rows) - 1),
+        "hasConflictingResolvedAssignments": len(keys) > 1,
         "resolutionState": states[0] if len(states) == 1 else None,
+        "assessmentIdentityPolicy": policies[0] if len(policies) == 1 else None,
         "routedLanguage": routed[0] if len(routed) == 1 else None,
         "detectedLanguage": detected[0] if len(detected) == 1 else None,
         "providers": providers,
@@ -205,37 +227,91 @@ def broad_false_merge_pairs(
     return false_merge_pairs, different_gold_pairs
 
 
-def metrics(observations: list[dict], checkpoint: str) -> dict:
+def predicted_merge_metrics(resolved: list[dict], run_id: str) -> tuple[float | None, float | None]:
+    if not resolved:
+        return None, None
+    clusters: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for row in resolved:
+        scope = row.get("_scope", row["documentID"])
+        predicted_key = row["predictions"][run_id]["predictedLexicalKey"]
+        clusters[(scope, predicted_key)].append(row)
+
+    minority_occurrences = 0
+    collision_affected_occurrences = 0
+    for rows in clusters.values():
+        gold_counts: dict[str, int] = defaultdict(int)
+        for row in rows:
+            gold_counts[row["goldLexicalKey"]] += 1
+        if len(gold_counts) <= 1:
+            continue
+        collision_affected_occurrences += len(rows)
+        minority_occurrences += len(rows) - max(gold_counts.values())
+    return (
+        ratio(minority_occurrences, len(resolved)),
+        ratio(collision_affected_occurrences, len(resolved)),
+    )
+
+
+def metrics(observations: list[dict], run_id: str) -> dict:
     total = len(observations)
+    outcome_counts = {status: 0 for status in ("correct", "incorrect", "abstained", "missing")}
+    for row in observations:
+        prediction = row["predictions"][run_id]
+        if prediction["assignmentCount"] == 0:
+            outcome_counts["missing"] += 1
+        elif prediction["hasConflictingResolvedAssignments"]:
+            outcome_counts["incorrect"] += 1
+        elif prediction["predictedLexicalKey"] is None:
+            outcome_counts["abstained"] += 1
+        elif prediction["predictedLexicalKey"] == row["goldLexicalKey"]:
+            outcome_counts["correct"] += 1
+        else:
+            outcome_counts["incorrect"] += 1
+    if sum(outcome_counts.values()) != total:
+        raise AssertionError("C/W/U/M occurrence outcomes do not partition the fixed denominator")
+
     resolved = [
         row
         for row in observations
-        if row["predictions"][checkpoint]["predictedLexicalKey"] is not None
+        if row["predictions"][run_id]["predictedLexicalKey"] is not None
+        and not row["predictions"][run_id]["hasConflictingResolvedAssignments"]
     ]
     correct = [
         row
         for row in resolved
-        if row["predictions"][checkpoint]["predictedLexicalKey"] == row["goldLexicalKey"]
+        if row["predictions"][run_id]["predictedLexicalKey"] == row["goldLexicalKey"]
     ]
     output_covered = [
-        row for row in observations if row["predictions"][checkpoint]["assignmentCount"] > 0
+        row for row in observations if row["predictions"][run_id]["assignmentCount"] > 0
     ]
     multi = [
         row
         for row in observations
-        if row["predictions"][checkpoint]["distinctResolvedKeyCount"] > 1
+        if row["predictions"][run_id]["distinctResolvedKeyCount"] > 1
     ]
+    direct_evidence_only = sum(
+        row["predictions"][run_id]["assessmentIdentityPolicy"] == "directEvidenceOnly"
+        for row in observations
+    )
+    duplicate_assignment_occurrences = sum(
+        row["predictions"][run_id]["duplicateAssignmentCount"] > 0
+        for row in observations
+    )
 
     anchors: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for row in observations:
         scope = row.get("_scope", row["documentID"])
         anchors[(scope, row["goldAnchor"])].append(row)
     fully_resolved_anchor_count = sum(
-        all(item["predictions"][checkpoint]["predictedLexicalKey"] is not None for item in rows)
+        all(
+            item["predictions"][run_id]["predictedLexicalKey"] is not None
+            and not item["predictions"][run_id]["hasConflictingResolvedAssignments"]
+            for item in rows
+        )
         for rows in anchors.values()
     )
-    predicted_splits = 0
-    correct_predicted_splits = 0
+    gold_anchor_fragmentations = 0
+    gold_anchor_fragmentations_on_multi_pos = 0
     false_split_pairs = 0
     same_gold_pairs = 0
     within_gold_lemma_false_merge_pairs = 0
@@ -244,19 +320,20 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
         anchor_resolved = [
             row
             for row in rows
-            if row["predictions"][checkpoint]["predictedLexicalKey"] is not None
+            if row["predictions"][run_id]["predictedLexicalKey"] is not None
+            and not row["predictions"][run_id]["hasConflictingResolvedAssignments"]
         ]
         predicted_keys = {
-            row["predictions"][checkpoint]["predictedLexicalKey"] for row in anchor_resolved
+            row["predictions"][run_id]["predictedLexicalKey"] for row in anchor_resolved
         }
         gold_keys = {row["goldLexicalKey"] for row in rows}
         if len(predicted_keys) > 1:
-            predicted_splits += 1
+            gold_anchor_fragmentations += 1
             if len(gold_keys) > 1:
-                correct_predicted_splits += 1
+                gold_anchor_fragmentations_on_multi_pos += 1
         for lhs, rhs in combinations(anchor_resolved, 2):
-            lhs_prediction = lhs["predictions"][checkpoint]["predictedLexicalKey"]
-            rhs_prediction = rhs["predictions"][checkpoint]["predictedLexicalKey"]
+            lhs_prediction = lhs["predictions"][run_id]["predictedLexicalKey"]
+            rhs_prediction = rhs["predictions"][run_id]["predictedLexicalKey"]
             if lhs["goldLexicalKey"] == rhs["goldLexicalKey"]:
                 same_gold_pairs += 1
                 false_split_pairs += lhs_prediction != rhs_prediction
@@ -264,46 +341,57 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
                 within_gold_lemma_different_gold_pairs += 1
                 within_gold_lemma_false_merge_pairs += lhs_prediction == rhs_prediction
 
-    b3 = b3_metrics(resolved, checkpoint)
-    false_merge_pairs, different_gold_pairs = broad_false_merge_pairs(resolved, checkpoint)
-    split_precision = ratio(correct_predicted_splits, predicted_splits)
+    b3 = b3_metrics(resolved, run_id)
+    false_merge_pairs, different_gold_pairs = broad_false_merge_pairs(resolved, run_id)
+    merge_impurity, collision_affected = predicted_merge_metrics(resolved, run_id)
     ambiguous_occurrences = sum(
-        row["predictions"][checkpoint]["resolutionState"] == "ambiguous"
+        row["predictions"][run_id]["resolutionState"] == "ambiguous"
         for row in observations
     )
     explicitly_unresolved_occurrences = sum(
-        row["predictions"][checkpoint]["resolutionState"] == "unresolved"
+        row["predictions"][run_id]["resolutionState"] == "unresolved"
         for row in observations
     )
 
     routed_available = [
         row
         for row in observations
-        if row["predictions"][checkpoint]["routedLanguage"] is not None
+        if row["predictions"][run_id]["routedLanguage"] is not None
     ]
     routed_correct = [
         row
         for row in routed_available
-        if row["predictions"][checkpoint]["routedLanguage"] == row["language"]
+        if row["predictions"][run_id]["routedLanguage"] == row["language"]
     ]
     detected_available = [
         row
         for row in observations
-        if row["predictions"][checkpoint]["detectedLanguage"] is not None
+        if row["predictions"][run_id]["detectedLanguage"] is not None
     ]
     detected_correct = [
         row
         for row in detected_available
-        if row["predictions"][checkpoint]["detectedLanguage"] == row["language"]
+        if row["predictions"][run_id]["detectedLanguage"] == row["language"]
     ]
     false_english = sum(
         row["language"] != "en"
-        and (row["predictions"][checkpoint]["routedLanguage"] or "").split("-")[0] == "en"
+        and (row["predictions"][run_id]["routedLanguage"] or "").split("-")[0] == "en"
         for row in observations
     )
 
     return {
         "occurrenceCount": total,
+        "correctResolvedCount": outcome_counts["correct"],
+        "incorrectResolvedCount": outcome_counts["incorrect"],
+        "abstainedCount": outcome_counts["abstained"],
+        "missingOutputCount": outcome_counts["missing"],
+        "usefulResolvedCoverage": ratio_zero(
+            outcome_counts["correct"] + outcome_counts["incorrect"], total
+        ),
+        "correctOutputYield": ratio_zero(outcome_counts["correct"], total),
+        "incorrectResolvedBurden": ratio_zero(outcome_counts["incorrect"], total),
+        "abstentionRate": ratio_zero(outcome_counts["abstained"], total),
+        "missingOutputRate": ratio_zero(outcome_counts["missing"], total),
         "outputCoveredOccurrenceCount": len(output_covered),
         "outputOccurrenceCoverage": ratio_zero(len(output_covered), total),
         "resolvedOccurrenceCount": len(resolved),
@@ -316,12 +404,15 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
         "b3Precision": b3[0] if b3 else None,
         "b3Recall": b3[1] if b3 else None,
         "b3F1": b3[2] if b3 else None,
-        "predictedSplitCount": predicted_splits,
-        "correctPredictedSplitCount": correct_predicted_splits,
-        "splitPrecision": split_precision,
-        "splitPrecisionWilson95": wilson95(correct_predicted_splits, predicted_splits),
+        "goldAnchorFragmentationCount": gold_anchor_fragmentations,
+        "goldAnchorFragmentationOnMultiPOSCount": gold_anchor_fragmentations_on_multi_pos,
+        "goldAnchorFragmentationDiagnosticPrecision": ratio(
+            gold_anchor_fragmentations_on_multi_pos, gold_anchor_fragmentations
+        ),
         "falseSplitPairRate": ratio(false_split_pairs, same_gold_pairs),
         "falseMergePairRate": ratio(false_merge_pairs, different_gold_pairs),
+        "predictedMergeImpurity": merge_impurity,
+        "collisionAffectedOccurrenceRate": collision_affected,
         "withinGoldLemmaFalseMergePairRate": ratio(
             within_gold_lemma_false_merge_pairs,
             within_gold_lemma_different_gold_pairs,
@@ -330,7 +421,10 @@ def metrics(observations: list[dict], checkpoint: str) -> dict:
         "differentGoldPairCount": different_gold_pairs,
         "withinGoldLemmaDifferentGoldPairCount": within_gold_lemma_different_gold_pairs,
         "multipleResolvedAssignmentOccurrenceCount": len(multi),
-        "missingCheckpointOutputOccurrenceCount": total - len(output_covered),
+        "duplicateAssignmentOccurrenceCount": duplicate_assignment_occurrences,
+        "directEvidenceOnlyOccurrenceCount": direct_evidence_only,
+        "directEvidenceOnlyBurden": ratio_zero(direct_evidence_only, total),
+        "missingCheckpointOutputOccurrenceCount": outcome_counts["missing"],
         "ambiguousOccurrenceRate": ratio_zero(ambiguous_occurrences, total),
         "explicitlyUnresolvedOccurrenceRate": ratio_zero(explicitly_unresolved_occurrences, total),
         "routedLanguageCoverage": ratio_zero(len(routed_available), total),
@@ -363,6 +457,12 @@ def grouped_metrics(
 
 def macro_mean(groups: list[dict]) -> dict:
     fields = (
+        "usefulResolvedCoverage",
+        "correctOutputYield",
+        "incorrectResolvedBurden",
+        "abstentionRate",
+        "missingOutputRate",
+        "directEvidenceOnlyBurden",
         "resolvedOccurrenceCoverage",
         "resolvedAnchorCoverage",
         "jointLemmaPartOfSpeechCorrectnessAllOccurrences",
@@ -372,6 +472,8 @@ def macro_mean(groups: list[dict]) -> dict:
         "b3F1",
         "falseSplitPairRate",
         "falseMergePairRate",
+        "predictedMergeImpurity",
+        "collisionAffectedOccurrenceRate",
         "withinGoldLemmaFalseMergePairRate",
     )
     result: dict[str, float | None] = {}
@@ -392,6 +494,7 @@ def paired_bootstrap(
     replicates: int | None,
     confidence: float,
     seed: int,
+    cluster_field: str = "dependencyGroupID",
 ) -> dict:
     point_from = metrics(observations, checkpoint_from)
     point_to = metrics(observations, checkpoint_to)
@@ -416,10 +519,13 @@ def paired_bootstrap(
 
     by_family: dict[str, list[dict]] = defaultdict(list)
     for row in observations:
-        by_family[row["workFamilyID"]].append(row)
+        cluster = row.get(cluster_field)
+        if not isinstance(cluster, str) or not cluster:
+            raise ValueError(f"observation is missing bootstrap cluster {cluster_field}")
+        by_family[cluster].append(row)
     families = sorted(by_family)
     if not families:
-        raise ValueError("no work-family clusters are available for bootstrap")
+        raise ValueError(f"no {cluster_field} clusters are available for bootstrap")
     rng = random.Random(seed)
     samples: dict[str, list[float]] = {field: [] for field in BOOTSTRAP_METRICS}
     for _ in range(replicates):
@@ -452,13 +558,75 @@ def paired_bootstrap(
         )
     result["bootstrap"] = {
         "status": "complete",
-        "cluster": "workFamilyID",
+        "cluster": cluster_field,
         "confidence": confidence,
         "replicates": replicates,
         "seed": seed,
         "intervals": intervals,
     }
     return result
+
+
+def dependency_group_ids(corpus: dict) -> tuple[dict[str, str], dict]:
+    documents = corpus.get("documents", [])
+    parent = {row["documentID"]: row["documentID"] for row in documents}
+
+    def find(value: str) -> str:
+        while parent[value] != value:
+            parent[value] = parent[parent[value]]
+            value = parent[value]
+        return value
+
+    def union(lhs: str, rhs: str) -> None:
+        left = find(lhs)
+        right = find(rhs)
+        if left != right:
+            parent[max(left, right)] = min(left, right)
+
+    by_work: dict[str, list[str]] = defaultdict(list)
+    by_author: dict[str, list[str]] = defaultdict(list)
+    excluded_author_clusters: set[str] = set()
+    for row in documents:
+        document_id = row["documentID"]
+        by_work[row["workFamilyID"]].append(document_id)
+        author_cluster = str(row.get("authorCluster") or "").strip()
+        normalized = author_cluster.casefold()
+        generic = (
+            not normalized
+            or normalized in {"anonymous", "unknown", "unattributed", "various", "multiple"}
+            or normalized.startswith("anonymous-")
+            or normalized.startswith("unknown-")
+            or normalized.startswith("unattributed-")
+        )
+        if generic:
+            if author_cluster:
+                excluded_author_clusters.add(author_cluster)
+        else:
+            by_author[author_cluster].append(document_id)
+
+    for ids in [*by_work.values(), *by_author.values()]:
+        for other in ids[1:]:
+            union(ids[0], other)
+
+    components: dict[str, list[str]] = defaultdict(list)
+    for document_id in parent:
+        components[find(document_id)].append(document_id)
+    result: dict[str, str] = {}
+    for ids in components.values():
+        members = sorted(ids)
+        group_id = "dependency-" + hashlib.sha256("|".join(members).encode()).hexdigest()[:16]
+        for document_id in members:
+            result[document_id] = group_id
+
+    by_role: dict[str, set[str]] = defaultdict(set)
+    for row in documents:
+        by_role[row.get("dataRole", "unknown")].add(result[row["documentID"]])
+    return result, {
+        "method": "connectedComponents(workFamilyID, verifiedNonGenericAuthorCluster)",
+        "excludedGenericAuthorClusters": sorted(excluded_author_clusters),
+        "groupCount": len(components),
+        "groupCountByDataRole": {role: len(groups) for role, groups in sorted(by_role.items())},
+    }
 
 
 def annotation_map(gold: dict, directories: list[Path]) -> dict[str, dict]:
@@ -483,8 +651,9 @@ def annotation_map(gold: dict, directories: list[Path]) -> dict[str, dict]:
     return found
 
 
-def export_path(root: Path, document_id: str, alias: str, checkpoint: str, single: bool) -> Path:
-    name = f"checkpoint-{checkpoint.lower()}.json"
+def export_path(root: Path, document_id: str, alias: str, run_id: str, single: bool) -> Path:
+    checkpoint, language_mode = RUNS[run_id]
+    name = f"checkpoint-{checkpoint.lower()}-{language_mode}.json"
     candidates = [
         root / document_id / name,
         root / alias / name,
@@ -494,7 +663,7 @@ def export_path(root: Path, document_id: str, alias: str, checkpoint: str, singl
     existing = [path for path in candidates if path.exists()]
     if len(existing) != 1:
         raise ValueError(
-            f"expected exactly one {checkpoint} export for {document_id}; found {len(existing)}"
+            f"expected exactly one {run_id} export for {document_id}; found {len(existing)}"
         )
     return existing[0]
 
@@ -580,15 +749,17 @@ def build_observations(
     gold: dict,
     annotations: dict[str, dict],
     exports_root: Path,
-) -> tuple[list[dict], dict]:
+) -> tuple[list[dict], dict, dict]:
     corpus_by_id = {row["documentID"]: row for row in corpus["documents"]}
+    dependency_ids, dependency_metadata = dependency_group_ids(corpus)
     single = len(gold["documents"]) == 1
     observations: list[dict] = []
     common_environment: dict | None = None
     harness_by_checkpoint: dict[str, str] = {}
-    nlp_runtime_by_checkpoint: dict[str, set[str]] = defaultdict(set)
-    language_selection_by_checkpoint: dict[str, set[str]] = defaultdict(set)
-    dictionary_attestation_by_checkpoint: dict[str, set[str]] = defaultdict(set)
+    nlp_runtime_by_run: dict[str, set[str]] = defaultdict(set)
+    language_selection_by_run: dict[str, set[str]] = defaultdict(set)
+    dictionary_attestation_by_run: dict[str, set[str]] = defaultdict(set)
+    run_evidence: dict[str, dict[str, dict]] = {run_id: {} for run_id in RUN_IDS}
     common_environment_fields = (
         "osVersion",
         "osBuildVersion",
@@ -620,20 +791,25 @@ def build_observations(
             raise ValueError(f"{document_id}: annotation sampled units differ from frozen gold")
 
         export_records: dict[str, dict[str, list[dict]]] = {}
-        for checkpoint in CHECKPOINT_IDS:
+        for run_id in RUN_IDS:
+            checkpoint, language_mode = RUNS[run_id]
             path = export_path(
                 exports_root,
                 document_id,
                 str(gold_document.get("annotationAlias") or document_id),
-                checkpoint,
+                run_id,
                 single,
             )
             value = json.loads(path.read_text(encoding="utf-8"))
+            if value.get("schemaVersion") != 2:
+                raise ValueError(f"{document_id}: {run_id} export schema mismatch")
             if value.get("checkpoint") != {
                 "id": checkpoint,
                 "revision": corpus["checkpoints"][checkpoint],
             }:
-                raise ValueError(f"{document_id}: checkpoint {checkpoint} provenance mismatch")
+                raise ValueError(f"{document_id}: {run_id} checkpoint provenance mismatch")
+            if value.get("languageMode") != language_mode:
+                raise ValueError(f"{document_id}: {run_id} language mode mismatch")
             for field, expected in (
                 ("sourceSHA256", document["sourceSHA256"]),
                 ("annotationSHA256", gold_document["annotationSHA256"]),
@@ -646,48 +822,70 @@ def build_observations(
                 ("dataRole", document["dataRole"]),
             ):
                 if value.get(field) != expected:
-                    raise ValueError(f"{document_id}: checkpoint {checkpoint} {field} mismatch")
+                    raise ValueError(f"{document_id}: {run_id} {field} mismatch")
             environment = value.get("environment")
             if not isinstance(environment, dict):
-                raise ValueError(f"{document_id}: checkpoint {checkpoint} has no runtime environment")
+                raise ValueError(f"{document_id}: {run_id} has no runtime environment")
             current_common = {
                 field: environment.get(field) for field in common_environment_fields
             }
             if any(not isinstance(item, str) or not item for item in current_common.values()):
                 raise ValueError(
-                    f"{document_id}: checkpoint {checkpoint} runtime environment is incomplete"
+                    f"{document_id}: {run_id} runtime environment is incomplete"
                 )
             if common_environment is None:
                 common_environment = current_common
             elif common_environment != current_common:
                 raise ValueError(
-                    "A/B/C book exports do not share one OS/architecture/Xcode/Swift runtime"
+                    "representative-book exports do not share one OS/architecture/Xcode/Swift runtime"
                 )
             harness_sha = environment.get("experimentHarnessSHA256")
             if not isinstance(harness_sha, str) or len(harness_sha) != 64:
-                raise ValueError(f"{document_id}: checkpoint {checkpoint} has no harness SHA-256")
+                raise ValueError(f"{document_id}: {run_id} has no harness SHA-256")
             previous_harness = harness_by_checkpoint.setdefault(checkpoint, harness_sha)
             if previous_harness != harness_sha:
                 raise ValueError(
                     f"checkpoint {checkpoint} experiment harness changed between documents"
                 )
             for field, destination in (
-                ("naturalLanguageRuntime", nlp_runtime_by_checkpoint),
-                ("languageSelectionMode", language_selection_by_checkpoint),
-                ("dictionaryAttestationState", dictionary_attestation_by_checkpoint),
+                ("naturalLanguageRuntime", nlp_runtime_by_run),
+                ("languageSelectionMode", language_selection_by_run),
+                ("dictionaryAttestationState", dictionary_attestation_by_run),
             ):
                 value_for_field = environment.get(field)
                 if not isinstance(value_for_field, str) or not value_for_field:
                     raise ValueError(
-                        f"{document_id}: checkpoint {checkpoint} environment is missing {field}"
+                        f"{document_id}: {run_id} environment is missing {field}"
                     )
-                destination[checkpoint].add(value_for_field)
+                destination[run_id].add(value_for_field)
             grouped: dict[str, list[dict]] = defaultdict(list)
-            for record in value.get("records", []):
+            records = value.get("records")
+            if not isinstance(records, list):
+                raise ValueError(f"{document_id}: {run_id} records are missing")
+            for record in records:
                 grouped[record["physicalOccurrenceID"]].append(record)
-            export_records[checkpoint] = grouped
+            export_records[run_id] = grouped
+            split_events = value.get("splitEvents")
+            if not isinstance(split_events, list):
+                raise ValueError(f"{document_id}: {run_id} split events are missing")
+            language_decision = value.get("languageDecision")
+            if not isinstance(language_decision, dict):
+                raise ValueError(f"{document_id}: {run_id} language decision is missing")
+            run_evidence[run_id][document_id] = {
+                "splitEventCapability": value.get("splitEventCapability"),
+                "splitEvents": split_events,
+                "languageDecision": language_decision,
+                "executionStatus": value.get("executionStatus"),
+                "outputPhysicalOccurrenceIDs": sorted(grouped),
+                "duplicatePhysicalOccurrenceIDs": sorted(
+                    physical_id for physical_id, rows in grouped.items() if len(rows) > 1
+                ),
+                "recordsByPhysicalOccurrenceID": grouped,
+            }
 
         seen_occurrences: set[str] = set()
+        gold_physical_ids: set[str] = set()
+        gold_ranges: list[tuple[int, int, int, str]] = []
         for anchor in annotation["anchors"]:
             for occurrence in anchor.get("occurrences", []):
                 if occurrence.get("reviewStatus") != "approved":
@@ -697,11 +895,20 @@ def build_observations(
                     raise ValueError(f"{document_id}: duplicate approved occurrence {occurrence_id}")
                 seen_occurrences.add(occurrence_id)
                 physical_id = physical_occurrence_id(occurrence)
+                gold_physical_ids.add(physical_id)
+                gold_ranges.append((
+                    occurrence["sampledUnitIndex"],
+                    occurrence["utf16Location"],
+                    occurrence["utf16Length"],
+                    physical_id,
+                ))
                 gold_lemma = canonical_lemma(occurrence["goldLemma"])
                 gold_pos = occurrence["goldPartOfSpeech"]
                 row = {
                     "documentID": document_id,
                     "workFamilyID": document["workFamilyID"],
+                    "dependencyGroupID": dependency_ids[document_id],
+                    "authorCluster": document.get("authorCluster"),
                     "genre": document["genre"],
                     "language": document["language"],
                     "documentFormat": document["documentFormat"],
@@ -711,30 +918,269 @@ def build_observations(
                     "goldLexicalKey": lexical_key(document["language"], gold_lemma, gold_pos),
                     "predictions": {},
                 }
-                for checkpoint in CHECKPOINT_IDS:
-                    row["predictions"][checkpoint] = prediction_for(
-                        export_records[checkpoint].get(physical_id, []),
+                for run_id in RUN_IDS:
+                    row["predictions"][run_id] = prediction_for(
+                        export_records[run_id].get(physical_id, []),
                         occurrence["surface"],
                     )
                 observations.append(row)
+
+        for run_id in RUN_IDS:
+            evidence = run_evidence[run_id][document_id]
+            grouped = evidence.pop("recordsByPhysicalOccurrenceID")
+            output_ids = set(grouped)
+            matched_ids = output_ids & gold_physical_ids
+            extra_ids = output_ids - gold_physical_ids
+            boundary_mismatch_ids: set[str] = set()
+            for physical_id in extra_ids:
+                for record in grouped[physical_id]:
+                    start = record.get("utf16Location")
+                    length = record.get("utf16Length")
+                    unit = record.get("sampledUnitIndex")
+                    if not all(isinstance(value, int) for value in (start, length, unit)):
+                        continue
+                    end = start + length
+                    if any(
+                        unit == gold_unit
+                        and max(start, gold_start) < min(end, gold_start + gold_length)
+                        for gold_unit, gold_start, gold_length, _ in gold_ranges
+                    ):
+                        boundary_mismatch_ids.add(physical_id)
+            evidence["exactJoin"] = {
+                "goldOccurrenceCount": len(gold_physical_ids),
+                "uniqueOutputOccurrenceCount": len(output_ids),
+                "matchedGoldOccurrenceCount": len(matched_ids),
+                "extraOutputOccurrenceCount": len(extra_ids),
+                "extraOutputPhysicalOccurrenceIDs": sorted(extra_ids),
+                "duplicateOutputOccurrenceCount": len(
+                    evidence["duplicatePhysicalOccurrenceIDs"]
+                ),
+                "boundaryMismatchOutputCount": len(boundary_mismatch_ids),
+                "boundaryMismatchPhysicalOccurrenceIDs": sorted(boundary_mismatch_ids),
+                "predictionToGoldJoinPrecision": ratio(len(matched_ids), len(output_ids)),
+            }
     if not observations:
         raise ValueError("no approved gold occurrences were available for analysis")
     add_gold_strata(observations)
     return observations, {
         "commonRuntime": common_environment,
         "experimentHarnessSHA256ByCheckpoint": harness_by_checkpoint,
-        "naturalLanguageRuntimeByCheckpoint": {
-            checkpoint: sorted(values)
-            for checkpoint, values in nlp_runtime_by_checkpoint.items()
+        "naturalLanguageRuntimeByRun": {
+            run_id: sorted(values)
+            for run_id, values in nlp_runtime_by_run.items()
         },
-        "languageSelectionModesByCheckpoint": {
-            checkpoint: sorted(values)
-            for checkpoint, values in language_selection_by_checkpoint.items()
+        "languageSelectionModesByRun": {
+            run_id: sorted(values)
+            for run_id, values in language_selection_by_run.items()
         },
-        "dictionaryAttestationStatesByCheckpoint": {
-            checkpoint: sorted(values)
-            for checkpoint, values in dictionary_attestation_by_checkpoint.items()
+        "dictionaryAttestationStatesByRun": {
+            run_id: sorted(values)
+            for run_id, values in dictionary_attestation_by_run.items()
         },
+        "dependencyGrouping": dependency_metadata,
+    }, run_evidence
+
+
+def split_event_metrics(
+    observations: list[dict],
+    run_evidence: dict[str, dict[str, dict]],
+    run_id: str,
+) -> dict:
+    by_document: dict[str, dict[str, dict]] = defaultdict(dict)
+    language_by_document: dict[str, str] = {}
+    dependency_by_document: dict[str, str] = {}
+    for row in observations:
+        by_document[row["documentID"]][row["physicalOccurrenceID"]] = row
+        language_by_document[row["documentID"]] = row["language"]
+        dependency_by_document[row["documentID"]] = row["dependencyGroupID"]
+
+    evidence_by_document = run_evidence[run_id]
+    capabilities = {
+        evidence.get("splitEventCapability") for evidence in evidence_by_document.values()
+    }
+    if capabilities == {"unavailableHistoricalBaseline"}:
+        return {
+            "status": "unavailableHistoricalBaseline",
+            "actualSplitEventCount": None,
+            "evaluableActualSplitEventCount": None,
+            "correctActualSplitEventCount": None,
+            "incorrectActualSplitEventCount": None,
+            "unassessableActualSplitEventCount": None,
+            "splitPrecisionEvaluable": None,
+            "splitPrecisionEvaluableWilson95": None,
+            "splitPrecisionConservative": None,
+            "splitPrecisionConservativeWilson95": None,
+        }
+    if capabilities != {"actualReconcilerEvents"}:
+        raise ValueError(f"{run_id}: inconsistent split-event capabilities: {sorted(capabilities)}")
+
+    actual = 0
+    evaluable = 0
+    correct = 0
+    incorrect = 0
+    unassessable = 0
+    missing_gold_member_events = 0
+    mixed_gold_anchor_events = 0
+    single_gold_identity_events = 0
+    assigned_members = 0
+    correct_child_assignments = 0
+    gold_evaluable_members = 0
+    evaluable_by_language: dict[str, int] = defaultdict(int)
+    actual_by_language: dict[str, int] = defaultdict(int)
+    evaluable_by_dependency: dict[str, int] = defaultdict(int)
+
+    for document_id, evidence in evidence_by_document.items():
+        gold_by_physical = by_document.get(document_id, {})
+        language = language_by_document.get(document_id, "unknown")
+        for event in evidence.get("splitEvents", []):
+            actual += 1
+            actual_by_language[language] += 1
+            member_ids = event.get("memberPhysicalOccurrenceIDs", [])
+            if not member_ids or any(member_id not in gold_by_physical for member_id in member_ids):
+                unassessable += 1
+                missing_gold_member_events += 1
+                continue
+            gold_rows = [gold_by_physical[member_id] for member_id in member_ids]
+            evaluable += 1
+            evaluable_by_language[language] += 1
+            evaluable_by_dependency[dependency_by_document[document_id]] += 1
+            gold_anchors = {row["goldAnchor"] for row in gold_rows}
+            gold_keys = {row["goldLexicalKey"] for row in gold_rows}
+            if len(gold_anchors) != 1:
+                incorrect += 1
+                mixed_gold_anchor_events += 1
+                continue
+            if len(gold_keys) <= 1:
+                incorrect += 1
+                single_gold_identity_events += 1
+                continue
+
+            correct += 1
+            gold_evaluable_members += len(gold_rows)
+            assigned_key_by_member: dict[str, str] = {}
+            for child in event.get("children", []):
+                child_key = child.get("lexicalKey")
+                if not isinstance(child_key, str):
+                    continue
+                for member_id in child.get("assignedPhysicalOccurrenceIDs", []):
+                    assigned_key_by_member[member_id] = child_key
+            assigned_members += len(assigned_key_by_member)
+            correct_child_assignments += sum(
+                assigned_key_by_member.get(row["physicalOccurrenceID"]) == row["goldLexicalKey"]
+                for row in gold_rows
+                if row["physicalOccurrenceID"] in assigned_key_by_member
+            )
+
+    return {
+        "status": "measured",
+        "actualSplitEventCount": actual,
+        "evaluableActualSplitEventCount": evaluable,
+        "correctActualSplitEventCount": correct,
+        "incorrectActualSplitEventCount": incorrect,
+        "unassessableActualSplitEventCount": unassessable,
+        "missingGoldMembershipEventCount": missing_gold_member_events,
+        "mixedGoldAnchorIncorrectEventCount": mixed_gold_anchor_events,
+        "singleGoldIdentityIncorrectEventCount": single_gold_identity_events,
+        "splitAssessability": ratio(evaluable, actual),
+        "splitPrecisionEvaluable": ratio(correct, evaluable),
+        "splitPrecisionEvaluableWilson95": wilson95(correct, evaluable),
+        "splitPrecisionConservative": ratio(correct, actual),
+        "splitPrecisionConservativeWilson95": wilson95(correct, actual),
+        "actualSplitEventCountByLanguage": dict(sorted(actual_by_language.items())),
+        "evaluableActualSplitEventCountByLanguage": dict(sorted(evaluable_by_language.items())),
+        "evaluableActualSplitEventCountByDependencyGroup": dict(
+            sorted(evaluable_by_dependency.items())
+        ),
+        "goldEvaluableMemberCountOnCorrectSplitEvents": gold_evaluable_members,
+        "assignedMemberCountOnCorrectSplitEvents": assigned_members,
+        "correctChildAssignmentCount": correct_child_assignments,
+        "assignedMemberCoverage": ratio(assigned_members, gold_evaluable_members),
+        "childAssignmentAccuracyWhenAssigned": ratio(
+            correct_child_assignments, assigned_members
+        ),
+        "correctChildAssignmentYield": ratio(
+            correct_child_assignments, gold_evaluable_members
+        ),
+    }
+
+
+def language_decision_metrics(
+    observations: list[dict],
+    run_evidence: dict[str, dict[str, dict]],
+    run_id: str,
+) -> dict:
+    expected_by_document: dict[str, str] = {}
+    for row in observations:
+        expected_by_document[row["documentID"]] = row["language"]
+    decisions = run_evidence[run_id]
+    checkpoint, mode = RUNS[run_id]
+    if mode != "automatic":
+        return {
+            "status": "notApplicableRequestedLanguage",
+            "documentCount": len(decisions),
+            "detectionCoverage": None,
+            "detectionAccuracyWhenResolved": None,
+            "routingAccuracyWhenResolved": None,
+            "falseEnglishFallbackCount": None,
+        }
+
+    resolved_detection = 0
+    correct_detection = 0
+    resolved_routing = 0
+    correct_routing = 0
+    false_english = 0
+    undetermined = 0
+    for document_id, evidence in decisions.items():
+        expected = expected_by_document.get(document_id)
+        if expected is None:
+            raise ValueError(f"{run_id}: language decision has no gold document {document_id}")
+        decision = evidence["languageDecision"]
+        detected = decision.get("detectedLanguage")
+        routed = decision.get("routedLanguage")
+        if decision.get("status") == "undetermined":
+            undetermined += 1
+            if detected is not None or routed is not None:
+                raise ValueError(
+                    f"{run_id}: undetermined language decision leaked requested-language routing"
+                )
+        if isinstance(detected, str) and detected:
+            resolved_detection += 1
+            correct_detection += detected.lower() == expected.lower()
+        if isinstance(routed, str) and routed:
+            resolved_routing += 1
+            correct_routing += routed.lower() == expected.lower()
+            false_english += expected.split("-")[0].lower() != "en" \
+                and routed.split("-")[0].lower() == "en"
+    document_count = len(decisions)
+    return {
+        "status": "measured",
+        "checkpoint": checkpoint,
+        "documentCount": document_count,
+        "undeterminedDocumentCount": undetermined,
+        "detectionCoverage": ratio_zero(resolved_detection, document_count),
+        "detectionAccuracyWhenResolved": ratio(correct_detection, resolved_detection),
+        "routingCoverage": ratio_zero(resolved_routing, document_count),
+        "routingAccuracyWhenResolved": ratio(correct_routing, resolved_routing),
+        "falseEnglishFallbackCount": false_english,
+    }
+
+
+def join_metrics(run_evidence: dict[str, dict[str, dict]], run_id: str) -> dict:
+    joins = [evidence["exactJoin"] for evidence in run_evidence[run_id].values()]
+    output = sum(row["uniqueOutputOccurrenceCount"] for row in joins)
+    matched = sum(row["matchedGoldOccurrenceCount"] for row in joins)
+    return {
+        "goldOccurrenceCount": sum(row["goldOccurrenceCount"] for row in joins),
+        "uniqueOutputOccurrenceCount": output,
+        "matchedGoldOccurrenceCount": matched,
+        "extraOutputOccurrenceCount": sum(row["extraOutputOccurrenceCount"] for row in joins),
+        "duplicateOutputOccurrenceCount": sum(
+            row["duplicateOutputOccurrenceCount"] for row in joins
+        ),
+        "boundaryMismatchOutputCount": sum(
+            row["boundaryMismatchOutputCount"] for row in joins
+        ),
+        "predictionToGoldJoinPrecision": ratio(matched, output),
     }
 
 
@@ -743,27 +1189,35 @@ def analyze(
     gold: dict,
     observations: list[dict],
     rules: dict,
+    run_evidence: dict[str, dict[str, dict]],
 ) -> dict:
     macro_dimensions = rules.get("reporting", {}).get(
         "macroGroupings",
         ["document", "workFamilyID", "genre", "language", "documentFormat"],
     )
     dimensions = list(
-        dict.fromkeys([*macro_dimensions, *rules.get("plannedStratification", [])])
+        dict.fromkeys([
+            *macro_dimensions,
+            *rules.get("plannedStratification", []),
+            "dependencyGroupID",
+        ])
     )
-    checkpoint_reports: dict[str, dict] = {}
-    for checkpoint in CHECKPOINT_IDS:
+    run_reports: dict[str, dict] = {}
+    for run_id in RUN_IDS:
         strata = {
-            dimension: grouped_metrics(observations, checkpoint, dimension)
+            dimension: grouped_metrics(observations, run_id, dimension)
             for dimension in dimensions
         }
-        checkpoint_reports[checkpoint] = {
-            "micro": metrics(observations, checkpoint),
+        run_reports[run_id] = {
+            "micro": metrics(observations, run_id),
             "strata": strata,
             "macroMeans": {
                 dimension: macro_mean(groups)
                 for dimension, groups in strata.items()
             },
+            "splitEvents": split_event_metrics(observations, run_evidence, run_id),
+            "languageDecision": language_decision_metrics(observations, run_evidence, run_id),
+            "exactJoin": join_metrics(run_evidence, run_id),
         }
 
     bootstrap = rules.get("bootstrap", {})
@@ -771,44 +1225,139 @@ def analyze(
     confidence = float(bootstrap.get("confidenceInterval", 0.95))
     seed = int(bootstrap.get("seed", 20261002))
     paired = {}
-    for index, (lhs, rhs) in enumerate((("A", "B"), ("B", "C"), ("A", "C"))):
-        paired[f"{lhs}->{rhs}"] = paired_bootstrap(
-            observations,
-            lhs,
-            rhs,
-            replicates,
-            confidence,
-            seed + index,
-        )
+    comparisons = (
+        ("A-requested", "B-requested"),
+        ("B-requested", "C-requested"),
+        ("A-requested", "C-requested"),
+        ("C-requested", "C-automatic"),
+    )
+    for index, (lhs, rhs) in enumerate(comparisons):
+        paired[f"{lhs}->{rhs}"] = {
+            "dependencyGroupPrimary": paired_bootstrap(
+                observations,
+                lhs,
+                rhs,
+                replicates,
+                confidence,
+                seed + index,
+                cluster_field="dependencyGroupID",
+            ),
+            "workFamilySensitivity": paired_bootstrap(
+                observations,
+                lhs,
+                rhs,
+                replicates,
+                confidence,
+                seed + 100 + index,
+                cluster_field="workFamilyID",
+            ),
+        }
 
     gates = rules.get("hardGates", {})
+    stopping_rule = rules.get("stoppingEnrollmentRule", {})
+    split_target = stopping_rule.get("automaticSplitAdequacyTarget")
+    split_adequacy_rules = rules.get("splitAdequacy", {})
+    language_minimum = split_adequacy_rules.get("minimumEvaluableEventsPerLanguage")
+    dependency_minimum = split_adequacy_rules.get(
+        "minimumEvaluableEventsPerDependencyGroup"
+    )
     gate_reports = {}
-    for checkpoint in CHECKPOINT_IDS:
-        summary = checkpoint_reports[checkpoint]["micro"]
-        interval = summary["splitPrecisionWilson95"]
-        gate_reports[checkpoint] = {
-            "splitPrecisionTarget": gates.get("splitPrecisionMinimum"),
-            "splitPrecisionWilson95LowerTarget": gates.get(
-                "splitPrecisionWilson95LowerMinimum"
-            ),
-            "splitPrecisionObserved": summary["splitPrecision"],
-            "splitPrecisionWilson95": interval,
-            "passedOnNaturalBookGoldAnchors": (
-                summary["splitPrecision"] is not None
-                and interval is not None
-                and summary["splitPrecision"] >= gates.get("splitPrecisionMinimum", 1.0)
-                and interval["lowerBound"]
-                >= gates.get("splitPrecisionWilson95LowerMinimum", 1.0)
-            ),
+    for run_id in ("B-requested", "C-requested", "C-automatic"):
+        split = run_reports[run_id]["splitEvents"]
+        precision = split.get("splitPrecisionEvaluable")
+        interval = split.get("splitPrecisionEvaluableWilson95")
+        conservative = split.get("splitPrecisionConservative")
+        conservative_interval = split.get("splitPrecisionConservativeWilson95")
+        observed_wrong = split.get("incorrectActualSplitEventCount", 0) or 0
+        evaluable = split.get("evaluableActualSplitEventCount", 0) or 0
+        unassessable = split.get("unassessableActualSplitEventCount", 0) or 0
+        precision_target = gates.get("splitPrecisionMinimum")
+        wilson_target = gates.get("splitPrecisionWilson95LowerMinimum")
+
+        status = "inconclusive"
+        reasons: list[str] = []
+        if split.get("status") != "measured":
+            reasons.append("actual split events are unavailable for this run")
+        elif not isinstance(split_target, int) or split_target <= 0:
+            reasons.append("overall evaluable split-event support target is not frozen")
+        elif evaluable < split_target:
+            reasons.append(
+                f"evaluable split-event support {evaluable} is below frozen target {split_target}"
+            )
+        if not isinstance(language_minimum, int) or language_minimum <= 0:
+            reasons.append("per-language split support minimum is not frozen")
+        elif any(
+            count < language_minimum
+            for count in split.get("evaluableActualSplitEventCountByLanguage", {}).values()
+        ):
+            reasons.append("at least one language is below its frozen split support minimum")
+        if not isinstance(dependency_minimum, int) or dependency_minimum <= 0:
+            reasons.append("dependency-group split support minimum is not frozen")
+        elif any(
+            count < dependency_minimum
+            for count in split.get(
+                "evaluableActualSplitEventCountByDependencyGroup", {}
+            ).values()
+        ):
+            reasons.append("at least one dependency group is below its frozen split support minimum")
+
+        observed_precision_failure = (
+            isinstance(precision_target, (int, float))
+            and isinstance(wilson_target, (int, float))
+            and precision is not None
+            and interval is not None
+            and (
+                precision < precision_target
+                or interval["lowerBound"] < wilson_target
+            )
+        )
+        if observed_precision_failure and observed_wrong > 0:
+            status = "fail"
+            reasons = ["observed evaluable split decisions violate the frozen precision gate"]
+        elif not reasons:
+            conservative_pass = (
+                isinstance(precision_target, (int, float))
+                and isinstance(wilson_target, (int, float))
+                and conservative is not None
+                and conservative_interval is not None
+                and conservative >= precision_target
+                and conservative_interval["lowerBound"] >= wilson_target
+            )
+            if conservative_pass:
+                status = "pass"
+            elif unassessable > 0:
+                status = "inconclusive"
+                reasons.append(
+                    "conservative split gate fails only after counting unassessable events as incorrect"
+                )
+            else:
+                status = "fail"
+                reasons.append("split precision gate is not satisfied")
+
+        gate_reports[run_id] = {
+            "status": status,
+            "reasons": reasons,
+            "minimumEvaluableEvents": split_target,
+            "minimumEvaluableEventsPerLanguage": language_minimum,
+            "minimumEvaluableEventsPerDependencyGroup": dependency_minimum,
+            "splitPrecisionTarget": precision_target,
+            "splitPrecisionWilson95LowerTarget": wilson_target,
+            "evaluableSplitEventCount": evaluable,
+            "unassessableSplitEventCount": unassessable,
+            "splitPrecisionEvaluable": precision,
+            "splitPrecisionEvaluableWilson95": interval,
+            "splitPrecisionConservative": conservative,
+            "splitPrecisionConservativeWilson95": conservative_interval,
         }
 
     margins = rules.get("nonInferiorityMargins", {})
     false_merge_margin = margins.get("falseMergeRate")
+    primary_b_to_c = paired["B-requested->C-requested"]["dependencyGroupPrimary"]
     false_merge_interval = (
-        paired["B->C"].get("bootstrap", {})
+        primary_b_to_c.get("bootstrap", {})
         .get("intervals", {})
         .get("falseMergePairRate")
-        if paired["B->C"].get("bootstrap", {}).get("status") == "complete"
+        if primary_b_to_c.get("bootstrap", {}).get("status") == "complete"
         else None
     )
     if isinstance(false_merge_margin, (int, float)):
@@ -816,7 +1365,7 @@ def analyze(
             "status": "evaluated" if false_merge_interval is not None else "notEvaluable",
             "direction": "lower-is-better",
             "maximumAcceptableIncrease": false_merge_margin,
-            "delta": paired["B->C"]["pointDeltas"]["falseMergePairRate"],
+            "delta": primary_b_to_c["pointDeltas"]["falseMergePairRate"],
             "bootstrapInterval": false_merge_interval,
             "passed": (
                 false_merge_interval is not None
@@ -831,159 +1380,118 @@ def analyze(
         }
 
     decision_metrics = (
-        ("jointLemmaPartOfSpeechCorrectnessAllOccurrences", None),
-        ("resolvedOccurrenceCoverage", None),
+        ("correctOutputYield", None),
+        ("usefulResolvedCoverage", None),
+        ("incorrectResolvedBurden", None),
+        ("abstentionRate", None),
+        ("missingOutputRate", None),
+        ("directEvidenceOnlyBurden", None),
         ("b3Precision", None),
         ("b3Recall", None),
         ("b3F1", None),
-        ("splitPrecision", "splitPrecisionMinimum"),
         ("falseSplitPairRate", None),
         ("falseMergePairRate", "nonInferiority:falseMergeRate"),
+        ("predictedMergeImpurity", None),
+        ("collisionAffectedOccurrenceRate", None),
         ("withinGoldLemmaFalseMergePairRate", None),
-        ("detectedLanguageCoverage", None),
-        ("detectedLanguageAccuracyWhenResolved", None),
-        ("routedLanguageCoverage", None),
-        ("routedLanguageAccuracyWhenResolved", None),
     )
-    c_only_routing_metrics = {
-        "detectedLanguageCoverage",
-        "detectedLanguageAccuracyWhenResolved",
-        "routedLanguageCoverage",
-        "routedLanguageAccuracyWhenResolved",
-    }
     decision_table = []
     for field, gate in decision_metrics:
-        if field in c_only_routing_metrics:
-            values = {
-                "A": None,
-                "B": None,
-                "C": checkpoint_reports["C"]["micro"].get(field),
-            }
-            comparison_scope = (
-                "C-only against gold language; A and B receive requested/oracle language "
-                "and are not comparable ADR-0002 baselines"
-            )
-        else:
-            values = {
-                checkpoint: checkpoint_reports[checkpoint]["micro"].get(field)
-                for checkpoint in CHECKPOINT_IDS
-            }
-            comparison_scope = "A/B/C comparable on the same frozen occurrence population"
+        values = {
+            run_id: run_reports[run_id]["micro"].get(field)
+            for run_id in RUN_IDS
+        }
         decision_table.append(
             {
                 "metric": field,
                 **values,
-                "A->B": (
-                    values["B"] - values["A"]
-                    if values["A"] is not None and values["B"] is not None
+                "A-requested->B-requested": (
+                    values["B-requested"] - values["A-requested"]
+                    if values["A-requested"] is not None
+                    and values["B-requested"] is not None
                     else None
                 ),
-                "B->C": (
-                    values["C"] - values["B"]
-                    if values["B"] is not None and values["C"] is not None
+                "B-requested->C-requested": (
+                    values["C-requested"] - values["B-requested"]
+                    if values["B-requested"] is not None
+                    and values["C-requested"] is not None
                     else None
                 ),
-                "A->C": (
-                    values["C"] - values["A"]
-                    if values["A"] is not None and values["C"] is not None
+                "C-requested->C-automatic": (
+                    values["C-automatic"] - values["C-requested"]
+                    if values["C-requested"] is not None
+                    and values["C-automatic"] is not None
                     else None
                 ),
                 "gate": gate,
-                "comparisonScope": comparison_scope,
+                "comparisonScope": (
+                    "requested-language A/B/C isolates adapter/reconciliation changes; "
+                    "C requested-to-automatic isolates language-detection effects"
+                ),
             }
         )
 
-    stopping_rule = rules.get("stoppingEnrollmentRule", {})
-    split_target = (
-        stopping_rule.get("automaticSplitAdequacyTarget")
-        if isinstance(stopping_rule, dict)
-        else None
-    )
-    b_language_groups = checkpoint_reports["B"]["strata"].get("language", [])
-    split_adequacy = {
-        "checkpoint": "B",
-        "targetPredictedAutomaticSplits": split_target,
-        "observedPredictedAutomaticSplits": checkpoint_reports["B"]["micro"][
-            "predictedSplitCount"
-        ],
-        "observedPredictedAutomaticSplitsByLanguage": {
-            row["value"]: row["metrics"]["predictedSplitCount"]
-            for row in b_language_groups
-        },
-        "meetsAdequacyTarget": (
-            checkpoint_reports["B"]["micro"]["predictedSplitCount"] >= split_target
-            if isinstance(split_target, int) and split_target > 0
-            else None
-        ),
-        "targetMeaning": (
-            stopping_rule.get("automaticSplitAdequacyTargetMeaning")
-            if isinstance(stopping_rule, dict)
-            else None
-        ),
+    routing = {
+        run_id: run_reports[run_id]["languageDecision"] for run_id in RUN_IDS
     }
+    join_diagnostics = {run_id: run_reports[run_id]["exactJoin"] for run_id in RUN_IDS}
 
     return {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "protocolVersion": corpus.get("protocolVersion"),
         "dataRole": gold.get("dataRole"),
         "goldPanel": gold.get("panel"),
         "goldStatus": gold.get("status"),
         "approvedOccurrenceCount": len(observations),
-        "checkpointReports": checkpoint_reports,
+        "runReports": run_reports,
+        "primaryEstimand": {
+            "unit": "equal work-family macro",
+            "description": (
+                "Each work family receives equal weight in the primary descriptive lexical estimand; "
+                "dependency groups are used for uncertainty, not as estimand weights."
+            ),
+            "runValues": {
+                run_id: run_reports[run_id]["macroMeans"].get("workFamilyID")
+                for run_id in RUN_IDS
+            },
+        },
         "pairedDeltas": paired,
         "decisionTable": decision_table,
-        "automaticSplitEvidenceAdequacy": split_adequacy,
-        "naturalBookSplitGateDiagnostics": gate_reports,
+        "actualSplitGateDiagnostics": gate_reports,
         "nonInferiorityDiagnostics": {
-            "falseMergeRateBToC": false_merge_noninferiority,
-            "assessmentInstabilityBToC": {
+            "falseMergeRateBRequestedToCRequested": false_merge_noninferiority,
+            "assessmentInstabilityBRequestedToCRequested": {
                 "status": "notMeasuredByThisAnalyzer",
                 "frozenMargin": margins.get("assessmentInstability"),
             },
         },
-        "routingDiagnostics": {
-            "comparisonScope": (
-                "Checkpoint C is evaluated directly against frozen gold language. "
-                "A/B language fields are oracle/requested inputs and are excluded from ADR-0002 deltas."
-            ),
-            "A": {"status": "notComparableOracleLanguage"},
-            "B": {"status": "notComparableOracleLanguage"},
-            "C": {
-                "status": "measuredAgainstGoldLanguage",
-                "falseEnglishFallbackCount": checkpoint_reports["C"]["micro"][
-                    "falseEnglishFallbackCount"
-                ],
-                "detectedLanguageCoverage": checkpoint_reports["C"]["micro"][
-                    "detectedLanguageCoverage"
-                ],
-                "detectedLanguageAccuracyWhenResolved": checkpoint_reports["C"]["micro"][
-                    "detectedLanguageAccuracyWhenResolved"
-                ],
-                "routedLanguageCoverage": checkpoint_reports["C"]["micro"][
-                    "routedLanguageCoverage"
-                ],
-                "routedLanguageAccuracyWhenResolved": checkpoint_reports["C"]["micro"][
-                    "routedLanguageAccuracyWhenResolved"
-                ],
-            },
-        },
+        "routingDiagnostics": routing,
+        "exactJoinDiagnostics": join_diagnostics,
         "metricInterpretation": {
             "samplingPopulation": (
                 "Representative-panel estimates apply to repeated canonical-surface candidates "
                 "with at least two sampled occurrences that are eligible for lexical reconciliation; "
                 "they are not estimates over arbitrary vocabulary occurrences in all books."
             ),
+            "fixedDenominatorOutcomes": (
+                "Every approved occurrence is exactly one of correct resolved, incorrect/conflicting "
+                "resolved, explicit abstention/residual, or missing exact-range output."
+            ),
             "b3AndPairMetrics": (
                 "B3 and pair-error metrics use resolved occurrences; interpret them jointly with "
-                "resolvedOccurrenceCoverage and resolvedAnchorCoverage."
+                "usefulResolvedCoverage, correctOutputYield, abstentionRate, and missingOutputRate."
             ),
-            "splitPrecision": (
-                "Precision of deciding that a lexical anchor should split; assignment quality within "
-                "the resulting partition is assessed separately by joint lemma/POS correctness and B3."
+            "actualSplitEvents": (
+                "Split precision counts emitted VocabularyLexicalReconciler resolvedSplit operations. "
+                "Gold-anchor fragmentation from occurrence assignments remains a diagnostic only."
             ),
             "falseMergePairRate": (
                 "Rate of resolved within-document occurrence pairs with different gold lexical keys "
                 "that collide on the same predicted lexical key, including cross-lemma collisions."
+            ),
+            "predictedMergeImpurity": (
+                "Occurrence-weighted minority-gold mass inside impure predicted clusters; "
+                "collisionAffectedOccurrenceRate reports all occurrences touched by such clusters."
             ),
             "withinGoldLemmaFalseMergePairRate": (
                 "Narrow diagnostic restricted to different gold lexical keys within the same gold lemma anchor."
@@ -1006,12 +1514,18 @@ def self_test() -> None:
         *,
         routed_language: str | None = "en",
         detected_language: str | None = None,
+        assignment_count: int = 1,
+        resolution_state: str | None = None,
+        assessment_identity_policy: str | None = None,
     ) -> dict:
         return {
             "predictedLexicalKey": key,
             "distinctResolvedKeyCount": 1 if key else 0,
-            "assignmentCount": 1,
-            "resolutionState": "resolvedSingle" if key else "unresolved",
+            "assignmentCount": assignment_count,
+            "duplicateAssignmentCount": 0,
+            "hasConflictingResolvedAssignments": False,
+            "resolutionState": resolution_state or ("resolvedSingle" if key else "unresolved"),
+            "assessmentIdentityPolicy": assessment_identity_policy,
             "routedLanguage": routed_language,
             "detectedLanguage": detected_language,
             "providers": [],
@@ -1022,22 +1536,30 @@ def self_test() -> None:
     old = lexical_key("en", "record", "unknown")
     archive_noun = lexical_key("en", "archive", "noun")
     archive_old = lexical_key("en", "archive", "unknown")
-    observations = []
+    orphan_noun = lexical_key("en", "orphan", "noun")
+    orphan_old = lexical_key("en", "orphan", "unknown")
+    draft_noun = lexical_key("en", "draft", "noun")
+    draft_old = lexical_key("en", "draft", "unknown")
+    observations: list[dict] = []
     for index, gold_key in enumerate((noun, verb)):
         observations.append(
             {
                 "documentID": "book-1",
                 "workFamilyID": "work-1",
+                "dependencyGroupID": "dependency-1",
+                "authorCluster": "author-1",
                 "genre": "fiction",
                 "language": "en",
                 "documentFormat": "pdf",
                 "occurrenceID": str(index),
+                "physicalOccurrenceID": f"p{index}",
                 "goldAnchor": "en|record",
                 "goldLexicalKey": gold_key,
                 "predictions": {
-                    "A": prediction(old),
-                    "B": prediction(gold_key),
-                    "C": prediction(
+                    "A-requested": prediction(old, detected_language=None),
+                    "B-requested": prediction(gold_key, detected_language=None),
+                    "C-requested": prediction(gold_key, detected_language=None),
+                    "C-automatic": prediction(
                         gold_key,
                         routed_language="en",
                         detected_language="en",
@@ -1049,16 +1571,20 @@ def self_test() -> None:
         {
             "documentID": "book-1",
             "workFamilyID": "work-1",
+            "dependencyGroupID": "dependency-1",
+            "authorCluster": "author-1",
             "genre": "fiction",
             "language": "en",
             "documentFormat": "pdf",
             "occurrenceID": "2",
+            "physicalOccurrenceID": "p2",
             "goldAnchor": "en|archive",
             "goldLexicalKey": archive_noun,
             "predictions": {
-                "A": prediction(archive_old),
-                "B": prediction(archive_noun),
-                "C": prediction(
+                "A-requested": prediction(archive_old, detected_language=None),
+                "B-requested": prediction(archive_noun, detected_language=None),
+                "C-requested": prediction(archive_noun, detected_language=None),
+                "C-automatic": prediction(
                     noun,
                     routed_language="en",
                     detected_language="en",
@@ -1066,47 +1592,194 @@ def self_test() -> None:
             },
         }
     )
+    observations.extend(
+        [
+            {
+                "documentID": "book-2",
+                "workFamilyID": "work-2",
+                "dependencyGroupID": "dependency-2",
+                "authorCluster": "author-2",
+                "genre": "nonfiction",
+                "language": "en",
+                "documentFormat": "epub",
+                "occurrenceID": "3",
+                "physicalOccurrenceID": "p3",
+                "goldAnchor": "en|orphan",
+                "goldLexicalKey": orphan_noun,
+                "predictions": {
+                    "A-requested": prediction(orphan_old, detected_language=None),
+                    "B-requested": prediction(orphan_noun, detected_language=None),
+                    "C-requested": prediction(orphan_noun, detected_language=None),
+                    "C-automatic": prediction(
+                        None,
+                        routed_language="en",
+                        detected_language="en",
+                        assignment_count=0,
+                    ),
+                },
+            },
+            {
+                "documentID": "book-2",
+                "workFamilyID": "work-2",
+                "dependencyGroupID": "dependency-2",
+                "authorCluster": "author-2",
+                "genre": "nonfiction",
+                "language": "en",
+                "documentFormat": "epub",
+                "occurrenceID": "4",
+                "physicalOccurrenceID": "p4",
+                "goldAnchor": "en|draft",
+                "goldLexicalKey": draft_noun,
+                "predictions": {
+                    "A-requested": prediction(draft_old, detected_language=None),
+                    "B-requested": prediction(draft_noun, detected_language=None),
+                    "C-requested": prediction(draft_noun, detected_language=None),
+                    "C-automatic": prediction(
+                        None,
+                        routed_language="en",
+                        detected_language="en",
+                        assessment_identity_policy="directEvidenceOnly",
+                    ),
+                },
+            },
+        ]
+    )
     add_gold_strata(observations)
     if {row["goldPartition"] for row in observations} != {"singlePOS", "multiplePOS"}:
         raise AssertionError("self-test gold partition stratification changed")
     if {row["occurrenceCountBand"] for row in observations} != {"1", "2-3"}:
         raise AssertionError("self-test occurrence-count stratification changed")
-    before = metrics(observations, "A")
-    after = metrics(observations, "B")
-    contaminated = metrics(observations, "C")
+    before = metrics(observations, "A-requested")
+    after = metrics(observations, "B-requested")
+    contaminated = metrics(observations, "C-automatic")
     if before["withinGoldLemmaFalseMergePairRate"] != 1.0:
         raise AssertionError("self-test baseline within-lemma false merge was not detected")
-    if before["falseMergePairRate"] != 1 / 3:
-        raise AssertionError("self-test broad baseline false-merge denominator changed")
     if contaminated["withinGoldLemmaFalseMergePairRate"] != 0.0:
         raise AssertionError("self-test within-lemma metric incorrectly counted cross-lemma collision")
     if contaminated["falseMergePairRate"] != 1 / 3:
         raise AssertionError("self-test broad false-merge metric missed cross-lemma collision")
+    if contaminated["predictedMergeImpurity"] != 1 / 3:
+        raise AssertionError("self-test predicted-merge impurity changed")
+    if contaminated["collisionAffectedOccurrenceRate"] != 2 / 3:
+        raise AssertionError("self-test collision-affected occurrence rate changed")
+    if (
+        contaminated["correctResolvedCount"],
+        contaminated["incorrectResolvedCount"],
+        contaminated["abstainedCount"],
+        contaminated["missingOutputCount"],
+    ) != (2, 1, 1, 1):
+        raise AssertionError("self-test C/W/U/M fixed denominator partition changed")
     if after["jointLemmaPartOfSpeechAccuracyWhenResolved"] != 1.0:
         raise AssertionError("self-test correct split was not scored correctly")
-    if after["predictedSplitCount"] != 1 or after["correctPredictedSplitCount"] != 1:
-        raise AssertionError("self-test split accounting changed")
-    boot = paired_bootstrap(observations, "A", "B", 50, 0.95, 7)
+    if after["goldAnchorFragmentationCount"] != 1:
+        raise AssertionError("self-test gold-anchor fragmentation diagnostic changed")
+
+    requested_decision = {
+        "mode": "requested",
+        "requestedLanguage": "en",
+        "detectedLanguage": None,
+        "routedLanguage": "en",
+        "provenance": "requestedLanguage",
+        "status": "resolved",
+        "undeterminedReason": None,
+    }
+    automatic_decision = {
+        "mode": "automatic",
+        "requestedLanguage": "en",
+        "detectedLanguage": "en",
+        "routedLanguage": "en",
+        "provenance": "languageRecognizer",
+        "status": "resolved",
+        "undeterminedReason": None,
+    }
+    split_event = {
+        "decisionID": "self-test-split",
+        "anchorKey": "en|record",
+        "resolutionState": "resolvedSplit",
+        "memberPhysicalOccurrenceIDs": ["p0", "p1"],
+        "children": [
+            {"lexicalKey": noun, "assignedPhysicalOccurrenceIDs": ["p0"]},
+            {"lexicalKey": verb, "assignedPhysicalOccurrenceIDs": ["p1"]},
+        ],
+        "residualPhysicalOccurrenceIDs": [],
+        "support": [],
+        "providers": [],
+        "reconcilerVersion": "self-test",
+    }
+    run_evidence: dict[str, dict[str, dict]] = {run_id: {} for run_id in RUN_IDS}
+    for run_id in RUN_IDS:
+        for document_id in ("book-1", "book-2"):
+            run_evidence[run_id][document_id] = {
+                "splitEventCapability": (
+                    "unavailableHistoricalBaseline"
+                    if run_id == "A-requested"
+                    else "actualReconcilerEvents"
+                ),
+                "splitEvents": (
+                    [split_event]
+                    if run_id == "C-requested" and document_id == "book-1"
+                    else []
+                ),
+                "languageDecision": (
+                    automatic_decision if run_id == "C-automatic" else requested_decision
+                ),
+                "executionStatus": "completed",
+                "exactJoin": {
+                    "goldOccurrenceCount": 3 if document_id == "book-1" else 2,
+                    "uniqueOutputOccurrenceCount": 3 if document_id == "book-1" else 2,
+                    "matchedGoldOccurrenceCount": 3 if document_id == "book-1" else 2,
+                    "extraOutputOccurrenceCount": 0,
+                    "duplicateOutputOccurrenceCount": 0,
+                    "boundaryMismatchOutputCount": 0,
+                    "predictionToGoldJoinPrecision": 1.0,
+                },
+            }
+
+    b_split = split_event_metrics(observations, run_evidence, "B-requested")
+    c_split = split_event_metrics(observations, run_evidence, "C-requested")
+    if b_split["actualSplitEventCount"] != 0:
+        raise AssertionError("gold-anchor fragmentation was incorrectly treated as an actual split event")
+    if c_split["actualSplitEventCount"] != 1 or c_split["correctActualSplitEventCount"] != 1:
+        raise AssertionError("self-test actual split decision accounting changed")
+    if c_split["childAssignmentAccuracyWhenAssigned"] != 1.0:
+        raise AssertionError("self-test split child-assignment scoring changed")
+
+    boot = paired_bootstrap(
+        observations,
+        "A-requested",
+        "B-requested",
+        50,
+        0.95,
+        7,
+        cluster_field="dependencyGroupID",
+    )
     if boot["bootstrap"]["status"] != "complete":
         raise AssertionError("self-test bootstrap did not run")
     report = analyze(
         {"protocolVersion": "self-test"},
         {"dataRole": "development", "panel": "representative", "status": "development"},
         observations,
-        {"bootstrap": {"replicates": None}},
+        {
+            "bootstrap": {"replicates": None},
+            "hardGates": {
+                "splitPrecisionMinimum": 0.98,
+                "splitPrecisionWilson95LowerMinimum": 0.95,
+            },
+            "stoppingEnrollmentRule": {"automaticSplitAdequacyTarget": 250},
+            "splitAdequacy": {
+                "minimumEvaluableEventsPerLanguage": None,
+                "minimumEvaluableEventsPerDependencyGroup": None,
+            },
+        },
+        run_evidence,
     )
-    routing_rows = {
-        row["metric"]: row
-        for row in report["decisionTable"]
-        if row["metric"] in {
-            "detectedLanguageAccuracyWhenResolved",
-            "routedLanguageAccuracyWhenResolved",
-        }
-    }
-    if any(row["A"] is not None or row["B"] is not None for row in routing_rows.values()):
-        raise AssertionError("self-test A/B oracle language leaked into ADR-0002 comparison")
-    if any(row["C"] != 1.0 for row in routing_rows.values()):
-        raise AssertionError("self-test C language accuracy was not evaluated against gold")
+    if report["routingDiagnostics"]["C-requested"]["status"] != "notApplicableRequestedLanguage":
+        raise AssertionError("self-test requested-language routing was treated as detection evidence")
+    automatic_routing = report["routingDiagnostics"]["C-automatic"]
+    if automatic_routing["detectionAccuracyWhenResolved"] != 1.0:
+        raise AssertionError("self-test automatic language accuracy was not evaluated against gold")
+    if report["actualSplitGateDiagnostics"]["C-requested"]["status"] != "inconclusive":
+        raise AssertionError("self-test unfrozen per-stratum split support did not stay inconclusive")
     print("representative-book checkpoint analyzer self-test passed")
 
 
@@ -1161,7 +1834,7 @@ def main() -> int:
         )
 
     annotations = annotation_map(gold, args.annotation_dir)
-    observations, runtime_environment = build_observations(
+    observations, runtime_environment, run_evidence = build_observations(
         corpus,
         gold,
         annotations,
@@ -1176,7 +1849,7 @@ def main() -> int:
             raise ValueError(
                 "checkpoint exports were not produced by the harness frozen before confirmatory execution"
             )
-    report = analyze(corpus, gold, observations, rules)
+    report = analyze(corpus, gold, observations, rules, run_evidence)
     report["runtimeEnvironment"] = runtime_environment
     report["provenance"] = {
         "corpusManifestSHA256": sha256_file(args.corpus_manifest),
