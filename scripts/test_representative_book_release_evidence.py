@@ -2,13 +2,34 @@
 from __future__ import annotations
 
 from aggregate_representative_book_release_evidence import aggregate
+from analyze_representative_book_checkpoints import finalize_confirmatory_natural_evidence
 from build_representative_book_assessment_evidence import (
     PRIMARY_ASSESSMENT_ENDPOINT,
     finalize_confirmatory_evidence,
 )
+from freeze_representative_book_experiment import (
+    REQUIRED_ENDPOINT_CONTRACTS,
+    REQUIRED_ENDPOINT_FIXED_THRESHOLDS,
+    REQUIRED_ENDPOINT_THRESHOLD_SOURCES,
+)
 
 
 FREEZE_SHA = "f" * 64
+RELEASE_ENDPOINT_CONTRACTS = {}
+for _endpoint_id, _contract in REQUIRED_ENDPOINT_CONTRACTS.items():
+    _source = REQUIRED_ENDPOINT_THRESHOLD_SOURCES[_endpoint_id]
+    _threshold = None
+    if _source == "endpointRegistry.thresholdValue":
+        _threshold = REQUIRED_ENDPOINT_FIXED_THRESHOLDS.get(_endpoint_id, 0.01)
+        if _endpoint_id == "adr0001-assessment-instability":
+            _threshold = -0.1
+    RELEASE_ENDPOINT_CONTRACTS[_endpoint_id] = {
+        "endpointID": _endpoint_id,
+        **_contract,
+        "requiredForRelease": True,
+        "thresholdValue": _threshold,
+        "thresholdSource": _source,
+    }
 FREEZE = {
     "protocolVersion": "self-test",
     "checkpoints": {"A": "a", "B": "b", "C": "c"},
@@ -22,6 +43,19 @@ FREEZE = {
         "selectedDeckSymmetricDifferenceNormalizedByUnion",
     "scenarioSuiteRegistrySHA256": "g" * 64,
     "endpointRegistrySHA256": "e" * 64,
+    "corpusManifestSHA256": "m" * 64,
+    "goldManifestSHA256ByPanel": {
+        "ordinaryOccurrence": "o" * 64,
+        "representative": "h" * 64,
+    },
+    "analysisRulesSHA256": "a" * 64,
+    "analysisCodeSHA256": "n" * 64,
+    "checkpointExportHarnessSHA256": {
+        "A": "1" * 64,
+        "B": "2" * 64,
+        "C": "3" * 64,
+    },
+    "releaseEndpointContracts": RELEASE_ENDPOINT_CONTRACTS,
     "bootstrapReplicates": 100,
     "bootstrapPrimaryCluster": "dependencyGroupID",
     "bootstrapSensitivityCluster": "workFamilyID",
@@ -59,6 +93,40 @@ FREEZE = {
 }
 
 
+def synthetic_gate_results(
+    kind: str,
+    panel: str | None,
+    status: str,
+) -> list[dict]:
+    expected_panel = panel if panel is not None else "scenario"
+    gates = []
+    for gate_id, contract in RELEASE_ENDPOINT_CONTRACTS.items():
+        if contract["evidenceKind"] != kind or contract["panel"] != expected_panel:
+            continue
+        gate = {
+            "gateID": gate_id,
+            "required": True,
+            "status": status,
+            "panel": contract["panel"],
+            "contrast": contract["contrast"],
+            "metric": contract["metric"],
+            "direction": contract["direction"],
+            "confidenceMethod": contract["confidenceMethod"],
+            "thresholdSource": contract["thresholdSource"],
+            "thresholdValue": contract["thresholdValue"],
+        }
+        gates.append(gate)
+    if gates:
+        return gates
+    return [
+        {
+            "gateID": f"{kind}-{panel or 'scenario'}-diagnostic",
+            "required": False,
+            "status": "pass",
+        }
+    ]
+
+
 def evidence(
     kind: str,
     *,
@@ -68,28 +136,39 @@ def evidence(
     opportunities: int = 1,
 ) -> dict:
     value = {
-        "schemaVersion": 1,
+        "schemaVersion": 3 if kind == "naturalBookCheckpointAnalysis" else 1,
         "evidenceKind": kind,
         "freezeSHA256": freeze_sha,
         "protocolVersion": FREEZE["protocolVersion"],
         "checkpoints": FREEZE["checkpoints"],
         "status": status,
-        "gateResults": [
-            {
-                "gateID": (
-                    "adr0001-assessment-instability"
-                    if kind == "assessmentConsequences"
-                    else f"{kind}-gate"
-                ),
-                "required": True,
-                "status": status,
-            }
-        ],
+        "gateResults": synthetic_gate_results(kind, panel, status),
     }
     if panel is not None:
         value["panel"] = panel
     if kind != "naturalBookCheckpointAnalysis":
         value["exercisedOpportunityCount"] = opportunities
+    if kind == "naturalBookCheckpointAnalysis":
+        value.update({
+            "dataRole": "confirmatory",
+            "goldStatus": "frozen",
+            "goldPanel": panel,
+            "endpointRegistrySHA256": FREEZE["endpointRegistrySHA256"],
+            "primaryEstimand": {"unit": "equal work-family macro"},
+            "runtimeEnvironment": {
+                "experimentHarnessSHA256ByCheckpoint":
+                    FREEZE["checkpointExportHarnessSHA256"],
+            },
+            "provenance": {
+                "corpusManifestSHA256": FREEZE["corpusManifestSHA256"],
+                "goldManifestSHA256": FREEZE["goldManifestSHA256ByPanel"][panel],
+                "analysisRulesSHA256": FREEZE["analysisRulesSHA256"],
+                "analysisCodeSHA256": FREEZE["analysisCodeSHA256"],
+                "checkpoints": FREEZE["checkpoints"],
+                "checkpointExportHarnessSHA256":
+                    FREEZE["checkpointExportHarnessSHA256"],
+            },
+        })
     if kind == "assessmentConsequences":
         value.update({
             "responsePolicy": {
@@ -111,17 +190,7 @@ def evidence(
             },
         })
     if kind == "performance":
-        value["gateResults"] = [
-            {
-                "gateID": "performance-budget",
-                "required": True,
-                "status": status,
-                "metric": "performanceBudgetViolationCount",
-                "direction": "lower-is-better",
-                "thresholdValue": 0,
-                "value": 0 if status == "pass" else 1,
-            }
-        ]
+        value["gateResults"][0]["value"] = 0 if status == "pass" else 1
         value.update({
             "performanceContract": FREEZE["performance"],
             "provenance": {
@@ -147,6 +216,70 @@ def complete_evidence() -> list[dict]:
         evidence("controlledCrossFormatParity"),
         evidence("performance"),
     ]
+
+
+def produced_natural_representative_evidence() -> dict:
+    report = {
+        "schemaVersion": 3,
+        "protocolVersion": FREEZE["protocolVersion"],
+        "checkpoints": FREEZE["checkpoints"],
+        "dataRole": "confirmatory",
+        "goldPanel": "representative",
+        "goldStatus": "frozen",
+        "primaryEstimand": {"unit": "equal work-family macro"},
+        "runtimeEnvironment": {
+            "experimentHarnessSHA256ByCheckpoint":
+                FREEZE["checkpointExportHarnessSHA256"],
+        },
+        "provenance": {
+            "corpusManifestSHA256": FREEZE["corpusManifestSHA256"],
+            "goldManifestSHA256": FREEZE["goldManifestSHA256ByPanel"]["representative"],
+            "analysisRulesSHA256": FREEZE["analysisRulesSHA256"],
+            "analysisCodeSHA256": FREEZE["analysisCodeSHA256"],
+            "checkpoints": FREEZE["checkpoints"],
+            "checkpointExportHarnessSHA256": FREEZE["checkpointExportHarnessSHA256"],
+        },
+        "pairedDeltas": {
+            "A-requested->B-requested": {
+                "dependencyGroupPrimary": {
+                    "pointDeltas": {
+                        "usefulResolvedCoverage": 0.01,
+                        "b3Precision": 0.03,
+                        "b3Recall": 0.04,
+                    },
+                    "bootstrap": {
+                        "status": "complete",
+                        "intervals": {
+                            "b3Precision": {
+                                "lowerBound": 0.02,
+                                "upperBound": 0.04,
+                                "replicateCount": FREEZE["bootstrapReplicates"],
+                            },
+                            "b3Recall": {
+                                "lowerBound": 0.02,
+                                "upperBound": 0.06,
+                                "replicateCount": FREEZE["bootstrapReplicates"],
+                            },
+                        },
+                    },
+                }
+            }
+        },
+    }
+    rules = {
+        "bootstrap": {"replicates": FREEZE["bootstrapReplicates"]},
+        "comparableCoverageAnalysis": {
+            "status": "frozen",
+            "maximumAbsoluteCoverageDifference": 0.05,
+        },
+    }
+    return finalize_confirmatory_natural_evidence(
+        report,
+        [],
+        rules,
+        FREEZE,
+        FREEZE_SHA,
+    )
 
 
 def produced_assessment_evidence() -> dict:
@@ -182,7 +315,16 @@ def produced_assessment_evidence() -> dict:
                 "dependencyGroupID": row["dependencyGroupID"],
                 "languageCode": "en" if document_id.endswith("en") else "de",
                 "runID": run_id,
-                "diagnostics": {PRIMARY_ASSESSMENT_ENDPOINT: row[run_id]},
+                "inventorySHA256": "i" * 64,
+                "requestedSemanticComponents": {
+                    "lexicalPartitionSHA256": "l" * 64,
+                    "resolutionStateSHA256": "r" * 64,
+                    "assessmentIdentityPolicySHA256": "p" * 64,
+                },
+                "diagnostics": {
+                    PRIMARY_ASSESSMENT_ENDPOINT: row[run_id],
+                    "predictedQuestionPath": ["question-1", "question-2"],
+                },
             })
     base = {
         "schemaVersion": 1,
@@ -221,12 +363,24 @@ def produced_assessment_evidence() -> dict:
         "endpoints": [
             {
                 "endpointID": "adr0001-assessment-instability",
+                "evidenceKind": "assessmentConsequences",
                 "panel": "ordinaryOccurrence",
                 "contrast": "A-requested->B-requested",
                 "metric": "assessmentInstabilityDelta",
                 "direction": "lower-is-better",
                 "thresholdValue": -0.1,
                 "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+                "requiredForRelease": True,
+            },
+            {
+                "endpointID": "b-to-c-requested-semantic-parity",
+                "evidenceKind": "assessmentConsequences",
+                "panel": "ordinaryOccurrence",
+                "contrast": "B-requested->C-requested",
+                "metric": "semanticParityMismatchCount",
+                "direction": "lower-is-better",
+                "thresholdValue": 0,
+                "confidenceMethod": "exact-count",
                 "requiredForRelease": True,
             }
         ],
@@ -315,10 +469,18 @@ def main() -> None:
     assert aggregate(FREEZE, FREEZE_SHA, wrong_binding)["status"] == "invalid"
 
     produced = complete_evidence()
+    produced[1] = produced_natural_representative_evidence()
     produced[2] = produced_assessment_evidence()
+    assert produced[1]["status"] == "pass"
+    assert all(gate["status"] == "pass" for gate in produced[1]["gateResults"])
     assert produced[2]["status"] == "pass"
     assert produced[2]["gateResults"][0]["pointEstimate"] == -0.3
     assert aggregate(FREEZE, FREEZE_SHA, produced)["status"] == "pass"
+
+    wrong_natural_provenance = complete_evidence()
+    wrong_natural_provenance[1] = produced_natural_representative_evidence()
+    wrong_natural_provenance[1]["provenance"]["analysisCodeSHA256"] = "0" * 64
+    assert aggregate(FREEZE, FREEZE_SHA, wrong_natural_provenance)["status"] == "invalid"
 
     print("representative-book release evidence aggregator tests passed")
 

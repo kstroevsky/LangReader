@@ -5,6 +5,7 @@
   "endpoints": [
     {
       "endpointID": "adr0001-b3-precision-benefit",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "representative",
       "contrast": "A-requested->B-requested",
       "metric": "b3PrecisionAtComparableUsefulCoverage",
@@ -15,6 +16,7 @@
     },
     {
       "endpointID": "adr0001-b3-recall-benefit",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "representative",
       "contrast": "A-requested->B-requested",
       "metric": "b3RecallAtComparableUsefulCoverage",
@@ -25,6 +27,7 @@
     },
     {
       "endpointID": "adr0001-assessment-instability",
+      "evidenceKind": "assessmentConsequences",
       "panel": "ordinaryOccurrence",
       "contrast": "A-requested->B-requested",
       "metric": "assessmentInstabilityDelta",
@@ -35,6 +38,7 @@
     },
     {
       "endpointID": "split-decision-precision",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "per-candidate-mode",
       "metric": "actualSplitDecisionPrecision",
@@ -45,6 +49,7 @@
     },
     {
       "endpointID": "split-decision-wilson-lower",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "per-candidate-mode",
       "metric": "actualSplitDecisionPrecisionWilson95Lower",
@@ -55,66 +60,79 @@
     },
     {
       "endpointID": "false-merge-noninferiority",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "B-requested->C-requested",
       "metric": "falseMergePairRateDelta",
       "direction": "lower-is-better",
       "thresholdValue": null,
+      "thresholdSource": "analysisRules.nonInferiorityMargins.falseMergeRate",
       "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
       "requiredForRelease": true
     },
     {
       "endpointID": "predicted-merge-impurity",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "per-candidate-mode",
       "metric": "predictedMergeImpurity",
       "direction": "lower-is-better",
       "thresholdValue": null,
+      "thresholdSource": "analysisRules.mergeSafetyGuardrails.maximumPredictedMergeImpurity",
       "confidenceMethod": "frozen-operating-point",
       "requiredForRelease": true
     },
     {
       "endpointID": "collision-affected-occurrence-rate",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "per-candidate-mode",
       "metric": "collisionAffectedOccurrenceRate",
       "direction": "lower-is-better",
       "thresholdValue": null,
+      "thresholdSource": "analysisRules.mergeSafetyGuardrails.maximumCollisionAffectedOccurrenceRate",
       "confidenceMethod": "frozen-operating-point",
       "requiredForRelease": true
     },
     {
       "endpointID": "useful-coverage",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "per-candidate-mode-and-language",
       "metric": "usefulResolvedCoverage",
       "direction": "higher-is-better",
       "thresholdValue": null,
+      "thresholdSource": "analysisRules.coverageGuardrails.minimumUsefulResolvedCoverageByLanguage",
       "confidenceMethod": "frozen-operating-point",
       "requiredForRelease": true
     },
     {
       "endpointID": "correct-output-yield-loss",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "paired-candidate-mode-and-language",
       "metric": "correctOutputYieldLoss",
       "direction": "lower-is-better",
       "thresholdValue": null,
+      "thresholdSource": "analysisRules.coverageGuardrails.maximumCorrectOutputYieldLossByLanguage",
       "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
       "requiredForRelease": true
     },
     {
       "endpointID": "direct-evidence-burden",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
       "contrast": "per-candidate-mode-and-language",
       "metric": "directEvidenceOnlyBurden",
       "direction": "lower-is-better",
       "thresholdValue": null,
+      "thresholdSource": "analysisRules.coverageGuardrails.maximumDirectEvidenceOnlyBurdenByLanguage",
       "confidenceMethod": "frozen-operating-point",
       "requiredForRelease": true
     },
     {
       "endpointID": "b-to-c-requested-semantic-parity",
+      "evidenceKind": "assessmentConsequences",
       "panel": "ordinaryOccurrence",
       "contrast": "B-requested->C-requested",
       "metric": "semanticParityMismatchCount",
@@ -125,16 +143,18 @@
     },
     {
       "endpointID": "c-automatic-quality-noninferiority",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
       "panel": "ordinaryOccurrence",
-      "contrast": "C-requested->C-automatic",
-      "metric": "integratedLexicalQualityDelta",
+      "contrast": "B-requested->C-automatic",
+      "metric": "integratedLexicalQualityViolationCount",
       "direction": "lower-is-better",
-      "thresholdValue": null,
+      "thresholdValue": 0,
       "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
       "requiredForRelease": true
     },
     {
       "endpointID": "routing-invariant-violations",
+      "evidenceKind": "languageRoutingInvariants",
       "panel": "scenario",
       "contrast": "C",
       "metric": "routingInvariantViolationCount",
@@ -145,6 +165,7 @@
     },
     {
       "endpointID": "nlp-degradation-forbidden-splits",
+      "evidenceKind": "lexicalReconcilerNLPDegradation",
       "panel": "scenario",
       "contrast": "B-and-C",
       "metric": "automaticSplitsWhenRequiredNLPUnavailable",
@@ -155,6 +176,7 @@
     },
     {
       "endpointID": "cross-format-parity",
+      "evidenceKind": "controlledCrossFormatParity",
       "panel": "scenario",
       "contrast": "PDF-EPUB-DOCX",
       "metric": "controlledSemanticParityMismatchCount",
@@ -165,6 +187,7 @@
     },
     {
       "endpointID": "performance-budget",
+      "evidenceKind": "performance",
       "panel": "scenario",
       "contrast": "candidate-vs-frozen-budget",
       "metric": "performanceBudgetViolationCount",

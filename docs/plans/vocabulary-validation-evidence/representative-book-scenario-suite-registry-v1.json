@@ -10,12 +10,12 @@
       "minimumExercisedOpportunities": null,
       "producer": {
         "path": "scripts/build_representative_book_assessment_evidence.py",
-        "sha256": "dd0ef8f30588014612de4ab156206cb2c423c41689f0438876f0689162b1c4be"
+        "sha256": "06344629e46131952069e46e1f960cfd5d58f00ff1006d115e1da5994aeac008"
       },
       "dependencies": [
         {
           "path": "scripts/analyze_representative_book_checkpoints.py",
-          "sha256": "9db7ec445b0bc4f20ab77dce80d84b1bf88215724c061d7d28fff8a4497d14fb"
+          "sha256": "fcb467156757f107573e49d1a1ff13ec45f6a8c3e0e0c7310df902a5ab5f56e2"
         },
         {
           "path": "scripts/evaluate_representative_book_assessment.sh",
@@ -63,7 +63,7 @@
       "minimumExercisedOpportunities": 30,
       "producer": {
         "path": "scripts/run_representative_book_invariant_suite.py",
-        "sha256": "429f70d9922832c2f3926ff7a6875ca7c6a0494d828a74f69303f56f6e54723c"
+        "sha256": "5ba9a5ce3d2812a8c09bc7f3e35690806a551a56a9ece39bd684084c822edb6f"
       },
       "dependencies": [
         {
@@ -482,7 +482,7 @@
       "minimumExercisedOpportunities": 8,
       "producer": {
         "path": "scripts/run_representative_book_invariant_suite.py",
-        "sha256": "429f70d9922832c2f3926ff7a6875ca7c6a0494d828a74f69303f56f6e54723c"
+        "sha256": "5ba9a5ce3d2812a8c09bc7f3e35690806a551a56a9ece39bd684084c822edb6f"
       },
       "dependencies": [
         {
@@ -617,7 +617,7 @@
       "minimumExercisedOpportunities": 18,
       "producer": {
         "path": "scripts/run_representative_book_invariant_suite.py",
-        "sha256": "429f70d9922832c2f3926ff7a6875ca7c6a0494d828a74f69303f56f6e54723c"
+        "sha256": "5ba9a5ce3d2812a8c09bc7f3e35690806a551a56a9ece39bd684084c822edb6f"
       },
       "dependencies": [
         {
@@ -700,7 +700,7 @@
       "minimumExercisedOpportunities": null,
       "producer": {
         "path": "scripts/build_representative_book_performance_evidence.py",
-        "sha256": "ff436f0a8d7eb6bcf16e1a5f79ce3c9ebe2a553bda841b86c1a591eb4be92709"
+        "sha256": "2ea3d71a6e77fc091e0299ae6cd6aa0d7d3bf13892edd873157103b17d5b2440"
       },
       "dependencies": [
         {

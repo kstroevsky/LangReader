@@ -36,6 +36,32 @@ BOOTSTRAP_METRICS = (
     "predictedMergeImpurity",
     "collisionAffectedOccurrenceRate",
 )
+NATURAL_ENDPOINT_IDS_BY_PANEL = {
+    "representative": {
+        "adr0001-b3-precision-benefit",
+        "adr0001-b3-recall-benefit",
+    },
+    "ordinaryOccurrence": {
+        "split-decision-precision",
+        "split-decision-wilson-lower",
+        "false-merge-noninferiority",
+        "predicted-merge-impurity",
+        "collision-affected-occurrence-rate",
+        "useful-coverage",
+        "correct-output-yield-loss",
+        "direct-evidence-burden",
+        "c-automatic-quality-noninferiority",
+    },
+}
+HIGHER_IS_BETTER_METRICS = {
+    "correctOutputYield",
+    "usefulResolvedCoverage",
+    "jointLemmaPartOfSpeechAccuracyWhenResolved",
+    "b3Precision",
+    "b3Recall",
+    "b3F1",
+}
+LOWER_IS_BETTER_METRICS = set(BOOTSTRAP_METRICS) - HIGHER_IS_BETTER_METRICS
 
 
 def sha256_file(path: Path) -> str:
@@ -489,6 +515,26 @@ def macro_mean(groups: list[dict]) -> dict:
     return result
 
 
+def equal_work_family_metrics(observations: list[dict], run_id: str) -> dict:
+    by_document = defaultdict(list)
+    for row in observations:
+        family = row.get("workFamilyID")
+        if not isinstance(family, str) or not family:
+            raise ValueError("observation is missing workFamilyID")
+        by_document[
+            (row.get("_bootstrapDraw"), family, row["documentID"])
+        ].append(row)
+
+    by_family: dict[tuple[object, str], list[dict]] = defaultdict(list)
+    for (draw, family, _document_id), rows in by_document.items():
+        by_family[(draw, family)].append(metrics(rows, run_id))
+    family_metrics = [
+        macro_mean([{"metrics": document_metrics} for document_metrics in documents])
+        for documents in by_family.values()
+    ]
+    return macro_mean([{"metrics": value} for value in family_metrics])
+
+
 def paired_bootstrap(
     observations: list[dict],
     checkpoint_from: str,
@@ -498,11 +544,12 @@ def paired_bootstrap(
     seed: int,
     cluster_field: str = "dependencyGroupID",
 ) -> dict:
-    point_from = metrics(observations, checkpoint_from)
-    point_to = metrics(observations, checkpoint_to)
+    point_from = equal_work_family_metrics(observations, checkpoint_from)
+    point_to = equal_work_family_metrics(observations, checkpoint_to)
     result = {
         "from": checkpoint_from,
         "to": checkpoint_to,
+        "estimand": "equal-work-family-macro",
         "pointDeltas": {
             field: (
                 point_to[field] - point_from[field]
@@ -537,9 +584,10 @@ def paired_bootstrap(
             for row in by_family[family]:
                 clone = dict(row)
                 clone["_scope"] = f"{draw_index}|{row['documentID']}"
+                clone["_bootstrapDraw"] = draw_index
                 resampled.append(clone)
-        before = metrics(resampled, checkpoint_from)
-        after = metrics(resampled, checkpoint_to)
+        before = equal_work_family_metrics(resampled, checkpoint_from)
+        after = equal_work_family_metrics(resampled, checkpoint_to)
         for field in BOOTSTRAP_METRICS:
             lhs = before.get(field)
             rhs = after.get(field)
@@ -1199,6 +1247,631 @@ def join_metrics(run_evidence: dict[str, dict[str, dict]], run_id: str) -> dict:
     }
 
 
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def combine_gate_statuses(statuses: list[str]) -> str:
+    if not statuses:
+        return "inconclusive"
+    if "invalid" in statuses:
+        return "invalid"
+    if "fail" in statuses:
+        return "fail"
+    if all(status == "pass" for status in statuses):
+        return "pass"
+    if all(status == "notMeasured" for status in statuses):
+        return "notMeasured"
+    return "inconclusive"
+
+
+def natural_endpoint_contracts(freeze: dict, panel: str) -> dict[str, dict]:
+    contracts = freeze.get("releaseEndpointContracts")
+    if not isinstance(contracts, dict):
+        raise ValueError("confirmatory freeze has no release endpoint contracts")
+    selected = {
+        endpoint_id: contract
+        for endpoint_id, contract in contracts.items()
+        if isinstance(contract, dict)
+        and contract.get("requiredForRelease") is True
+        and contract.get("evidenceKind") == "naturalBookCheckpointAnalysis"
+        and contract.get("panel") == panel
+    }
+    expected = NATURAL_ENDPOINT_IDS_BY_PANEL.get(panel)
+    if expected is None:
+        raise ValueError(f"unsupported natural-book scoring panel: {panel}")
+    if set(selected) != expected:
+        raise ValueError(
+            f"{panel}: frozen natural endpoint set differs from the analyzer contract"
+        )
+    return selected
+
+
+def rule_threshold(rules: dict, source: str) -> object:
+    prefix = "analysisRules."
+    if not source.startswith(prefix):
+        raise ValueError(f"unsupported analysis threshold source: {source}")
+    value: object = rules
+    for component in source[len(prefix):].split("."):
+        if not isinstance(value, dict) or component not in value:
+            raise ValueError(f"analysis threshold source is missing: {source}")
+        value = value[component]
+    return value
+
+
+def gate_result(
+    contract: dict,
+    status: str,
+    *,
+    threshold_value: object | None = None,
+    **diagnostics: object,
+) -> dict:
+    source = contract.get("thresholdSource", "endpointRegistry.thresholdValue")
+    if source == "endpointRegistry.thresholdValue":
+        threshold_value = contract.get("thresholdValue")
+    result = {
+        "gateID": contract["endpointID"],
+        "required": True,
+        "status": status,
+        "panel": contract["panel"],
+        "contrast": contract["contrast"],
+        "metric": contract["metric"],
+        "direction": contract["direction"],
+        "confidenceMethod": contract["confidenceMethod"],
+        "thresholdSource": source,
+        "thresholdValue": threshold_value,
+    }
+    result.update(diagnostics)
+    return result
+
+
+def bootstrap_interval(
+    comparison: dict,
+    metric: str,
+    expected_replicates: int,
+) -> tuple[dict | None, str | None]:
+    bootstrap = comparison.get("bootstrap", {})
+    if bootstrap.get("status") != "complete":
+        return None, "dependency-group bootstrap is incomplete"
+    interval = bootstrap.get("intervals", {}).get(metric)
+    if not isinstance(interval, dict):
+        return None, f"{metric} bootstrap interval is undefined"
+    if interval.get("replicateCount") != expected_replicates:
+        return None, (
+            f"{metric} has {interval.get('replicateCount')} valid bootstrap replicates; "
+            f"{expected_replicates} are required"
+        )
+    if not is_number(interval.get("lowerBound")) or not is_number(interval.get("upperBound")):
+        return None, f"{metric} bootstrap interval bounds are invalid"
+    return interval, None
+
+
+def split_support_reasons(
+    split: dict,
+    observations: list[dict],
+    rules: dict,
+) -> list[str]:
+    reasons: list[str] = []
+    if split.get("status") != "measured":
+        return ["actual split events are unavailable for this run"]
+
+    overall_target = rules.get("stoppingEnrollmentRule", {}).get(
+        "automaticSplitAdequacyTarget"
+    )
+    evaluable = split.get("evaluableActualSplitEventCount", 0) or 0
+    if not isinstance(overall_target, int) or overall_target <= 0:
+        reasons.append("overall evaluable split-event support target is not frozen")
+    elif evaluable < overall_target:
+        reasons.append(
+            f"evaluable split-event support {evaluable} is below frozen target {overall_target}"
+        )
+
+    adequacy = rules.get("splitAdequacy", {})
+    language_minimum = adequacy.get("minimumEvaluableEventsPerLanguage")
+    languages = sorted({row["language"] for row in observations})
+    by_language = split.get("evaluableActualSplitEventCountByLanguage", {})
+    if not isinstance(language_minimum, int) or language_minimum <= 0:
+        reasons.append("per-language split support minimum is not frozen")
+    else:
+        low_languages = [
+            language
+            for language in languages
+            if int(by_language.get(language, 0)) < language_minimum
+        ]
+        if low_languages:
+            reasons.append(
+                "split support is below the frozen per-language minimum for "
+                + ", ".join(low_languages)
+            )
+
+    dependency_minimum = adequacy.get("minimumEvaluableEventsPerDependencyGroup")
+    dependencies = sorted({row["dependencyGroupID"] for row in observations})
+    by_dependency = split.get("evaluableActualSplitEventCountByDependencyGroup", {})
+    if not isinstance(dependency_minimum, int) or dependency_minimum <= 0:
+        reasons.append("dependency-group split support minimum is not frozen")
+    else:
+        low_dependencies = [
+            dependency
+            for dependency in dependencies
+            if int(by_dependency.get(dependency, 0)) < dependency_minimum
+        ]
+        if low_dependencies:
+            reasons.append(
+                "split support is below the frozen dependency-group minimum for "
+                f"{len(low_dependencies)} group(s)"
+            )
+    return reasons
+
+
+def split_endpoint_status(
+    split: dict,
+    support_reasons: list[str],
+    *,
+    threshold: float,
+    use_wilson_lower: bool,
+) -> tuple[str, list[str], float | None, float | None]:
+    interval = split.get("splitPrecisionEvaluableWilson95")
+    conservative_interval = split.get("splitPrecisionConservativeWilson95")
+    evaluable_value = (
+        interval.get("lowerBound")
+        if use_wilson_lower and isinstance(interval, dict)
+        else split.get("splitPrecisionEvaluable")
+    )
+    conservative_value = (
+        conservative_interval.get("lowerBound")
+        if use_wilson_lower and isinstance(conservative_interval, dict)
+        else split.get("splitPrecisionConservative")
+    )
+    reasons = list(support_reasons)
+    observed_wrong = split.get("incorrectActualSplitEventCount", 0) or 0
+    unassessable = split.get("unassessableActualSplitEventCount", 0) or 0
+
+    if not is_number(evaluable_value):
+        reasons.append("split endpoint is undefined")
+        return "inconclusive", reasons, None, None
+    if float(evaluable_value) < threshold and observed_wrong > 0:
+        return (
+            "fail",
+            ["observed evaluable split decisions violate the frozen endpoint"],
+            float(evaluable_value),
+            float(conservative_value) if is_number(conservative_value) else None,
+        )
+    if reasons:
+        return (
+            "inconclusive",
+            reasons,
+            float(evaluable_value),
+            float(conservative_value) if is_number(conservative_value) else None,
+        )
+    if is_number(conservative_value) and float(conservative_value) >= threshold:
+        return "pass", [], float(evaluable_value), float(conservative_value)
+    if unassessable > 0 and float(evaluable_value) >= threshold:
+        return (
+            "inconclusive",
+            ["unassessable split events prevent conservative certification"],
+            float(evaluable_value),
+            float(conservative_value) if is_number(conservative_value) else None,
+        )
+    return (
+        "fail",
+        ["split endpoint does not satisfy the frozen threshold"],
+        float(evaluable_value),
+        float(conservative_value) if is_number(conservative_value) else None,
+    )
+
+
+def representative_gate_results(
+    report: dict,
+    rules: dict,
+    freeze: dict,
+) -> list[dict]:
+    contracts = natural_endpoint_contracts(freeze, "representative")
+    comparable = rules.get("comparableCoverageAnalysis", {})
+    if comparable.get("status") != "frozen":
+        raise ValueError("comparable-coverage analysis is not frozen")
+    maximum_difference = comparable.get("maximumAbsoluteCoverageDifference")
+    if not is_number(maximum_difference):
+        raise ValueError("comparable-coverage band is not frozen")
+
+    comparison = report["pairedDeltas"]["A-requested->B-requested"][
+        "dependencyGroupPrimary"
+    ]
+    coverage_delta = comparison["pointDeltas"].get("usefulResolvedCoverage")
+    coverage_comparable = (
+        is_number(coverage_delta)
+        and abs(float(coverage_delta)) <= float(maximum_difference)
+    )
+    expected_replicates = rules.get("bootstrap", {}).get("replicates")
+    if not isinstance(expected_replicates, int) or expected_replicates <= 0:
+        raise ValueError("bootstrap replicate count is not frozen")
+
+    endpoints = (
+        ("adr0001-b3-precision-benefit", "b3Precision"),
+        ("adr0001-b3-recall-benefit", "b3Recall"),
+    )
+    results = []
+    for endpoint_id, metric in endpoints:
+        contract = contracts[endpoint_id]
+        threshold = contract.get("thresholdValue")
+        if not is_number(threshold):
+            raise ValueError(f"{endpoint_id}: improvement threshold is not frozen")
+        interval, interval_reason = bootstrap_interval(
+            comparison,
+            metric,
+            expected_replicates,
+        )
+        reasons: list[str] = []
+        if not is_number(coverage_delta):
+            reasons.append("comparable useful-coverage delta is undefined")
+        elif not coverage_comparable:
+            reasons.append("native operating points fall outside the frozen coverage band")
+        if interval_reason:
+            reasons.append(interval_reason)
+        status = (
+            "inconclusive"
+            if reasons
+            else "pass"
+            if float(interval["lowerBound"]) >= float(threshold)
+            else "fail"
+        )
+        results.append(
+            gate_result(
+                contract,
+                status,
+                value=comparison["pointDeltas"].get(metric),
+                confidenceInterval=interval,
+                coverageComparison={
+                    "metric": "usefulResolvedCoverage",
+                    "delta": coverage_delta,
+                    "maximumAbsoluteDifference": maximum_difference,
+                    "comparable": coverage_comparable,
+                },
+                reasons=reasons,
+            )
+        )
+    return results
+
+
+def ordinary_gate_results(
+    report: dict,
+    observations: list[dict],
+    rules: dict,
+    freeze: dict,
+) -> list[dict]:
+    contracts = natural_endpoint_contracts(freeze, "ordinaryOccurrence")
+    scope = rules.get("productGuardrailScope", {})
+    candidate_runs = scope.get("candidateRunIDs")
+    yield_contrasts = scope.get("correctOutputYieldLossContrasts")
+    if candidate_runs != ["B-requested", "C-requested", "C-automatic"]:
+        raise ValueError("candidate run scope is not frozen as expected")
+    if not isinstance(yield_contrasts, list) or not yield_contrasts:
+        raise ValueError("correct-output yield-loss contrasts are not frozen")
+    expected_replicates = rules.get("bootstrap", {}).get("replicates")
+    if not isinstance(expected_replicates, int) or expected_replicates <= 0:
+        raise ValueError("bootstrap replicate count is not frozen")
+    confidence = float(rules.get("bootstrap", {}).get("confidenceInterval", 0.95))
+    seed = int(rules.get("bootstrap", {}).get("seed", 20261002))
+
+    results: list[dict] = []
+
+    for endpoint_id, use_wilson_lower in (
+        ("split-decision-precision", False),
+        ("split-decision-wilson-lower", True),
+    ):
+        contract = contracts[endpoint_id]
+        threshold = contract.get("thresholdValue")
+        if not is_number(threshold):
+            raise ValueError(f"{endpoint_id}: split threshold is not frozen")
+        run_results = []
+        for run_id in candidate_runs:
+            split = report["runReports"][run_id]["splitEvents"]
+            support_reasons = split_support_reasons(split, observations, rules)
+            status, reasons, value, conservative_value = split_endpoint_status(
+                split,
+                support_reasons,
+                threshold=float(threshold),
+                use_wilson_lower=use_wilson_lower,
+            )
+            run_results.append(
+                {
+                    "runID": run_id,
+                    "status": status,
+                    "value": value,
+                    "conservativeValue": conservative_value,
+                    "evaluableSplitEventCount": split.get("evaluableActualSplitEventCount"),
+                    "unassessableSplitEventCount": split.get("unassessableActualSplitEventCount"),
+                    "reasons": reasons,
+                }
+            )
+        numeric_values = [
+            row["value"] for row in run_results if is_number(row["value"])
+        ]
+        results.append(
+            gate_result(
+                contract,
+                combine_gate_statuses([row["status"] for row in run_results]),
+                value=min(numeric_values) if numeric_values else None,
+                runResults=run_results,
+            )
+        )
+
+    contract = contracts["false-merge-noninferiority"]
+    margin = rule_threshold(rules, contract["thresholdSource"])
+    if not is_number(margin):
+        raise ValueError("false-merge non-inferiority margin is not frozen")
+    comparison = report["pairedDeltas"]["B-requested->C-requested"][
+        "dependencyGroupPrimary"
+    ]
+    interval, reason = bootstrap_interval(
+        comparison,
+        "falseMergePairRate",
+        expected_replicates,
+    )
+    status = (
+        "inconclusive"
+        if interval is None
+        else "pass"
+        if float(interval["upperBound"]) <= float(margin)
+        else "fail"
+    )
+    results.append(
+        gate_result(
+            contract,
+            status,
+            threshold_value=margin,
+            value=comparison["pointDeltas"].get("falseMergePairRate"),
+            confidenceInterval=interval,
+            reasons=[reason] if reason else [],
+        )
+    )
+
+    for endpoint_id, metric in (
+        ("predicted-merge-impurity", "predictedMergeImpurity"),
+        ("collision-affected-occurrence-rate", "collisionAffectedOccurrenceRate"),
+    ):
+        contract = contracts[endpoint_id]
+        threshold = rule_threshold(rules, contract["thresholdSource"])
+        if not is_number(threshold):
+            raise ValueError(f"{endpoint_id}: merge-safety threshold is not frozen")
+        run_results = []
+        for run_id in candidate_runs:
+            value = equal_work_family_metrics(observations, run_id).get(metric)
+            status = (
+                "inconclusive"
+                if not is_number(value)
+                else "pass"
+                if float(value) <= float(threshold)
+                else "fail"
+            )
+            run_results.append({"runID": run_id, "status": status, "value": value})
+        numeric_values = [
+            row["value"] for row in run_results if is_number(row["value"])
+        ]
+        results.append(
+            gate_result(
+                contract,
+                combine_gate_statuses([row["status"] for row in run_results]),
+                threshold_value=threshold,
+                value=max(numeric_values) if numeric_values else None,
+                runResults=run_results,
+            )
+        )
+
+    for endpoint_id, metric in (
+        ("useful-coverage", "usefulResolvedCoverage"),
+        ("direct-evidence-burden", "directEvidenceOnlyBurden"),
+    ):
+        contract = contracts[endpoint_id]
+        thresholds = rule_threshold(rules, contract["thresholdSource"])
+        if not isinstance(thresholds, dict) or not thresholds:
+            raise ValueError(f"{endpoint_id}: per-language thresholds are not frozen")
+        cell_results = []
+        for run_id in candidate_runs:
+            for language, threshold in sorted(thresholds.items()):
+                if not is_number(threshold):
+                    raise ValueError(f"{endpoint_id}: {language} threshold is not frozen")
+                scoped = [row for row in observations if row["language"] == language]
+                value = equal_work_family_metrics(scoped, run_id).get(metric) if scoped else None
+                if not is_number(value):
+                    status = "inconclusive"
+                elif contract["direction"] == "higher-is-better":
+                    status = "pass" if float(value) >= float(threshold) else "fail"
+                else:
+                    status = "pass" if float(value) <= float(threshold) else "fail"
+                cell_results.append(
+                    {
+                        "runID": run_id,
+                        "language": language,
+                        "status": status,
+                        "value": value,
+                        "thresholdValue": threshold,
+                    }
+                )
+        results.append(
+            gate_result(
+                contract,
+                combine_gate_statuses([row["status"] for row in cell_results]),
+                threshold_value=thresholds,
+                cells=cell_results,
+            )
+        )
+
+    contract = contracts["correct-output-yield-loss"]
+    yield_thresholds = rule_threshold(rules, contract["thresholdSource"])
+    if not isinstance(yield_thresholds, dict) or not yield_thresholds:
+        raise ValueError("correct-output yield-loss thresholds are not frozen")
+    yield_cells = []
+    for contrast_index, contrast in enumerate(yield_contrasts):
+        try:
+            reference, candidate = contrast.split("->", 1)
+        except ValueError as error:
+            raise ValueError(f"invalid frozen yield-loss contrast: {contrast}") from error
+        if reference not in RUNS or candidate not in RUNS:
+            raise ValueError(f"unsupported frozen yield-loss contrast: {contrast}")
+        for language_index, (language, threshold) in enumerate(sorted(yield_thresholds.items())):
+            if not is_number(threshold):
+                raise ValueError(f"yield-loss threshold for {language} is not frozen")
+            scoped = [row for row in observations if row["language"] == language]
+            if not scoped:
+                yield_cells.append(
+                    {
+                        "contrast": contrast,
+                        "language": language,
+                        "status": "inconclusive",
+                        "value": None,
+                        "confidenceInterval": None,
+                        "thresholdValue": threshold,
+                        "reasons": ["no approved occurrences exist for the required language"],
+                    }
+                )
+                continue
+            comparison = paired_bootstrap(
+                scoped,
+                reference,
+                candidate,
+                expected_replicates,
+                confidence,
+                seed + 1000 + contrast_index * 10 + language_index,
+                cluster_field="dependencyGroupID",
+            )
+            interval, reason = bootstrap_interval(
+                comparison,
+                "correctOutputYield",
+                expected_replicates,
+            )
+            delta = comparison["pointDeltas"].get("correctOutputYield")
+            loss_interval = (
+                {
+                    "lowerBound": -float(interval["upperBound"]),
+                    "upperBound": -float(interval["lowerBound"]),
+                    "replicateCount": interval["replicateCount"],
+                }
+                if interval is not None
+                else None
+            )
+            loss = -float(delta) if is_number(delta) else None
+            status = (
+                "inconclusive"
+                if loss_interval is None or loss is None
+                else "pass"
+                if float(loss_interval["upperBound"]) <= float(threshold)
+                else "fail"
+            )
+            yield_cells.append(
+                {
+                    "contrast": contrast,
+                    "language": language,
+                    "status": status,
+                    "value": loss,
+                    "confidenceInterval": loss_interval,
+                    "thresholdValue": threshold,
+                    "reasons": [reason] if reason else [],
+                }
+            )
+    results.append(
+        gate_result(
+            contract,
+            combine_gate_statuses([row["status"] for row in yield_cells]),
+            threshold_value=yield_thresholds,
+            cells=yield_cells,
+        )
+    )
+
+    contract = contracts["c-automatic-quality-noninferiority"]
+    automatic = rules.get("automaticQualityNonInferiority", {})
+    if automatic.get("status") != "frozen":
+        raise ValueError("automatic-quality non-inferiority analysis is not frozen")
+    comparison = report["pairedDeltas"]["B-requested->C-automatic"][
+        "dependencyGroupPrimary"
+    ]
+    component_results = []
+    for component in automatic.get("components", []):
+        metric = component.get("metric")
+        direction = component.get("direction")
+        margin = component.get("nonInferiorityMargin")
+        if metric not in BOOTSTRAP_METRICS or not is_number(margin):
+            raise ValueError(f"unsupported frozen automatic-quality component: {metric}")
+        expected_direction = (
+            "higher-is-better"
+            if metric in HIGHER_IS_BETTER_METRICS
+            else "lower-is-better"
+        )
+        if direction != expected_direction:
+            raise ValueError(f"automatic-quality direction is incompatible for {metric}")
+        interval, reason = bootstrap_interval(comparison, metric, expected_replicates)
+        delta = comparison["pointDeltas"].get(metric)
+        if interval is None:
+            status = "inconclusive"
+        elif direction == "higher-is-better":
+            status = (
+                "pass"
+                if float(interval["lowerBound"]) >= -float(margin)
+                else "fail"
+            )
+        else:
+            status = (
+                "pass"
+                if float(interval["upperBound"]) <= float(margin)
+                else "fail"
+            )
+        component_results.append(
+            {
+                "metric": metric,
+                "direction": direction,
+                "nonInferiorityMargin": margin,
+                "status": status,
+                "value": delta,
+                "confidenceInterval": interval,
+                "reasons": [reason] if reason else [],
+            }
+        )
+    if not component_results:
+        raise ValueError("automatic-quality non-inferiority has no frozen components")
+    automatic_status = combine_gate_statuses(
+        [row["status"] for row in component_results]
+    )
+    violation_count = sum(row["status"] == "fail" for row in component_results)
+    results.append(
+        gate_result(
+            contract,
+            automatic_status,
+            value=violation_count,
+            componentResults=component_results,
+            inconclusiveComponentCount=sum(
+                row["status"] == "inconclusive" for row in component_results
+            ),
+        )
+    )
+    return results
+
+
+def finalize_confirmatory_natural_evidence(
+    report: dict,
+    observations: list[dict],
+    rules: dict,
+    freeze: dict,
+    freeze_sha256: str,
+) -> dict:
+    panel = report.get("goldPanel")
+    if panel == "representative":
+        gates = representative_gate_results(report, rules, freeze)
+    elif panel == "ordinaryOccurrence":
+        gates = ordinary_gate_results(report, observations, rules, freeze)
+    else:
+        raise ValueError("confirmatory natural evidence has an unsupported scoring panel")
+    report.update(
+        {
+            "evidenceKind": "naturalBookCheckpointAnalysis",
+            "panel": panel,
+            "freezeSHA256": freeze_sha256,
+            "endpointRegistrySHA256": freeze.get("endpointRegistrySHA256"),
+            "gateResults": gates,
+            "status": combine_gate_statuses([gate["status"] for gate in gates]),
+        }
+    )
+    return report
+
+
 def analyze(
     corpus: dict,
     gold: dict,
@@ -1243,6 +1916,7 @@ def analyze(
     comparisons = (
         ("A-requested", "B-requested"),
         ("B-requested", "C-requested"),
+        ("B-requested", "C-automatic"),
         ("A-requested", "C-requested"),
         ("C-requested", "C-automatic"),
     )
@@ -1454,6 +2128,7 @@ def analyze(
     return {
         "schemaVersion": 3,
         "protocolVersion": corpus.get("protocolVersion"),
+        "checkpoints": corpus.get("checkpoints"),
         "dataRole": gold.get("dataRole"),
         "goldPanel": gold.get("panel"),
         "goldStatus": gold.get("status"),
@@ -1466,7 +2141,7 @@ def analyze(
                 "dependency groups are used for uncertainty, not as estimand weights."
             ),
             "runValues": {
-                run_id: run_reports[run_id]["macroMeans"].get("workFamilyID")
+                run_id: equal_work_family_metrics(observations, run_id)
                 for run_id in RUN_IDS
             },
         },
@@ -1800,6 +2475,120 @@ def self_test() -> None:
         raise AssertionError("self-test automatic language accuracy was not evaluated against gold")
     if report["actualSplitGateDiagnostics"]["C-requested"]["status"] != "inconclusive":
         raise AssertionError("self-test unfrozen per-stratum split support did not stay inconclusive")
+
+    support_observations = list(observations)
+    support_observations.append({
+        **observations[0],
+        "documentID": "book-de",
+        "workFamilyID": "work-de",
+        "dependencyGroupID": "dependency-de",
+        "language": "de",
+    })
+    support_rules = {
+        "stoppingEnrollmentRule": {"automaticSplitAdequacyTarget": 1},
+        "splitAdequacy": {
+            "minimumEvaluableEventsPerLanguage": 1,
+            "minimumEvaluableEventsPerDependencyGroup": 1,
+        },
+    }
+    missing_stratum_reasons = split_support_reasons(
+        c_split,
+        support_observations,
+        support_rules,
+    )
+    if not any("de" in reason for reason in missing_stratum_reasons):
+        raise AssertionError("zero-event required language disappeared from split support accounting")
+    if not any("dependency-group" in reason for reason in missing_stratum_reasons):
+        raise AssertionError("zero-event dependency group disappeared from split support accounting")
+
+    representative_contracts = {
+        endpoint_id: {
+            "endpointID": endpoint_id,
+            "evidenceKind": "naturalBookCheckpointAnalysis",
+            "panel": "representative",
+            "contrast": "A-requested->B-requested",
+            "metric": metric,
+            "direction": "higher-is-better",
+            "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+            "requiredForRelease": True,
+            "thresholdValue": 0.01,
+        }
+        for endpoint_id, metric in (
+            ("adr0001-b3-precision-benefit", "b3PrecisionAtComparableUsefulCoverage"),
+            ("adr0001-b3-recall-benefit", "b3RecallAtComparableUsefulCoverage"),
+        )
+    }
+    representative_freeze = {"releaseEndpointContracts": representative_contracts}
+    representative_rules = {
+        "bootstrap": {"replicates": 50},
+        "comparableCoverageAnalysis": {
+            "status": "frozen",
+            "maximumAbsoluteCoverageDifference": 0.05,
+        },
+    }
+    representative_report = {
+        "pairedDeltas": {
+            "A-requested->B-requested": {
+                "dependencyGroupPrimary": {
+                    "pointDeltas": {
+                        "usefulResolvedCoverage": 0.01,
+                        "b3Precision": 0.03,
+                        "b3Recall": 0.04,
+                    },
+                    "bootstrap": {
+                        "status": "complete",
+                        "intervals": {
+                            "b3Precision": {
+                                "lowerBound": 0.02,
+                                "upperBound": 0.04,
+                                "replicateCount": 50,
+                            },
+                            "b3Recall": {
+                                "lowerBound": 0.02,
+                                "upperBound": 0.06,
+                                "replicateCount": 50,
+                            },
+                        },
+                    },
+                }
+            }
+        }
+    }
+    representative_gates = representative_gate_results(
+        representative_report,
+        representative_rules,
+        representative_freeze,
+    )
+    if any(gate["status"] != "pass" for gate in representative_gates):
+        raise AssertionError("self-test comparable-coverage benefit gates did not pass")
+    representative_report["pairedDeltas"]["A-requested->B-requested"][
+        "dependencyGroupPrimary"
+    ]["pointDeltas"]["usefulResolvedCoverage"] = 0.20
+    incomparable_gates = representative_gate_results(
+        representative_report,
+        representative_rules,
+        representative_freeze,
+    )
+    if any(gate["status"] != "inconclusive" for gate in incomparable_gates):
+        raise AssertionError("out-of-band coverage did not make B3 benefit inconclusive")
+    representative_report["pairedDeltas"]["A-requested->B-requested"][
+        "dependencyGroupPrimary"
+    ]["pointDeltas"]["usefulResolvedCoverage"] = 0.01
+    representative_report["pairedDeltas"]["A-requested->B-requested"][
+        "dependencyGroupPrimary"
+    ]["bootstrap"]["intervals"]["b3Precision"]["replicateCount"] = 49
+    incomplete_bootstrap_gates = representative_gate_results(
+        representative_report,
+        representative_rules,
+        representative_freeze,
+    )
+    precision_gate = next(
+        gate
+        for gate in incomplete_bootstrap_gates
+        if gate["gateID"] == "adr0001-b3-precision-benefit"
+    )
+    if precision_gate["status"] != "inconclusive":
+        raise AssertionError("incomplete bootstrap replicates were silently accepted")
     print("representative-book checkpoint analyzer self-test passed")
 
 
@@ -1834,6 +2623,7 @@ def main() -> int:
     corpus = json.loads(args.corpus_manifest.read_text(encoding="utf-8"))
     gold = json.loads(args.gold_manifest.read_text(encoding="utf-8"))
     rules = json.loads(args.analysis_rules.read_text(encoding="utf-8"))
+    freeze = None
     if gold.get("checkpoints") != corpus.get("checkpoints"):
         raise ValueError("gold and corpus checkpoint provenance differ")
     if gold.get("dataRole") == "confirmatory":
@@ -1852,6 +2642,7 @@ def main() -> int:
             args.analysis_rules,
             corpus["checkpoints"],
         )
+        freeze = json.loads(args.confirmatory_freeze.read_text(encoding="utf-8"))
 
     annotations = annotation_map(gold, args.annotation_dir)
     observations, runtime_environment, run_evidence = build_observations(
@@ -1861,7 +2652,6 @@ def main() -> int:
         args.exports_root.resolve(),
     )
     if gold.get("dataRole") == "confirmatory":
-        freeze = json.loads(args.confirmatory_freeze.read_text(encoding="utf-8"))
         if (
             runtime_environment["experimentHarnessSHA256ByCheckpoint"]
             != freeze.get("checkpointExportHarnessSHA256")
@@ -1878,6 +2668,17 @@ def main() -> int:
         "analysisCodeSHA256": sha256_file(Path(__file__).resolve()),
         "checkpoints": corpus["checkpoints"],
     }
+    if freeze is not None:
+        report["provenance"]["checkpointExportHarnessSHA256"] = runtime_environment[
+            "experimentHarnessSHA256ByCheckpoint"
+        ]
+        finalize_confirmatory_natural_evidence(
+            report,
+            observations,
+            rules,
+            freeze,
+            sha256_file(args.confirmatory_freeze),
+        )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(report, indent=2, sort_keys=True) + "\n",

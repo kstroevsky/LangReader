@@ -20,24 +20,176 @@ REQUIRED_CONFIRMATORY_CHECKS = {
     "performance",
 }
 
-REQUIRED_ENDPOINT_IDS = {
-    "adr0001-b3-precision-benefit",
-    "adr0001-b3-recall-benefit",
-    "adr0001-assessment-instability",
-    "split-decision-precision",
-    "split-decision-wilson-lower",
-    "false-merge-noninferiority",
-    "predicted-merge-impurity",
-    "collision-affected-occurrence-rate",
-    "useful-coverage",
-    "correct-output-yield-loss",
-    "direct-evidence-burden",
-    "b-to-c-requested-semantic-parity",
-    "c-automatic-quality-noninferiority",
-    "routing-invariant-violations",
-    "nlp-degradation-forbidden-splits",
-    "cross-format-parity",
-    "performance-budget",
+REQUIRED_ENDPOINT_CONTRACTS = {
+    "adr0001-b3-precision-benefit": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "representative",
+        "contrast": "A-requested->B-requested",
+        "metric": "b3PrecisionAtComparableUsefulCoverage",
+        "direction": "higher-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "adr0001-b3-recall-benefit": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "representative",
+        "contrast": "A-requested->B-requested",
+        "metric": "b3RecallAtComparableUsefulCoverage",
+        "direction": "higher-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "adr0001-assessment-instability": {
+        "evidenceKind": "assessmentConsequences",
+        "panel": "ordinaryOccurrence",
+        "contrast": "A-requested->B-requested",
+        "metric": "assessmentInstabilityDelta",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "split-decision-precision": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "per-candidate-mode",
+        "metric": "actualSplitDecisionPrecision",
+        "direction": "higher-is-better",
+        "confidenceMethod": "wilson-95-two-sided",
+    },
+    "split-decision-wilson-lower": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "per-candidate-mode",
+        "metric": "actualSplitDecisionPrecisionWilson95Lower",
+        "direction": "higher-is-better",
+        "confidenceMethod": "wilson-95-two-sided",
+    },
+    "false-merge-noninferiority": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "B-requested->C-requested",
+        "metric": "falseMergePairRateDelta",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "predicted-merge-impurity": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "per-candidate-mode",
+        "metric": "predictedMergeImpurity",
+        "direction": "lower-is-better",
+        "confidenceMethod": "frozen-operating-point",
+    },
+    "collision-affected-occurrence-rate": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "per-candidate-mode",
+        "metric": "collisionAffectedOccurrenceRate",
+        "direction": "lower-is-better",
+        "confidenceMethod": "frozen-operating-point",
+    },
+    "useful-coverage": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "per-candidate-mode-and-language",
+        "metric": "usefulResolvedCoverage",
+        "direction": "higher-is-better",
+        "confidenceMethod": "frozen-operating-point",
+    },
+    "correct-output-yield-loss": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "paired-candidate-mode-and-language",
+        "metric": "correctOutputYieldLoss",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "direct-evidence-burden": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "per-candidate-mode-and-language",
+        "metric": "directEvidenceOnlyBurden",
+        "direction": "lower-is-better",
+        "confidenceMethod": "frozen-operating-point",
+    },
+    "b-to-c-requested-semantic-parity": {
+        "evidenceKind": "assessmentConsequences",
+        "panel": "ordinaryOccurrence",
+        "contrast": "B-requested->C-requested",
+        "metric": "semanticParityMismatchCount",
+        "direction": "lower-is-better",
+        "confidenceMethod": "exact-count",
+    },
+    "c-automatic-quality-noninferiority": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "B-requested->C-automatic",
+        "metric": "integratedLexicalQualityViolationCount",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "routing-invariant-violations": {
+        "evidenceKind": "languageRoutingInvariants",
+        "panel": "scenario",
+        "contrast": "C",
+        "metric": "routingInvariantViolationCount",
+        "direction": "lower-is-better",
+        "confidenceMethod": "exact-count",
+    },
+    "nlp-degradation-forbidden-splits": {
+        "evidenceKind": "lexicalReconcilerNLPDegradation",
+        "panel": "scenario",
+        "contrast": "B-and-C",
+        "metric": "automaticSplitsWhenRequiredNLPUnavailable",
+        "direction": "lower-is-better",
+        "confidenceMethod": "exact-count",
+    },
+    "cross-format-parity": {
+        "evidenceKind": "controlledCrossFormatParity",
+        "panel": "scenario",
+        "contrast": "PDF-EPUB-DOCX",
+        "metric": "controlledSemanticParityMismatchCount",
+        "direction": "lower-is-better",
+        "confidenceMethod": "exact-count",
+    },
+    "performance-budget": {
+        "evidenceKind": "performance",
+        "panel": "scenario",
+        "contrast": "candidate-vs-frozen-budget",
+        "metric": "performanceBudgetViolationCount",
+        "direction": "lower-is-better",
+        "confidenceMethod": "measured-budget",
+    },
+}
+REQUIRED_ENDPOINT_IDS = set(REQUIRED_ENDPOINT_CONTRACTS)
+REQUIRED_ENDPOINT_THRESHOLD_SOURCES = {
+    endpoint_id: "endpointRegistry.thresholdValue"
+    for endpoint_id in REQUIRED_ENDPOINT_IDS
+}
+REQUIRED_ENDPOINT_THRESHOLD_SOURCES.update({
+    "false-merge-noninferiority": "analysisRules.nonInferiorityMargins.falseMergeRate",
+    "predicted-merge-impurity": (
+        "analysisRules.mergeSafetyGuardrails.maximumPredictedMergeImpurity"
+    ),
+    "collision-affected-occurrence-rate": (
+        "analysisRules.mergeSafetyGuardrails.maximumCollisionAffectedOccurrenceRate"
+    ),
+    "useful-coverage": (
+        "analysisRules.coverageGuardrails.minimumUsefulResolvedCoverageByLanguage"
+    ),
+    "correct-output-yield-loss": (
+        "analysisRules.coverageGuardrails.maximumCorrectOutputYieldLossByLanguage"
+    ),
+    "direct-evidence-burden": (
+        "analysisRules.coverageGuardrails.maximumDirectEvidenceOnlyBurdenByLanguage"
+    ),
+})
+REQUIRED_ENDPOINT_FIXED_THRESHOLDS = {
+    "split-decision-precision": 0.98,
+    "split-decision-wilson-lower": 0.95,
+    "b-to-c-requested-semantic-parity": 0,
+    "c-automatic-quality-noninferiority": 0,
+    "routing-invariant-violations": 0,
+    "nlp-degradation-forbidden-splits": 0,
+    "cross-format-parity": 0,
+    "performance-budget": 0,
 }
 
 REQUIRED_RUN_CONFIGURATIONS = [
@@ -64,6 +216,39 @@ PERFORMANCE_REQUIRED_BUDGETS = {
     "visibleReadyRelativeAllowanceFraction",
     "visibleReadyMinimumAllowanceMS",
     "preparationPeakRSSDeltaKB",
+}
+PRODUCT_GUARDRAIL_RUN_IDS = ["B-requested", "C-requested", "C-automatic"]
+CORRECT_YIELD_LOSS_CONTRASTS = [
+    "A-requested->B-requested",
+    "B-requested->C-requested",
+    "B-requested->C-automatic",
+    "A-requested->C-automatic",
+]
+AUTOMATIC_QUALITY_METRIC_DIRECTIONS = {
+    "correctOutputYield": "higher-is-better",
+    "usefulResolvedCoverage": "higher-is-better",
+    "incorrectResolvedBurden": "lower-is-better",
+    "abstentionRate": "lower-is-better",
+    "missingOutputRate": "lower-is-better",
+    "jointLemmaPartOfSpeechAccuracyWhenResolved": "higher-is-better",
+    "b3Precision": "higher-is-better",
+    "b3Recall": "higher-is-better",
+    "b3F1": "higher-is-better",
+    "falseSplitPairRate": "lower-is-better",
+    "falseMergePairRate": "lower-is-better",
+    "predictedMergeImpurity": "lower-is-better",
+    "collisionAffectedOccurrenceRate": "lower-is-better",
+}
+AUTOMATIC_QUALITY_LEXICAL_METRICS = {
+    "incorrectResolvedBurden",
+    "jointLemmaPartOfSpeechAccuracyWhenResolved",
+    "b3Precision",
+    "b3Recall",
+    "b3F1",
+    "falseSplitPairRate",
+    "falseMergePairRate",
+    "predictedMergeImpurity",
+    "collisionAffectedOccurrenceRate",
 }
 
 
@@ -432,6 +617,57 @@ def require_frozen_rules(rules: dict) -> None:
     for name, value in margins.items():
         if not is_number(value) or value < 0:
             raise ValueError(f"non-inferiority margin {name} is not frozen")
+    comparable = rules.get("comparableCoverageAnalysis")
+    if not isinstance(comparable, dict) or comparable.get("status") != "frozen":
+        raise ValueError("comparable-coverage analysis is not frozen")
+    if comparable.get("panel") != "representative" \
+            or comparable.get("contrast") != "A-requested->B-requested" \
+            or comparable.get("coverageMetric") != "usefulResolvedCoverage" \
+            or comparable.get("aggregation") != "equal-work-family-macro":
+        raise ValueError("comparable-coverage analysis contract is incompatible")
+    maximum_coverage_difference = comparable.get("maximumAbsoluteCoverageDifference")
+    if not is_number(maximum_coverage_difference) \
+            or not 0 <= maximum_coverage_difference <= 1:
+        raise ValueError("comparable-coverage analysis has no frozen coverage band")
+    automatic = rules.get("automaticQualityNonInferiority")
+    if not isinstance(automatic, dict) or automatic.get("status") != "frozen":
+        raise ValueError("automatic-quality non-inferiority analysis is not frozen")
+    if automatic.get("panel") != "ordinaryOccurrence" \
+            or automatic.get("contrast") != "B-requested->C-automatic" \
+            or automatic.get("aggregation") != (
+                "equal-work-family-macro-with-dependency-group-bootstrap"
+            ):
+        raise ValueError("automatic-quality non-inferiority contract is incompatible")
+    components = automatic.get("components")
+    if not isinstance(components, list) or not components:
+        raise ValueError("automatic-quality non-inferiority has no frozen components")
+    seen_components = set()
+    for component in components:
+        if not isinstance(component, dict):
+            raise ValueError("automatic-quality component is malformed")
+        metric = component.get("metric")
+        if not isinstance(metric, str) or not metric or metric in seen_components:
+            raise ValueError("automatic-quality component metric is missing or duplicated")
+        seen_components.add(metric)
+        direction = component.get("direction")
+        margin = component.get("nonInferiorityMargin")
+        expected_direction = AUTOMATIC_QUALITY_METRIC_DIRECTIONS.get(metric)
+        if expected_direction is None:
+            raise ValueError(f"automatic-quality component {metric} is not executable")
+        if direction != expected_direction:
+            raise ValueError(f"automatic-quality component {metric} has invalid direction")
+        if not is_number(margin) or margin < 0:
+            raise ValueError(f"automatic-quality component {metric} has no frozen margin")
+    if "usefulResolvedCoverage" not in seen_components \
+            or not (seen_components & AUTOMATIC_QUALITY_LEXICAL_METRICS):
+        raise ValueError("automatic-quality contract must include coverage and lexical quality")
+    guardrail_scope = rules.get("productGuardrailScope")
+    if not isinstance(guardrail_scope, dict):
+        raise ValueError("product guardrail scope is missing")
+    if guardrail_scope.get("candidateRunIDs") != PRODUCT_GUARDRAIL_RUN_IDS:
+        raise ValueError("product guardrail candidate runs are not frozen")
+    if guardrail_scope.get("correctOutputYieldLossContrasts") != CORRECT_YIELD_LOSS_CONTRASTS:
+        raise ValueError("correct-output yield-loss contrasts are not frozen")
     for field in (
         "plannedStratification",
         "missingDataPolicy",
@@ -488,7 +724,7 @@ def require_frozen_rules(rules: dict) -> None:
 
 
 def require_frozen_endpoint_registry(registry: dict) -> None:
-    if registry.get("status") != "frozen":
+    if registry.get("schemaVersion") != 1 or registry.get("status") != "frozen":
         raise ValueError("endpoint registry is not frozen")
     endpoints = registry.get("endpoints")
     if not isinstance(endpoints, list) or not endpoints:
@@ -501,23 +737,33 @@ def require_frozen_endpoint_registry(registry: dict) -> None:
         if endpoint_id in endpoint_ids:
             raise ValueError(f"endpoint registry contains duplicate endpointID {endpoint_id}")
         endpoint_ids.add(endpoint_id)
+        contract = REQUIRED_ENDPOINT_CONTRACTS.get(endpoint_id)
+        if contract is not None:
+            for field, expected in contract.items():
+                if endpoint.get(field) != expected:
+                    raise ValueError(
+                        f"required endpoint {endpoint_id} has incompatible {field}"
+                    )
+            if endpoint.get("requiredForRelease") is not True:
+                raise ValueError(f"required endpoint {endpoint_id} is not required for release")
+            source = endpoint.get("thresholdSource", "endpointRegistry.thresholdValue")
+            if source != REQUIRED_ENDPOINT_THRESHOLD_SOURCES[endpoint_id]:
+                raise ValueError(f"required endpoint {endpoint_id} has incompatible thresholdSource")
         if endpoint.get("requiredForRelease") is True:
             threshold = endpoint.get("thresholdValue")
-            if not is_number(threshold):
+            source = endpoint.get("thresholdSource", "endpointRegistry.thresholdValue")
+            if source == "endpointRegistry.thresholdValue" and not is_number(threshold):
                 raise ValueError(f"required endpoint {endpoint_id} has no frozen threshold")
-        if endpoint_id == "performance-budget":
-            expected = {
-                "panel": "scenario",
-                "contrast": "candidate-vs-frozen-budget",
-                "metric": "performanceBudgetViolationCount",
-                "direction": "lower-is-better",
-                "thresholdValue": 0,
-                "confidenceMethod": "measured-budget",
-                "requiredForRelease": True,
-            }
-            for field, value in expected.items():
-                if endpoint.get(field) != value:
-                    raise ValueError(f"performance endpoint has incompatible {field}")
+            if source != "endpointRegistry.thresholdValue" and threshold is not None:
+                raise ValueError(f"required endpoint {endpoint_id} duplicates its analysis threshold")
+        fixed_threshold = REQUIRED_ENDPOINT_FIXED_THRESHOLDS.get(endpoint_id)
+        if fixed_threshold is not None and endpoint.get("thresholdValue") != fixed_threshold:
+            raise ValueError(f"required endpoint {endpoint_id} has incompatible thresholdValue")
+        if endpoint_id in {
+            "adr0001-b3-precision-benefit",
+            "adr0001-b3-recall-benefit",
+        } and (not is_number(endpoint.get("thresholdValue")) or endpoint["thresholdValue"] <= 0):
+            raise ValueError(f"required endpoint {endpoint_id} must freeze a positive benefit")
     missing = REQUIRED_ENDPOINT_IDS - endpoint_ids
     if missing:
         raise ValueError(
@@ -677,6 +923,17 @@ def main() -> int:
             for row in sorted(gold["documents"], key=lambda value: value["documentID"])
         )
     representative_path, _ = gold_by_panel["representative"]
+    release_endpoint_contracts = {}
+    for endpoint in endpoint_registry["endpoints"]:
+        endpoint_id = endpoint.get("endpointID")
+        if endpoint_id not in REQUIRED_ENDPOINT_IDS:
+            continue
+        contract = dict(endpoint)
+        contract["thresholdSource"] = endpoint.get(
+            "thresholdSource",
+            "endpointRegistry.thresholdValue",
+        )
+        release_endpoint_contracts[endpoint_id] = contract
     output = {
         "schemaVersion": 2,
         "status": "frozen",
@@ -702,6 +959,7 @@ def main() -> int:
         "goldManifestSHA256": sha256_file(representative_path),
         "analysisRulesSHA256": sha256_file(args.analysis_rules),
         "endpointRegistrySHA256": sha256_file(args.endpoint_registry),
+        "releaseEndpointContracts": release_endpoint_contracts,
         "samplingAmendmentSHA256": sha256_file(args.sampling_amendment),
         "executionPrerequisitesSHA256": sha256_file(args.execution_prerequisites),
         **prerequisite_hashes,
@@ -719,6 +977,9 @@ def main() -> int:
         "coverageGuardrails": rules["coverageGuardrails"],
         "mergeSafetyGuardrails": rules["mergeSafetyGuardrails"],
         "nonInferiorityMargins": rules["nonInferiorityMargins"],
+        "comparableCoverageAnalysis": rules["comparableCoverageAnalysis"],
+        "automaticQualityNonInferiority": rules["automaticQualityNonInferiority"],
+        "productGuardrailScope": rules["productGuardrailScope"],
         "missingDataPolicy": rules["missingDataPolicy"],
         "stoppingEnrollmentRule": rules["stoppingEnrollmentRule"],
         "retryPolicy": rules["retryPolicy"],

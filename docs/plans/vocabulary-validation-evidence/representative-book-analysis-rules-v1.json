@@ -65,6 +65,34 @@
     "assessmentInstability": "maximum acceptable B-to-C increase; lower is better",
     "falseMergeRate": "maximum acceptable B-requested-to-C-requested increase in broad falseMergePairRate; the upper dependency-group-bootstrap confidence bound must not exceed the margin; work-family bootstrap is sensitivity analysis"
   },
+  "comparableCoverageAnalysis": {
+    "status": "development-prerequisites-not-frozen",
+    "panel": "representative",
+    "contrast": "A-requested->B-requested",
+    "coverageMetric": "usefulResolvedCoverage",
+    "aggregation": "equal-work-family-macro",
+    "maximumAbsoluteCoverageDifference": null
+  },
+  "automaticQualityNonInferiority": {
+    "status": "development-prerequisites-not-frozen",
+    "panel": "ordinaryOccurrence",
+    "contrast": "B-requested->C-automatic",
+    "aggregation": "equal-work-family-macro-with-dependency-group-bootstrap",
+    "components": []
+  },
+  "productGuardrailScope": {
+    "candidateRunIDs": [
+      "B-requested",
+      "C-requested",
+      "C-automatic"
+    ],
+    "correctOutputYieldLossContrasts": [
+      "A-requested->B-requested",
+      "B-requested->C-requested",
+      "B-requested->C-automatic",
+      "A-requested->C-automatic"
+    ]
+  },
   "reporting": {
     "macroGroupings": [
       "document",

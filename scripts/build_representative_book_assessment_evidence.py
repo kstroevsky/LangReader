@@ -37,6 +37,8 @@ VALIDATION_SOURCE = (
 PRIMARY_ASSESSMENT_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
 ASSESSMENT_RELEASE_GATE_ID = "adr0001-assessment-instability"
 ASSESSMENT_RELEASE_METRIC = "assessmentInstabilityDelta"
+SEMANTIC_PARITY_GATE_ID = "b-to-c-requested-semantic-parity"
+SEMANTIC_PARITY_METRIC = "semanticParityMismatchCount"
 PRIMARY_ASSESSMENT_PANEL = "ordinaryOccurrence"
 ASSESSMENT_CONTRASTS = (
     ("A-requested", "B-requested"),
@@ -68,6 +70,35 @@ def canonical_json_sha256(value: object) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
+
+
+def requested_semantic_component_sha256(
+    records: list[dict],
+    approved_ids: set[str],
+    field: str,
+) -> str:
+    values_by_occurrence: dict[str, list[object]] = {
+        physical_id: [] for physical_id in approved_ids
+    }
+    for record in records:
+        physical_id = record.get("physicalOccurrenceID")
+        if physical_id not in values_by_occurrence:
+            continue
+        values_by_occurrence[physical_id].append(record.get(field))
+    projection = [
+        {
+            "physicalOccurrenceID": physical_id,
+            "values": sorted(
+                values,
+                key=lambda value: (
+                    value is not None,
+                    "" if value is None else str(value),
+                ),
+            ),
+        }
+        for physical_id, values in sorted(values_by_occurrence.items())
+    ]
+    return canonical_json_sha256(projection)
 
 
 def _nonempty(value: object) -> str | None:
@@ -350,6 +381,98 @@ def assessment_documents(comparisons: list[dict]) -> list[dict]:
     return [by_document[key] for key in sorted(by_document)]
 
 
+def requested_semantic_parity(comparisons: list[dict]) -> dict:
+    requested_runs = {"B-requested", "C-requested"}
+    by_document: dict[str, dict[str, dict]] = defaultdict(dict)
+    for comparison in comparisons:
+        run_id = comparison.get("runID")
+        if run_id not in requested_runs:
+            continue
+        document_id = _nonempty(comparison.get("documentID"))
+        if document_id is None:
+            raise ValueError("requested semantic parity comparison has no document ID")
+        if run_id in by_document[document_id]:
+            raise ValueError(f"{document_id}: duplicate requested semantic parity run {run_id}")
+        by_document[document_id][run_id] = comparison
+
+    rows = []
+    mismatch_count = 0
+    mismatch_document_count = 0
+    component_names = (
+        "lexicalPartition",
+        "resolutionState",
+        "assessmentIdentityPolicy",
+        "candidatePopulation",
+        "assessmentPath",
+    )
+    for document_id in sorted(by_document):
+        runs = by_document[document_id]
+        if set(runs) != requested_runs:
+            raise ValueError(f"{document_id}: B/C requested semantic parity population is incomplete")
+        before = runs["B-requested"]
+        after = runs["C-requested"]
+        before_components = before.get("requestedSemanticComponents")
+        after_components = after.get("requestedSemanticComponents")
+        if not isinstance(before_components, dict) or not isinstance(after_components, dict):
+            raise ValueError(f"{document_id}: requested semantic component hashes are missing")
+        before_diagnostics = before.get("diagnostics")
+        after_diagnostics = after.get("diagnostics")
+        if not isinstance(before_diagnostics, dict) or not isinstance(after_diagnostics, dict):
+            raise ValueError(f"{document_id}: requested assessment diagnostics are missing")
+
+        values = {
+            "lexicalPartition": (
+                before_components.get("lexicalPartitionSHA256"),
+                after_components.get("lexicalPartitionSHA256"),
+            ),
+            "resolutionState": (
+                before_components.get("resolutionStateSHA256"),
+                after_components.get("resolutionStateSHA256"),
+            ),
+            "assessmentIdentityPolicy": (
+                before_components.get("assessmentIdentityPolicySHA256"),
+                after_components.get("assessmentIdentityPolicySHA256"),
+            ),
+            "candidatePopulation": (
+                before.get("inventorySHA256"),
+                after.get("inventorySHA256"),
+            ),
+            "assessmentPath": (
+                before_diagnostics.get("predictedQuestionPath"),
+                after_diagnostics.get("predictedQuestionPath"),
+            ),
+        }
+        for name in component_names[:-1]:
+            lhs, rhs = values[name]
+            if not isinstance(lhs, str) or len(lhs) != 64 \
+                    or not isinstance(rhs, str) or len(rhs) != 64:
+                raise ValueError(f"{document_id}: {name} semantic parity hash is malformed")
+        for path in values["assessmentPath"]:
+            if not isinstance(path, list) or any(not isinstance(item, str) for item in path):
+                raise ValueError(f"{document_id}: assessment-path parity value is malformed")
+
+        mismatches = [name for name in component_names if values[name][0] != values[name][1]]
+        mismatch_count += len(mismatches)
+        mismatch_document_count += int(bool(mismatches))
+        rows.append({
+            "documentID": document_id,
+            "mismatchComponents": mismatches,
+        })
+
+    if not rows:
+        raise ValueError("requested semantic parity has no document opportunities")
+    return {
+        "status": "measured",
+        "comparison": "B-requested->C-requested",
+        "componentNames": list(component_names),
+        "documentCount": len(rows),
+        "componentOpportunityCount": len(rows) * len(component_names),
+        "semanticParityMismatchCount": mismatch_count,
+        "mismatchDocumentCount": mismatch_document_count,
+        "documents": rows,
+    }
+
+
 def equal_work_macro(documents: list[dict], run_id: str) -> float:
     by_work: dict[tuple[object, str], list[float]] = defaultdict(list)
     for document in documents:
@@ -480,6 +603,7 @@ def assessment_analysis(comparisons: list[dict], rules: dict) -> dict:
             },
         },
         "contrasts": contrasts,
+        "requestedSemanticParity": requested_semantic_parity(comparisons),
         "support": {
             "documentCount": len(documents),
             "workFamilyCount": len({row["workFamilyID"] for row in documents}),
@@ -488,32 +612,49 @@ def assessment_analysis(comparisons: list[dict], rules: dict) -> dict:
     }
 
 
-def require_assessment_endpoint(endpoint_registry: dict) -> dict:
+def require_assessment_endpoints(endpoint_registry: dict) -> dict[str, dict]:
     if endpoint_registry.get("schemaVersion") != 1 \
             or endpoint_registry.get("status") != "frozen":
         raise ValueError("confirmatory assessment requires a frozen endpoint registry")
-    matching = [
-        endpoint
+    by_id = {
+        endpoint.get("endpointID"): endpoint
         for endpoint in endpoint_registry.get("endpoints", [])
-        if endpoint.get("endpointID") == ASSESSMENT_RELEASE_GATE_ID
-    ]
-    if len(matching) != 1:
-        raise ValueError("frozen endpoint registry does not contain exactly one assessment gate")
-    endpoint = matching[0]
-    expected = {
-        "panel": PRIMARY_ASSESSMENT_PANEL,
-        "contrast": "A-requested->B-requested",
-        "metric": ASSESSMENT_RELEASE_METRIC,
-        "direction": "lower-is-better",
-        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
-        "requiredForRelease": True,
+        if isinstance(endpoint, dict)
     }
-    for field, value in expected.items():
-        if endpoint.get(field) != value:
-            raise ValueError(f"assessment endpoint has incompatible {field}")
-    if not is_number(endpoint.get("thresholdValue")):
-        raise ValueError("assessment endpoint has no frozen threshold")
-    return endpoint
+    expected_by_id = {
+        ASSESSMENT_RELEASE_GATE_ID: {
+            "evidenceKind": "assessmentConsequences",
+            "panel": PRIMARY_ASSESSMENT_PANEL,
+            "contrast": "A-requested->B-requested",
+            "metric": ASSESSMENT_RELEASE_METRIC,
+            "direction": "lower-is-better",
+            "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+            "requiredForRelease": True,
+        },
+        SEMANTIC_PARITY_GATE_ID: {
+            "evidenceKind": "assessmentConsequences",
+            "panel": PRIMARY_ASSESSMENT_PANEL,
+            "contrast": "B-requested->C-requested",
+            "metric": SEMANTIC_PARITY_METRIC,
+            "direction": "lower-is-better",
+            "confidenceMethod": "exact-count",
+            "requiredForRelease": True,
+        },
+    }
+    result = {}
+    for endpoint_id, expected in expected_by_id.items():
+        endpoint = by_id.get(endpoint_id)
+        if not isinstance(endpoint, dict):
+            raise ValueError(f"frozen endpoint registry is missing assessment gate {endpoint_id}")
+        for field, value in expected.items():
+            if endpoint.get(field) != value:
+                raise ValueError(f"assessment endpoint {endpoint_id} has incompatible {field}")
+        if not is_number(endpoint.get("thresholdValue")):
+            raise ValueError(f"assessment endpoint {endpoint_id} has no frozen threshold")
+        result[endpoint_id] = endpoint
+    if result[SEMANTIC_PARITY_GATE_ID]["thresholdValue"] != 0:
+        raise ValueError("requested semantic parity threshold must remain zero")
+    return result
 
 
 def assessment_gate_result(analysis: dict, endpoint: dict) -> dict:
@@ -549,9 +690,50 @@ def assessment_gate_result(analysis: dict, endpoint: dict) -> dict:
         "metric": endpoint["metric"],
         "direction": endpoint["direction"],
         "thresholdValue": threshold,
+        "thresholdSource": endpoint.get(
+            "thresholdSource",
+            "endpointRegistry.thresholdValue",
+        ),
         "pointEstimate": point,
         "confidenceMethod": endpoint["confidenceMethod"],
         "confidenceInterval": interval,
+    }
+
+
+def semantic_parity_gate_result(analysis: dict, endpoint: dict) -> dict:
+    parity = analysis.get("requestedSemanticParity")
+    if not isinstance(parity, dict) or parity.get("status") != "measured":
+        raise ValueError("requested semantic parity analysis is unavailable")
+    mismatch_count = parity.get(SEMANTIC_PARITY_METRIC)
+    if not isinstance(mismatch_count, int) or isinstance(mismatch_count, bool) \
+            or mismatch_count < 0:
+        raise ValueError("requested semantic parity mismatch count is invalid")
+    threshold = endpoint.get("thresholdValue")
+    if threshold != 0:
+        raise ValueError("requested semantic parity threshold must remain zero")
+    status = "pass" if mismatch_count == 0 else "fail"
+    return {
+        "gateID": SEMANTIC_PARITY_GATE_ID,
+        "required": True,
+        "status": status,
+        "reason": (
+            "B-requested and C-requested are identical across all frozen semantic parity components"
+            if status == "pass"
+            else "B-requested and C-requested differ on one or more frozen semantic parity components"
+        ),
+        "panel": PRIMARY_ASSESSMENT_PANEL,
+        "contrast": endpoint["contrast"],
+        "metric": endpoint["metric"],
+        "direction": endpoint["direction"],
+        "thresholdValue": 0,
+        "thresholdSource": endpoint.get(
+            "thresholdSource",
+            "endpointRegistry.thresholdValue",
+        ),
+        "value": mismatch_count,
+        "confidenceMethod": endpoint["confidenceMethod"],
+        "componentOpportunityCount": parity["componentOpportunityCount"],
+        "mismatchDocumentCount": parity["mismatchDocumentCount"],
     }
 
 
@@ -654,6 +836,23 @@ def build_assessment_evidence(
                 "sampledTextSHA256": gold_document["sampledTextSHA256"],
                 "goldInventorySHA256": canonical_json_sha256(gold_candidates),
                 "inventorySHA256": canonical_json_sha256(predicted_candidates),
+                "requestedSemanticComponents": {
+                    "lexicalPartitionSHA256": requested_semantic_component_sha256(
+                        records,
+                        approved_ids,
+                        "finalLexicalKey",
+                    ),
+                    "resolutionStateSHA256": requested_semantic_component_sha256(
+                        records,
+                        approved_ids,
+                        "resolutionState",
+                    ),
+                    "assessmentIdentityPolicySHA256": requested_semantic_component_sha256(
+                        records,
+                        approved_ids,
+                        "assessmentIdentityPolicy",
+                    ),
+                },
                 "responsePolicySHA256": response_policy_sha256,
                 "checkpointExportSHA256": sha256_file(path),
                 "approvedGoldOccurrenceCount": len(approved_ids),
@@ -762,18 +961,29 @@ def finalize_confirmatory_evidence(
         raise ValueError("confirmatory assessment evidence has no document opportunities")
 
     if panel == PRIMARY_ASSESSMENT_PANEL:
-        endpoint = require_assessment_endpoint(endpoint_registry)
-        gate_results = [assessment_gate_result(analysis, endpoint)]
-        status = gate_results[0]["status"]
+        endpoints = require_assessment_endpoints(endpoint_registry)
+        assessment_endpoint = endpoints[ASSESSMENT_RELEASE_GATE_ID]
+        gate_results = [
+            assessment_gate_result(analysis, assessment_endpoint),
+            semantic_parity_gate_result(analysis, endpoints[SEMANTIC_PARITY_GATE_ID]),
+        ]
+        statuses = {gate["status"] for gate in gate_results}
+        status = (
+            "fail"
+            if "fail" in statuses
+            else "pass"
+            if statuses == {"pass"}
+            else "inconclusive"
+        )
         primary_endpoint = {
             "endpointID": PRIMARY_ASSESSMENT_ENDPOINT,
             "releaseGateID": ASSESSMENT_RELEASE_GATE_ID,
-            "acceptanceThreshold": endpoint["thresholdValue"],
-            "status": status,
+            "acceptanceThreshold": assessment_endpoint["thresholdValue"],
+            "status": gate_results[0]["status"],
         }
         limitations = [
             "The fixed reportedUnknown response trajectory is a controlled diagnostic, not real-learner evidence.",
-            "The release gate uses the frozen ordinary-occurrence panel only; reconciliation-panel assessment diagnostics remain separate and cannot be pooled into this endpoint.",
+            "The frozen ordinary-occurrence artifact carries both the ADR-0001 assessment-instability gate and exact B-to-C requested semantic-parity gate; reconciliation-panel diagnostics remain separate.",
         ]
     else:
         gate_results = [
@@ -970,7 +1180,16 @@ def self_test() -> None:
                 "dependencyGroupID": fixture_value["dependencyGroupID"],
                 "runID": run_id,
                 "languageCode": "en",
-                "diagnostics": {PRIMARY_ASSESSMENT_ENDPOINT: value},
+                "inventorySHA256": "i" * 64,
+                "requestedSemanticComponents": {
+                    "lexicalPartitionSHA256": "l" * 64,
+                    "resolutionStateSHA256": "r" * 64,
+                    "assessmentIdentityPolicySHA256": "p" * 64,
+                },
+                "diagnostics": {
+                    PRIMARY_ASSESSMENT_ENDPOINT: value,
+                    "predictedQuestionPath": ["question-1", "question-2"],
+                },
             })
     rules = {
         "bootstrap": {
@@ -1002,6 +1221,25 @@ def self_test() -> None:
     endpoint["thresholdValue"] = -0.3
     if assessment_gate_result(analysis, endpoint)["status"] != "fail":
         raise AssertionError("observed assessment threshold violation did not fail")
+    parity_endpoint = {
+        "contrast": "B-requested->C-requested",
+        "metric": SEMANTIC_PARITY_METRIC,
+        "direction": "lower-is-better",
+        "confidenceMethod": "exact-count",
+        "thresholdValue": 0,
+    }
+    if semantic_parity_gate_result(analysis, parity_endpoint)["status"] != "pass":
+        raise AssertionError("exact B-to-C requested semantic parity did not pass")
+    mismatched = json.loads(json.dumps(comparisons))
+    next(
+        row
+        for row in mismatched
+        if row["documentID"] == "book-1" and row["runID"] == "C-requested"
+    )["inventorySHA256"] = "x" * 64
+    mismatch_analysis = assessment_analysis(mismatched, rules)
+    mismatch_gate = semantic_parity_gate_result(mismatch_analysis, parity_endpoint)
+    if mismatch_gate["status"] != "fail" or mismatch_gate["value"] != 1:
+        raise AssertionError("B-to-C requested semantic mismatch did not fail exactly once")
     print("representative-book assessment evidence producer self-test passed")
 
 

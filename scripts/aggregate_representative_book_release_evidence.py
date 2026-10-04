@@ -13,6 +13,7 @@ SCORING_PANEL_EVIDENCE = {
     "assessmentConsequences": {"ordinaryOccurrence", "representative"},
 }
 ASSESSMENT_GATE_ID = "adr0001-assessment-instability"
+ASSESSMENT_SEMANTIC_PARITY_GATE_ID = "b-to-c-requested-semantic-parity"
 ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
 PERFORMANCE_GATE_ID = "performance-budget"
 SCENARIO_EVIDENCE = {
@@ -67,6 +68,52 @@ def evidence_key(value: dict) -> tuple[str, str | None]:
     return kind, None
 
 
+def expected_gate_contracts(
+    freeze: dict,
+    key: tuple[str, str | None],
+) -> dict[str, dict]:
+    contracts = freeze.get("releaseEndpointContracts")
+    if not isinstance(contracts, dict) or not contracts:
+        raise ValueError("freeze record is missing release endpoint contracts")
+    expected_panel = key[1] if key[1] is not None else "scenario"
+    return {
+        endpoint_id: contract
+        for endpoint_id, contract in contracts.items()
+        if isinstance(contract, dict)
+        and contract.get("requiredForRelease") is True
+        and contract.get("evidenceKind") == key[0]
+        and contract.get("panel") == expected_panel
+    }
+
+
+def validate_required_gate_contracts(
+    value: dict,
+    freeze: dict,
+    key: tuple[str, str | None],
+) -> None:
+    expected = expected_gate_contracts(freeze, key)
+    required = {
+        gate.get("gateID"): gate
+        for gate in value.get("gateResults", [])
+        if gate.get("required", True)
+    }
+    if set(required) != set(expected):
+        raise ValueError(
+            f"{key}: required gate set differs from the frozen endpoint contracts"
+        )
+    for gate_id, contract in expected.items():
+        gate = required[gate_id]
+        for field in ("panel", "contrast", "metric", "direction", "confidenceMethod"):
+            if gate.get(field) != contract.get(field):
+                raise ValueError(f"{key}: gate {gate_id} has incompatible {field}")
+        source = contract.get("thresholdSource", "endpointRegistry.thresholdValue")
+        if gate.get("thresholdSource", "endpointRegistry.thresholdValue") != source:
+            raise ValueError(f"{key}: gate {gate_id} has incompatible thresholdSource")
+        if source == "endpointRegistry.thresholdValue" \
+                and gate.get("thresholdValue") != contract.get("thresholdValue"):
+            raise ValueError(f"{key}: gate {gate_id} has incompatible thresholdValue")
+
+
 def validate_assessment_binding(
     value: dict,
     freeze: dict,
@@ -110,10 +157,24 @@ def validate_assessment_binding(
         if gate.get("required", True)
     }
     if key[1] == "ordinaryOccurrence":
-        if required_gate_ids != {ASSESSMENT_GATE_ID}:
+        expected_gate_ids = {
+            ASSESSMENT_GATE_ID,
+            ASSESSMENT_SEMANTIC_PARITY_GATE_ID,
+        }
+        if required_gate_ids != expected_gate_ids:
             raise ValueError(
-                f"{key}: ordinary-occurrence assessment evidence must contain exactly the frozen primary gate"
+                f"{key}: ordinary-occurrence assessment evidence must contain exactly the frozen assessment gates"
             )
+        parity_gate = next(
+            gate
+            for gate in value["gateResults"]
+            if gate.get("gateID") == ASSESSMENT_SEMANTIC_PARITY_GATE_ID
+        )
+        if parity_gate.get("metric") != "semanticParityMismatchCount" \
+                or parity_gate.get("direction") != "lower-is-better" \
+                or parity_gate.get("thresholdValue") != 0 \
+                or parity_gate.get("confidenceMethod") != "exact-count":
+            raise ValueError(f"{key}: requested semantic parity gate semantics changed")
     elif required_gate_ids:
         raise ValueError(
             f"{key}: non-primary assessment panel must not contribute a required release gate"
@@ -156,9 +217,49 @@ def validate_performance_binding(
         raise ValueError(f"{key}: performance budget gate semantics changed")
 
 
+def validate_natural_binding(
+    value: dict,
+    freeze: dict,
+    key: tuple[str, str | None],
+) -> None:
+    panel = key[1]
+    if value.get("dataRole") != "confirmatory" \
+            or value.get("goldStatus") != "frozen" \
+            or value.get("goldPanel") != panel:
+        raise ValueError(f"{key}: natural evidence is not bound to frozen confirmatory gold")
+    if value.get("endpointRegistrySHA256") != freeze.get("endpointRegistrySHA256"):
+        raise ValueError(f"{key}: natural endpoint registry differs from the freeze")
+
+    provenance = value.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError(f"{key}: natural evidence has no provenance binding")
+    expected = {
+        "corpusManifestSHA256": freeze.get("corpusManifestSHA256"),
+        "goldManifestSHA256": freeze.get("goldManifestSHA256ByPanel", {}).get(panel),
+        "analysisRulesSHA256": freeze.get("analysisRulesSHA256"),
+        "analysisCodeSHA256": freeze.get("analysisCodeSHA256"),
+        "checkpoints": freeze.get("checkpoints"),
+        "checkpointExportHarnessSHA256": freeze.get("checkpointExportHarnessSHA256"),
+    }
+    for field, expected_value in expected.items():
+        if provenance.get(field) != expected_value:
+            raise ValueError(f"{key}: natural provenance {field} differs from the freeze")
+
+    runtime = value.get("runtimeEnvironment")
+    if not isinstance(runtime, dict) \
+            or runtime.get("experimentHarnessSHA256ByCheckpoint") \
+            != freeze.get("checkpointExportHarnessSHA256"):
+        raise ValueError(f"{key}: natural checkpoint harness differs from the freeze")
+    primary_estimand = value.get("primaryEstimand")
+    if not isinstance(primary_estimand, dict) \
+            or primary_estimand.get("unit") != "equal work-family macro":
+        raise ValueError(f"{key}: natural primary estimand differs from the frozen analysis design")
+
+
 def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[str, str | None]:
     key = evidence_key(value)
-    if value.get("schemaVersion") != 1:
+    expected_schema = 3 if key[0] == "naturalBookCheckpointAnalysis" else 1
+    if value.get("schemaVersion") != expected_schema:
         raise ValueError(f"{key}: unsupported evidence schema")
     if value.get("freezeSHA256") != freeze_sha256:
         raise ValueError(f"{key}: evidence belongs to a different execution freeze")
@@ -188,6 +289,8 @@ def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[st
         if gate.get("required", True):
             required_gate_statuses.append(gate_status)
 
+    validate_required_gate_contracts(value, freeze, key)
+
     expected_status = combine_statuses(required_gate_statuses)
     if status != expected_status:
         raise ValueError(
@@ -202,6 +305,8 @@ def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[st
         validate_assessment_binding(value, freeze, key)
     if key[0] == "performance":
         validate_performance_binding(value, freeze, key)
+    if key[0] == "naturalBookCheckpointAnalysis":
+        validate_natural_binding(value, freeze, key)
     return key
 
 

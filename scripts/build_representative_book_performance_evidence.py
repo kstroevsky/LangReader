@@ -493,9 +493,13 @@ def build_evidence(
                 "gateID": GATE_ID,
                 "required": True,
                 "status": status,
+                "panel": "scenario",
+                "contrast": "candidate-vs-frozen-budget",
                 "metric": "performanceBudgetViolationCount",
                 "direction": "lower-is-better",
                 "thresholdValue": 0,
+                "thresholdSource": "endpointRegistry.thresholdValue",
+                "confidenceMethod": "measured-budget",
                 "value": len(all_violations),
                 "violations": all_violations,
             }

@@ -23,6 +23,18 @@ EXACT_INVARIANT_KINDS = {
 }
 
 
+def frozen_gate_contract(freeze: dict, gate_id: str, evidence_kind: str) -> dict:
+    contracts = freeze.get("releaseEndpointContracts")
+    if not isinstance(contracts, dict):
+        raise ValueError("scenario evidence freeze has no release endpoint contracts")
+    contract = contracts.get(gate_id)
+    if not isinstance(contract, dict):
+        raise ValueError(f"scenario evidence freeze has no endpoint contract for {gate_id}")
+    if contract.get("evidenceKind") != evidence_kind or contract.get("panel") != "scenario":
+        raise ValueError(f"scenario endpoint contract {gate_id} targets different evidence")
+    return contract
+
+
 def require_checkpoint_c_source_identity(freeze: dict, repo_root: Path) -> None:
     checkpoints = freeze.get("checkpoints")
     if not isinstance(checkpoints, dict):
@@ -158,6 +170,7 @@ def build_evidence(
     gate_id = suite.get("gateID")
     if not isinstance(gate_id, str) or not gate_id:
         raise ValueError(f"scenario suite {kind} is missing gateID")
+    gate_contract = frozen_gate_contract(freeze, gate_id, kind)
     return {
         "schemaVersion": 1,
         "evidenceKind": kind,
@@ -174,6 +187,16 @@ def build_evidence(
                 "gateID": gate_id,
                 "required": True,
                 "status": summary_status,
+                "panel": gate_contract["panel"],
+                "contrast": gate_contract["contrast"],
+                "metric": gate_contract["metric"],
+                "direction": gate_contract["direction"],
+                "thresholdValue": gate_contract.get("thresholdValue"),
+                "thresholdSource": gate_contract.get(
+                    "thresholdSource",
+                    "endpointRegistry.thresholdValue",
+                ),
+                "confidenceMethod": gate_contract["confidenceMethod"],
             },
             *[
                 {
@@ -207,6 +230,20 @@ def self_test() -> None:
     freeze = {
         "protocolVersion": "self-test",
         "checkpoints": {"A": "a", "B": "b", "C": "c"},
+        "releaseEndpointContracts": {
+            "routing-invariant-violations": {
+                "endpointID": "routing-invariant-violations",
+                "evidenceKind": "languageRoutingInvariants",
+                "panel": "scenario",
+                "contrast": "C",
+                "metric": "routingInvariantViolationCount",
+                "direction": "lower-is-better",
+                "thresholdValue": 0,
+                "thresholdSource": "endpointRegistry.thresholdValue",
+                "confidenceMethod": "exact-count",
+                "requiredForRelease": True,
+            }
+        },
     }
     passing = build_evidence(
         freeze=freeze,

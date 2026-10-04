@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import copy
 import json
 import hashlib
 import subprocess
@@ -10,8 +11,13 @@ from pathlib import Path
 
 from build_representative_book_gold_manifest import build_gold_manifest
 from freeze_representative_book_experiment import (
+    CORRECT_YIELD_LOSS_CONTRASTS,
+    PRODUCT_GUARDRAIL_RUN_IDS,
     REQUIRED_CONFIRMATORY_CHECKS,
+    REQUIRED_ENDPOINT_CONTRACTS,
+    REQUIRED_ENDPOINT_FIXED_THRESHOLDS,
     REQUIRED_ENDPOINT_IDS,
+    REQUIRED_ENDPOINT_THRESHOLD_SOURCES,
     REQUIRED_RUN_CONFIGURATIONS,
     REQUIRED_SCENARIO_EVIDENCE,
     require_frozen_endpoint_registry,
@@ -67,6 +73,55 @@ def expect_error(fn, contains: str) -> None:
             raise AssertionError(f"expected error containing {contains!r}, got {error!r}") from error
         return
     raise AssertionError(f"expected ValueError containing {contains!r}")
+
+
+def frozen_endpoint_contract(endpoint_id: str) -> dict:
+    source = REQUIRED_ENDPOINT_THRESHOLD_SOURCES[endpoint_id]
+    threshold = None
+    if source == "endpointRegistry.thresholdValue":
+        threshold = REQUIRED_ENDPOINT_FIXED_THRESHOLDS.get(endpoint_id, 0.01)
+    return {
+        "endpointID": endpoint_id,
+        **REQUIRED_ENDPOINT_CONTRACTS[endpoint_id],
+        "requiredForRelease": True,
+        "thresholdValue": threshold,
+        "thresholdSource": source,
+    }
+
+
+def frozen_analysis_contracts() -> dict:
+    return {
+        "comparableCoverageAnalysis": {
+            "status": "frozen",
+            "panel": "representative",
+            "contrast": "A-requested->B-requested",
+            "coverageMetric": "usefulResolvedCoverage",
+            "aggregation": "equal-work-family-macro",
+            "maximumAbsoluteCoverageDifference": 0.05,
+        },
+        "automaticQualityNonInferiority": {
+            "status": "frozen",
+            "panel": "ordinaryOccurrence",
+            "contrast": "B-requested->C-automatic",
+            "aggregation": "equal-work-family-macro-with-dependency-group-bootstrap",
+            "components": [
+                {
+                    "metric": "usefulResolvedCoverage",
+                    "direction": "higher-is-better",
+                    "nonInferiorityMargin": 0.02,
+                },
+                {
+                    "metric": "b3F1",
+                    "direction": "higher-is-better",
+                    "nonInferiorityMargin": 0.01,
+                },
+            ],
+        },
+        "productGuardrailScope": {
+            "candidateRunIDs": PRODUCT_GUARDRAIL_RUN_IDS,
+            "correctOutputYieldLossContrasts": CORRECT_YIELD_LOSS_CONTRASTS,
+        },
+    }
 
 
 def test_annotation_contract() -> None:
@@ -208,6 +263,7 @@ def test_frozen_rule_prerequisites() -> None:
 
     rules = {
         "analysisStatus": "frozen",
+        **frozen_analysis_contracts(),
         "bootstrap": {
             "primaryCluster": "dependencyGroupID",
             "sensitivityCluster": "workFamilyID",
@@ -241,17 +297,40 @@ def test_frozen_rule_prerequisites() -> None:
         "requiredConfirmatoryChecks": sorted(REQUIRED_CONFIRMATORY_CHECKS),
     }
     require_frozen_rules(rules)
+    wrong_direction = copy.deepcopy(rules)
+    wrong_direction["automaticQualityNonInferiority"]["components"][0][
+        "direction"
+    ] = "lower-is-better"
+    expect_error(
+        lambda: require_frozen_rules(wrong_direction),
+        "invalid direction",
+    )
+    unsupported_component = copy.deepcopy(rules)
+    unsupported_component["automaticQualityNonInferiority"]["components"][1][
+        "metric"
+    ] = "unsupportedMetric"
+    expect_error(
+        lambda: require_frozen_rules(unsupported_component),
+        "is not executable",
+    )
+    no_lexical_component = copy.deepcopy(rules)
+    no_lexical_component["automaticQualityNonInferiority"]["components"][1] = {
+        "metric": "correctOutputYield",
+        "direction": "higher-is-better",
+        "nonInferiorityMargin": 0.01,
+    }
+    expect_error(
+        lambda: require_frozen_rules(no_lexical_component),
+        "coverage and lexical quality",
+    )
     rules["splitAdequacy"]["minimumEvaluableEventsPerLanguage"] = None
     expect_error(lambda: require_frozen_rules(rules), "minimumEvaluableEventsPerLanguage")
 
     registry = {
+        "schemaVersion": 1,
         "status": "frozen",
         "endpoints": [
-            {
-                "endpointID": endpoint_id,
-                "requiredForRelease": True,
-                "thresholdValue": 0.01,
-            }
+            frozen_endpoint_contract(endpoint_id)
             for endpoint_id in sorted(REQUIRED_ENDPOINT_IDS)
         ],
     }
@@ -269,10 +348,36 @@ def test_frozen_rule_prerequisites() -> None:
         "confidenceMethod": "measured-budget",
     })
     require_frozen_endpoint_registry(registry)
+    registry["endpoints"][0]["evidenceKind"] = "wrongEvidenceKind"
+    expect_error(
+        lambda: require_frozen_endpoint_registry(registry),
+        "incompatible evidenceKind",
+    )
+    registry["endpoints"][0]["evidenceKind"] = REQUIRED_ENDPOINT_CONTRACTS[
+        registry["endpoints"][0]["endpointID"]
+    ]["evidenceKind"]
     registry["endpoints"][0]["thresholdValue"] = None
     expect_error(
         lambda: require_frozen_endpoint_registry(registry),
         "has no frozen threshold",
+    )
+    non_material_registry = {
+        "schemaVersion": 1,
+        "status": "frozen",
+        "endpoints": [
+            frozen_endpoint_contract(endpoint_id)
+            for endpoint_id in sorted(REQUIRED_ENDPOINT_IDS)
+        ],
+    }
+    precision_benefit = next(
+        endpoint
+        for endpoint in non_material_registry["endpoints"]
+        if endpoint["endpointID"] == "adr0001-b3-precision-benefit"
+    )
+    precision_benefit["thresholdValue"] = 0
+    expect_error(
+        lambda: require_frozen_endpoint_registry(non_material_registry),
+        "must freeze a positive benefit",
     )
 
 
@@ -583,6 +688,14 @@ def test_invariant_suite_runner_contract() -> None:
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
 
+        gate_id_by_kind = {
+            "assessmentConsequences": "adr0001-assessment-instability",
+            "languageRoutingInvariants": "routing-invariant-violations",
+            "lexicalReconcilerNLPDegradation": "nlp-degradation-forbidden-splits",
+            "controlledCrossFormatParity": "cross-format-parity",
+            "performance": "performance-budget",
+        }
+
         suites = {
             "schemaVersion": 1,
             "status": "frozen",
@@ -590,7 +703,7 @@ def test_invariant_suite_runner_contract() -> None:
             "suites": [
                 {
                     "evidenceKind": kind,
-                    "gateID": f"{kind}-gate",
+                    "gateID": gate_id_by_kind[kind],
                     "opportunityDefinition": "one named frozen scenario",
                     "minimumExercisedOpportunities": 2,
                     "producer": reference(runner_path),
@@ -640,6 +753,11 @@ def test_invariant_suite_runner_contract() -> None:
             "status": "frozen",
             "protocolVersion": "self-test",
             "checkpoints": CHECKPOINTS,
+            "releaseEndpointContracts": {
+                "routing-invariant-violations": frozen_endpoint_contract(
+                    "routing-invariant-violations"
+                )
+            },
             "scenarioSuiteRegistrySHA256": hashlib.sha256(
                 registry_path.read_bytes()
             ).hexdigest(),
@@ -766,6 +884,7 @@ def test_confirmatory_freeze_cli() -> None:
     }
     rules = {
         "analysisStatus": "frozen",
+        **frozen_analysis_contracts(),
         "bootstrap": {
             "primaryCluster": "dependencyGroupID",
             "sensitivityCluster": "workFamilyID",
@@ -799,14 +918,11 @@ def test_confirmatory_freeze_cli() -> None:
         "requiredConfirmatoryChecks": sorted(REQUIRED_CONFIRMATORY_CHECKS),
     }
     registry = {
+        "schemaVersion": 1,
         "status": "frozen",
         "protocolVersion": "self-test",
         "endpoints": [
-            {
-                "endpointID": endpoint_id,
-                "requiredForRelease": True,
-                "thresholdValue": 0.01,
-            }
+            frozen_endpoint_contract(endpoint_id)
             for endpoint_id in sorted(REQUIRED_ENDPOINT_IDS)
         ],
     }
