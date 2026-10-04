@@ -41,7 +41,9 @@
   },
   "nonInferiorityMargins": {
     "assessmentInstability": null,
-    "falseMergeRate": null
+    "falseMergeRate": null,
+    "adr0001FalseMergeRate": null,
+    "adr0001FalseSplitRate": null
   },
   "coverageGuardrails": {
     "minimumUsefulResolvedCoverageByLanguage": {
@@ -77,6 +79,13 @@
     "status": "development-prerequisites-not-frozen",
     "panel": "ordinaryOccurrence",
     "contrast": "B-requested->C-automatic",
+    "aggregation": "equal-work-family-macro-with-dependency-group-bootstrap",
+    "components": []
+  },
+  "architectureNetBenefit": {
+    "status": "development-prerequisites-not-frozen",
+    "panel": "ordinaryOccurrence",
+    "contrast": "A-requested->C-automatic",
     "aggregation": "equal-work-family-macro-with-dependency-group-bootstrap",
     "components": []
   },

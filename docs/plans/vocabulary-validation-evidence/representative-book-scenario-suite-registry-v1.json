@@ -15,7 +15,7 @@
       "dependencies": [
         {
           "path": "scripts/analyze_representative_book_checkpoints.py",
-          "sha256": "fcb467156757f107573e49d1a1ff13ec45f6a8c3e0e0c7310df902a5ab5f56e2"
+          "sha256": "e72ad70ca2eba353802ebc7b2286ab15717041359d3b676a197c7b61f7732ab9"
         },
         {
           "path": "scripts/evaluate_representative_book_assessment.sh",

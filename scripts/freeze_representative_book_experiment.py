@@ -37,6 +37,22 @@ REQUIRED_ENDPOINT_CONTRACTS = {
         "direction": "higher-is-better",
         "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
     },
+    "adr0001-false-merge-noninferiority": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "representative",
+        "contrast": "A-requested->B-requested",
+        "metric": "falseMergePairRateDelta",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
+    "adr0001-false-split-noninferiority": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "representative",
+        "contrast": "A-requested->B-requested",
+        "metric": "falseSplitPairRateDelta",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
     "adr0001-assessment-instability": {
         "evidenceKind": "assessmentConsequences",
         "panel": "ordinaryOccurrence",
@@ -125,6 +141,14 @@ REQUIRED_ENDPOINT_CONTRACTS = {
         "direction": "lower-is-better",
         "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
     },
+    "a-to-c-automatic-net-benefit": {
+        "evidenceKind": "naturalBookCheckpointAnalysis",
+        "panel": "ordinaryOccurrence",
+        "contrast": "A-requested->C-automatic",
+        "metric": "integratedNetBenefitViolationCount",
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+    },
     "routing-invariant-violations": {
         "evidenceKind": "languageRoutingInvariants",
         "panel": "scenario",
@@ -164,6 +188,12 @@ REQUIRED_ENDPOINT_THRESHOLD_SOURCES = {
     for endpoint_id in REQUIRED_ENDPOINT_IDS
 }
 REQUIRED_ENDPOINT_THRESHOLD_SOURCES.update({
+    "adr0001-false-merge-noninferiority": (
+        "analysisRules.nonInferiorityMargins.adr0001FalseMergeRate"
+    ),
+    "adr0001-false-split-noninferiority": (
+        "analysisRules.nonInferiorityMargins.adr0001FalseSplitRate"
+    ),
     "false-merge-noninferiority": "analysisRules.nonInferiorityMargins.falseMergeRate",
     "predicted-merge-impurity": (
         "analysisRules.mergeSafetyGuardrails.maximumPredictedMergeImpurity"
@@ -186,6 +216,7 @@ REQUIRED_ENDPOINT_FIXED_THRESHOLDS = {
     "split-decision-wilson-lower": 0.95,
     "b-to-c-requested-semantic-parity": 0,
     "c-automatic-quality-noninferiority": 0,
+    "a-to-c-automatic-net-benefit": 0,
     "routing-invariant-violations": 0,
     "nlp-degradation-forbidden-splits": 0,
     "cross-format-parity": 0,
@@ -614,7 +645,19 @@ def require_frozen_rules(rules: dict) -> None:
     if not is_positive_int(bootstrap.get("replicates")):
         raise ValueError("bootstrap replicate count must be a positive frozen integer")
     margins = rules.get("nonInferiorityMargins", {})
-    for name, value in margins.items():
+    required_margins = {
+        "assessmentInstability",
+        "falseMergeRate",
+        "adr0001FalseMergeRate",
+        "adr0001FalseSplitRate",
+    }
+    missing_margins = required_margins - set(margins)
+    if missing_margins:
+        raise ValueError(
+            "non-inferiority margins are missing: " + ", ".join(sorted(missing_margins))
+        )
+    for name in sorted(required_margins):
+        value = margins[name]
         if not is_number(value) or value < 0:
             raise ValueError(f"non-inferiority margin {name} is not frozen")
     comparable = rules.get("comparableCoverageAnalysis")
@@ -661,6 +704,38 @@ def require_frozen_rules(rules: dict) -> None:
     if "usefulResolvedCoverage" not in seen_components \
             or not (seen_components & AUTOMATIC_QUALITY_LEXICAL_METRICS):
         raise ValueError("automatic-quality contract must include coverage and lexical quality")
+    net_benefit = rules.get("architectureNetBenefit")
+    if not isinstance(net_benefit, dict) or net_benefit.get("status") != "frozen":
+        raise ValueError("architecture net-benefit analysis is not frozen")
+    if net_benefit.get("panel") != "ordinaryOccurrence" \
+            or net_benefit.get("contrast") != "A-requested->C-automatic" \
+            or net_benefit.get("aggregation") != (
+                "equal-work-family-macro-with-dependency-group-bootstrap"
+            ):
+        raise ValueError("architecture net-benefit contract is incompatible")
+    net_components = net_benefit.get("components")
+    if not isinstance(net_components, list) or not net_components:
+        raise ValueError("architecture net-benefit has no frozen components")
+    seen_net_components = set()
+    for component in net_components:
+        if not isinstance(component, dict):
+            raise ValueError("architecture net-benefit component is malformed")
+        metric = component.get("metric")
+        if not isinstance(metric, str) or not metric or metric in seen_net_components:
+            raise ValueError("architecture net-benefit metric is missing or duplicated")
+        seen_net_components.add(metric)
+        expected_direction = AUTOMATIC_QUALITY_METRIC_DIRECTIONS.get(metric)
+        if expected_direction is None:
+            raise ValueError(f"architecture net-benefit component {metric} is not executable")
+        if component.get("direction") != expected_direction:
+            raise ValueError(f"architecture net-benefit component {metric} has invalid direction")
+        minimum_benefit = component.get("minimumBenefit")
+        if not is_number(minimum_benefit) or minimum_benefit <= 0:
+            raise ValueError(
+                f"architecture net-benefit component {metric} has no positive frozen benefit"
+            )
+    if not (seen_net_components & AUTOMATIC_QUALITY_LEXICAL_METRICS):
+        raise ValueError("architecture net-benefit must include lexical quality")
     guardrail_scope = rules.get("productGuardrailScope")
     if not isinstance(guardrail_scope, dict):
         raise ValueError("product guardrail scope is missing")
@@ -979,6 +1054,7 @@ def main() -> int:
         "nonInferiorityMargins": rules["nonInferiorityMargins"],
         "comparableCoverageAnalysis": rules["comparableCoverageAnalysis"],
         "automaticQualityNonInferiority": rules["automaticQualityNonInferiority"],
+        "architectureNetBenefit": rules["architectureNetBenefit"],
         "productGuardrailScope": rules["productGuardrailScope"],
         "missingDataPolicy": rules["missingDataPolicy"],
         "stoppingEnrollmentRule": rules["stoppingEnrollmentRule"],

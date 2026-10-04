@@ -40,6 +40,8 @@ NATURAL_ENDPOINT_IDS_BY_PANEL = {
     "representative": {
         "adr0001-b3-precision-benefit",
         "adr0001-b3-recall-benefit",
+        "adr0001-false-merge-noninferiority",
+        "adr0001-false-split-noninferiority",
     },
     "ordinaryOccurrence": {
         "split-decision-precision",
@@ -51,6 +53,7 @@ NATURAL_ENDPOINT_IDS_BY_PANEL = {
         "correct-output-yield-loss",
         "direct-evidence-burden",
         "c-automatic-quality-noninferiority",
+        "a-to-c-automatic-net-benefit",
     },
 }
 HIGHER_IS_BETTER_METRICS = {
@@ -1248,7 +1251,8 @@ def join_metrics(run_evidence: dict[str, dict[str, dict]], run_id: str) -> dict:
 
 
 def is_number(value: object) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and math.isfinite(float(value))
 
 
 def combine_gate_statuses(statuses: list[str]) -> str:
@@ -1344,6 +1348,27 @@ def bootstrap_interval(
     if not is_number(interval.get("lowerBound")) or not is_number(interval.get("upperBound")):
         return None, f"{metric} bootstrap interval bounds are invalid"
     return interval, None
+
+
+def bootstrap_component_status(
+    interval: dict | None,
+    direction: str,
+    threshold: float,
+    semantics: str,
+) -> str:
+    if interval is None:
+        return "inconclusive"
+    if semantics == "noninferiority":
+        if direction == "higher-is-better":
+            return "pass" if float(interval["lowerBound"]) >= -threshold else "fail"
+        if direction == "lower-is-better":
+            return "pass" if float(interval["upperBound"]) <= threshold else "fail"
+    elif semantics == "benefit":
+        if direction == "higher-is-better":
+            return "pass" if float(interval["lowerBound"]) >= threshold else "fail"
+        if direction == "lower-is-better":
+            return "pass" if float(interval["upperBound"]) <= -threshold else "fail"
+    raise ValueError(f"unsupported bootstrap component semantics: {semantics}/{direction}")
 
 
 def split_support_reasons(
@@ -1527,6 +1552,36 @@ def representative_gate_results(
                     "comparable": coverage_comparable,
                 },
                 reasons=reasons,
+            )
+        )
+    for endpoint_id, metric in (
+        ("adr0001-false-merge-noninferiority", "falseMergePairRate"),
+        ("adr0001-false-split-noninferiority", "falseSplitPairRate"),
+    ):
+        contract = contracts[endpoint_id]
+        margin = rule_threshold(rules, contract["thresholdSource"])
+        if not is_number(margin):
+            raise ValueError(f"{endpoint_id}: safety margin is not frozen")
+        interval, reason = bootstrap_interval(
+            comparison,
+            metric,
+            expected_replicates,
+        )
+        status = (
+            "inconclusive"
+            if interval is None
+            else "pass"
+            if float(interval["upperBound"]) <= float(margin)
+            else "fail"
+        )
+        results.append(
+            gate_result(
+                contract,
+                status,
+                threshold_value=margin,
+                value=comparison["pointDeltas"].get(metric),
+                confidenceInterval=interval,
+                reasons=[reason] if reason else [],
             )
         )
     return results
@@ -1800,20 +1855,12 @@ def ordinary_gate_results(
             raise ValueError(f"automatic-quality direction is incompatible for {metric}")
         interval, reason = bootstrap_interval(comparison, metric, expected_replicates)
         delta = comparison["pointDeltas"].get(metric)
-        if interval is None:
-            status = "inconclusive"
-        elif direction == "higher-is-better":
-            status = (
-                "pass"
-                if float(interval["lowerBound"]) >= -float(margin)
-                else "fail"
-            )
-        else:
-            status = (
-                "pass"
-                if float(interval["upperBound"]) <= float(margin)
-                else "fail"
-            )
+        status = bootstrap_component_status(
+            interval,
+            direction,
+            float(margin),
+            "noninferiority",
+        )
         component_results.append(
             {
                 "metric": metric,
@@ -1839,6 +1886,65 @@ def ordinary_gate_results(
             componentResults=component_results,
             inconclusiveComponentCount=sum(
                 row["status"] == "inconclusive" for row in component_results
+            ),
+        )
+    )
+
+    contract = contracts["a-to-c-automatic-net-benefit"]
+    net_benefit = rules.get("architectureNetBenefit", {})
+    if net_benefit.get("status") != "frozen":
+        raise ValueError("architecture net-benefit analysis is not frozen")
+    comparison = report["pairedDeltas"]["A-requested->C-automatic"][
+        "dependencyGroupPrimary"
+    ]
+    net_component_results = []
+    for component in net_benefit.get("components", []):
+        metric = component.get("metric")
+        direction = component.get("direction")
+        minimum_benefit = component.get("minimumBenefit")
+        if metric not in BOOTSTRAP_METRICS \
+                or not is_number(minimum_benefit) \
+                or float(minimum_benefit) <= 0:
+            raise ValueError(f"unsupported frozen architecture net-benefit component: {metric}")
+        expected_direction = (
+            "higher-is-better"
+            if metric in HIGHER_IS_BETTER_METRICS
+            else "lower-is-better"
+        )
+        if direction != expected_direction:
+            raise ValueError(f"architecture net-benefit direction is incompatible for {metric}")
+        interval, reason = bootstrap_interval(comparison, metric, expected_replicates)
+        delta = comparison["pointDeltas"].get(metric)
+        status = bootstrap_component_status(
+            interval,
+            direction,
+            float(minimum_benefit),
+            "benefit",
+        )
+        net_component_results.append(
+            {
+                "metric": metric,
+                "direction": direction,
+                "minimumBenefit": minimum_benefit,
+                "status": status,
+                "value": delta,
+                "confidenceInterval": interval,
+                "reasons": [reason] if reason else [],
+            }
+        )
+    if not net_component_results:
+        raise ValueError("architecture net-benefit has no frozen components")
+    net_status = combine_gate_statuses(
+        [row["status"] for row in net_component_results]
+    )
+    results.append(
+        gate_result(
+            contract,
+            net_status,
+            value=sum(row["status"] == "fail" for row in net_component_results),
+            componentResults=net_component_results,
+            inconclusiveComponentCount=sum(
+                row["status"] == "inconclusive" for row in net_component_results
             ),
         )
     )
@@ -2518,9 +2624,39 @@ def self_test() -> None:
             ("adr0001-b3-recall-benefit", "b3RecallAtComparableUsefulCoverage"),
         )
     }
+    representative_contracts.update({
+        "adr0001-false-merge-noninferiority": {
+            "endpointID": "adr0001-false-merge-noninferiority",
+            "evidenceKind": "naturalBookCheckpointAnalysis",
+            "panel": "representative",
+            "contrast": "A-requested->B-requested",
+            "metric": "falseMergePairRateDelta",
+            "direction": "lower-is-better",
+            "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+            "requiredForRelease": True,
+            "thresholdValue": None,
+            "thresholdSource": "analysisRules.nonInferiorityMargins.adr0001FalseMergeRate",
+        },
+        "adr0001-false-split-noninferiority": {
+            "endpointID": "adr0001-false-split-noninferiority",
+            "evidenceKind": "naturalBookCheckpointAnalysis",
+            "panel": "representative",
+            "contrast": "A-requested->B-requested",
+            "metric": "falseSplitPairRateDelta",
+            "direction": "lower-is-better",
+            "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+            "requiredForRelease": True,
+            "thresholdValue": None,
+            "thresholdSource": "analysisRules.nonInferiorityMargins.adr0001FalseSplitRate",
+        },
+    })
     representative_freeze = {"releaseEndpointContracts": representative_contracts}
     representative_rules = {
         "bootstrap": {"replicates": 50},
+        "nonInferiorityMargins": {
+            "adr0001FalseMergeRate": 0.01,
+            "adr0001FalseSplitRate": 0.01,
+        },
         "comparableCoverageAnalysis": {
             "status": "frozen",
             "maximumAbsoluteCoverageDifference": 0.05,
@@ -2534,6 +2670,8 @@ def self_test() -> None:
                         "usefulResolvedCoverage": 0.01,
                         "b3Precision": 0.03,
                         "b3Recall": 0.04,
+                        "falseMergePairRate": -0.02,
+                        "falseSplitPairRate": -0.02,
                     },
                     "bootstrap": {
                         "status": "complete",
@@ -2546,6 +2684,16 @@ def self_test() -> None:
                             "b3Recall": {
                                 "lowerBound": 0.02,
                                 "upperBound": 0.06,
+                                "replicateCount": 50,
+                            },
+                            "falseMergePairRate": {
+                                "lowerBound": -0.04,
+                                "upperBound": -0.01,
+                                "replicateCount": 50,
+                            },
+                            "falseSplitPairRate": {
+                                "lowerBound": -0.03,
+                                "upperBound": 0.0,
                                 "replicateCount": 50,
                             },
                         },
@@ -2569,7 +2717,15 @@ def self_test() -> None:
         representative_rules,
         representative_freeze,
     )
-    if any(gate["status"] != "inconclusive" for gate in incomparable_gates):
+    incomparable_b3_gates = [
+        gate
+        for gate in incomparable_gates
+        if gate["gateID"] in {
+            "adr0001-b3-precision-benefit",
+            "adr0001-b3-recall-benefit",
+        }
+    ]
+    if any(gate["status"] != "inconclusive" for gate in incomparable_b3_gates):
         raise AssertionError("out-of-band coverage did not make B3 benefit inconclusive")
     representative_report["pairedDeltas"]["A-requested->B-requested"][
         "dependencyGroupPrimary"
@@ -2589,6 +2745,34 @@ def self_test() -> None:
     )
     if precision_gate["status"] != "inconclusive":
         raise AssertionError("incomplete bootstrap replicates were silently accepted")
+    if bootstrap_component_status(
+        {"lowerBound": -0.005, "upperBound": 0.005},
+        "higher-is-better",
+        0.01,
+        "noninferiority",
+    ) != "pass":
+        raise AssertionError("higher-is-better non-inferiority interval semantics changed")
+    if bootstrap_component_status(
+        {"lowerBound": 0.02, "upperBound": 0.04},
+        "higher-is-better",
+        0.01,
+        "benefit",
+    ) != "pass":
+        raise AssertionError("higher-is-better net-benefit interval semantics changed")
+    if bootstrap_component_status(
+        {"lowerBound": -0.04, "upperBound": -0.02},
+        "lower-is-better",
+        0.01,
+        "benefit",
+    ) != "pass":
+        raise AssertionError("lower-is-better net-benefit interval semantics changed")
+    if bootstrap_component_status(
+        {"lowerBound": -0.005, "upperBound": 0.02},
+        "lower-is-better",
+        0.01,
+        "noninferiority",
+    ) != "fail":
+        raise AssertionError("lower-is-better non-inferiority failure semantics changed")
     print("representative-book checkpoint analyzer self-test passed")
 
 

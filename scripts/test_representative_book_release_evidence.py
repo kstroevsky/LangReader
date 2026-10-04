@@ -246,6 +246,8 @@ def produced_natural_representative_evidence() -> dict:
                         "usefulResolvedCoverage": 0.01,
                         "b3Precision": 0.03,
                         "b3Recall": 0.04,
+                        "falseMergePairRate": -0.02,
+                        "falseSplitPairRate": -0.02,
                     },
                     "bootstrap": {
                         "status": "complete",
@@ -260,6 +262,16 @@ def produced_natural_representative_evidence() -> dict:
                                 "upperBound": 0.06,
                                 "replicateCount": FREEZE["bootstrapReplicates"],
                             },
+                            "falseMergePairRate": {
+                                "lowerBound": -0.04,
+                                "upperBound": -0.01,
+                                "replicateCount": FREEZE["bootstrapReplicates"],
+                            },
+                            "falseSplitPairRate": {
+                                "lowerBound": -0.03,
+                                "upperBound": 0.0,
+                                "replicateCount": FREEZE["bootstrapReplicates"],
+                            },
                         },
                     },
                 }
@@ -268,6 +280,10 @@ def produced_natural_representative_evidence() -> dict:
     }
     rules = {
         "bootstrap": {"replicates": FREEZE["bootstrapReplicates"]},
+        "nonInferiorityMargins": {
+            "adr0001FalseMergeRate": 0.01,
+            "adr0001FalseSplitRate": 0.01,
+        },
         "comparableCoverageAnalysis": {
             "status": "frozen",
             "maximumAbsoluteCoverageDifference": 0.05,

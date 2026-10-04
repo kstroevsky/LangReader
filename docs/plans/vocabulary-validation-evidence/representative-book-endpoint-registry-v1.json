@@ -26,6 +26,30 @@
       "requiredForRelease": true
     },
     {
+      "endpointID": "adr0001-false-merge-noninferiority",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
+      "panel": "representative",
+      "contrast": "A-requested->B-requested",
+      "metric": "falseMergePairRateDelta",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "thresholdSource": "analysisRules.nonInferiorityMargins.adr0001FalseMergeRate",
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "adr0001-false-split-noninferiority",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
+      "panel": "representative",
+      "contrast": "A-requested->B-requested",
+      "metric": "falseSplitPairRateDelta",
+      "direction": "lower-is-better",
+      "thresholdValue": null,
+      "thresholdSource": "analysisRules.nonInferiorityMargins.adr0001FalseSplitRate",
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
       "endpointID": "adr0001-assessment-instability",
       "evidenceKind": "assessmentConsequences",
       "panel": "ordinaryOccurrence",
@@ -147,6 +171,17 @@
       "panel": "ordinaryOccurrence",
       "contrast": "B-requested->C-automatic",
       "metric": "integratedLexicalQualityViolationCount",
+      "direction": "lower-is-better",
+      "thresholdValue": 0,
+      "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+      "requiredForRelease": true
+    },
+    {
+      "endpointID": "a-to-c-automatic-net-benefit",
+      "evidenceKind": "naturalBookCheckpointAnalysis",
+      "panel": "ordinaryOccurrence",
+      "contrast": "A-requested->C-automatic",
+      "metric": "integratedNetBenefitViolationCount",
       "direction": "lower-is-better",
       "thresholdValue": 0,
       "confidenceMethod": "dependency-group-bootstrap-95-two-sided",

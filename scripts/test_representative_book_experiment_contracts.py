@@ -117,6 +117,19 @@ def frozen_analysis_contracts() -> dict:
                 },
             ],
         },
+        "architectureNetBenefit": {
+            "status": "frozen",
+            "panel": "ordinaryOccurrence",
+            "contrast": "A-requested->C-automatic",
+            "aggregation": "equal-work-family-macro-with-dependency-group-bootstrap",
+            "components": [
+                {
+                    "metric": "b3F1",
+                    "direction": "higher-is-better",
+                    "minimumBenefit": 0.01,
+                },
+            ],
+        },
         "productGuardrailScope": {
             "candidateRunIDs": PRODUCT_GUARDRAIL_RUN_IDS,
             "correctOutputYieldLossContrasts": CORRECT_YIELD_LOSS_CONTRASTS,
@@ -272,6 +285,8 @@ def test_frozen_rule_prerequisites() -> None:
         "nonInferiorityMargins": {
             "assessmentInstability": 0.01,
             "falseMergeRate": 0.01,
+            "adr0001FalseMergeRate": 0.01,
+            "adr0001FalseSplitRate": 0.01,
         },
         "plannedStratification": ["language"],
         "missingDataPolicy": {"fixedDenominator": True},
@@ -322,6 +337,20 @@ def test_frozen_rule_prerequisites() -> None:
     expect_error(
         lambda: require_frozen_rules(no_lexical_component),
         "coverage and lexical quality",
+    )
+    zero_net_benefit = copy.deepcopy(rules)
+    zero_net_benefit["architectureNetBenefit"]["components"][0]["minimumBenefit"] = 0
+    expect_error(
+        lambda: require_frozen_rules(zero_net_benefit),
+        "no positive frozen benefit",
+    )
+    wrong_net_direction = copy.deepcopy(rules)
+    wrong_net_direction["architectureNetBenefit"]["components"][0][
+        "direction"
+    ] = "lower-is-better"
+    expect_error(
+        lambda: require_frozen_rules(wrong_net_direction),
+        "invalid direction",
     )
     rules["splitAdequacy"]["minimumEvaluableEventsPerLanguage"] = None
     expect_error(lambda: require_frozen_rules(rules), "minimumEvaluableEventsPerLanguage")
@@ -893,6 +922,8 @@ def test_confirmatory_freeze_cli() -> None:
         "nonInferiorityMargins": {
             "assessmentInstability": 0.01,
             "falseMergeRate": 0.01,
+            "adr0001FalseMergeRate": 0.01,
+            "adr0001FalseSplitRate": 0.01,
         },
         "plannedStratification": ["language"],
         "missingDataPolicy": {"fixedDenominator": True},
