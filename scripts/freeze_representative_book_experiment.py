@@ -113,6 +113,8 @@ def require_frozen_scenario_registry(
         if kind in by_kind:
             raise ValueError(f"duplicate scenario suite for {kind}")
         by_kind[kind] = suite
+        if not isinstance(suite.get("gateID"), str) or not suite["gateID"].strip():
+            raise ValueError(f"scenario suite {kind} has no frozen gateID")
         if not is_positive_int(suite.get("minimumExercisedOpportunities")):
             raise ValueError(f"scenario suite {kind} has no frozen opportunity minimum")
         producer = suite.get("producer")
@@ -127,6 +129,14 @@ def require_frozen_scenario_registry(
                 raise ValueError(f"scenario suite {kind} check {index} is malformed")
             if not isinstance(check.get("checkID"), str) or not check["checkID"].strip():
                 raise ValueError(f"scenario suite {kind} check {index} has no checkID")
+            command = check.get("command")
+            if not isinstance(command, list) or not command \
+                    or any(not isinstance(value, str) or not value for value in command):
+                raise ValueError(f"scenario suite {kind} check {check['checkID']} has no command")
+            if not is_positive_int(check.get("opportunityCount")):
+                raise ValueError(
+                    f"scenario suite {kind} check {check['checkID']} has no opportunity count"
+                )
             require_hashed_artifact(
                 repo_root,
                 check,

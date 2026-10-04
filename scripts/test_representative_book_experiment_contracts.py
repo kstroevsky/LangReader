@@ -16,6 +16,7 @@ from freeze_representative_book_experiment import (
     REQUIRED_SCENARIO_EVIDENCE,
     require_frozen_endpoint_registry,
     require_frozen_execution_prerequisites,
+    require_frozen_scenario_registry,
     require_frozen_rules,
 )
 from representative_book_annotation_contract import resolve_occurrence_annotation
@@ -287,9 +288,15 @@ def test_execution_prerequisite_freeze_contract() -> None:
             "suites": [
                 {
                     "evidenceKind": kind,
+                    "gateID": f"{kind}-gate",
                     "minimumExercisedOpportunities": 1,
                     "producer": producer,
-                    "checks": [{**check, "checkID": f"{kind}-check"}],
+                    "checks": [{
+                        **check,
+                        "checkID": f"{kind}-check",
+                        "command": ["true"],
+                        "opportunityCount": 1,
+                    }],
                 }
                 for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
             ],
@@ -357,6 +364,28 @@ def test_execution_prerequisite_freeze_contract() -> None:
         )
         assert result["scenarioSuiteRegistrySHA256"] == hashlib.sha256(suite_bytes).hexdigest()
 
+        malformed_command = json.loads(json.dumps(suites))
+        malformed_command["suites"][0]["checks"][0]["command"] = []
+        expect_error(
+            lambda: require_frozen_scenario_registry(
+                malformed_command,
+                repo,
+                "self-test",
+            ),
+            "has no command",
+        )
+
+        missing_opportunity_count = json.loads(json.dumps(suites))
+        del missing_opportunity_count["suites"][0]["checks"][0]["opportunityCount"]
+        expect_error(
+            lambda: require_frozen_scenario_registry(
+                missing_opportunity_count,
+                repo,
+                "self-test",
+            ),
+            "has no opportunity count",
+        )
+
         prerequisites["privateEvidenceArchive"]["accessVerified"] = False
         expect_error(
             lambda: require_frozen_execution_prerequisites(
@@ -366,6 +395,100 @@ def test_execution_prerequisite_freeze_contract() -> None:
             ),
             "archive access",
         )
+
+
+def test_invariant_suite_runner_contract() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    runner_path = repo / "scripts/run_representative_book_invariant_suite.py"
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        check_path = directory / "check.py"
+        check_path.write_text("raise SystemExit(0)\n", encoding="utf-8")
+
+        def reference(path: Path) -> dict:
+            return {
+                "path": str(path),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+
+        suites = {
+            "schemaVersion": 1,
+            "status": "frozen",
+            "protocolVersion": "self-test",
+            "suites": [
+                {
+                    "evidenceKind": kind,
+                    "gateID": f"{kind}-gate",
+                    "minimumExercisedOpportunities": 2,
+                    "producer": reference(runner_path),
+                    "checks": [
+                        {
+                            **reference(check_path),
+                            "checkID": f"{kind}-check",
+                            "command": [sys.executable, str(check_path)],
+                            "opportunityCount": 2,
+                        }
+                    ],
+                }
+                for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
+            ],
+        }
+        registry_path = directory / "scenario-registry.json"
+        registry_path.write_text(
+            json.dumps(suites, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        freeze = {
+            "status": "frozen",
+            "protocolVersion": "self-test",
+            "checkpoints": CHECKPOINTS,
+            "scenarioSuiteRegistrySHA256": hashlib.sha256(
+                registry_path.read_bytes()
+            ).hexdigest(),
+        }
+        freeze_path = directory / "freeze.json"
+        freeze_path.write_text(json.dumps(freeze), encoding="utf-8")
+        output_path = directory / "routing-evidence.json"
+        command = [
+            sys.executable,
+            str(runner_path),
+            "--freeze",
+            str(freeze_path),
+            "--registry",
+            str(registry_path),
+            "--evidence-kind",
+            "languageRoutingInvariants",
+            "--output",
+            str(output_path),
+        ]
+        completed = subprocess.run(
+            command,
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert completed.returncode == 0, completed.stderr
+        evidence = json.loads(output_path.read_text(encoding="utf-8"))
+        assert evidence["status"] == "pass"
+        assert evidence["exercisedOpportunityCount"] == 2
+        assert evidence["scenarioSuiteRegistrySHA256"] == freeze[
+            "scenarioSuiteRegistrySHA256"
+        ]
+
+        registry_path.write_text(
+            json.dumps({**suites, "tampered": True}, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        tampered = subprocess.run(
+            command,
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert tampered.returncode != 0
+        assert "scenario registry does not match" in tampered.stderr
 
 
 def test_confirmatory_bundle_panel_binding() -> None:
@@ -560,12 +683,15 @@ def test_confirmatory_freeze_cli() -> None:
             "suites": [
                 {
                     "evidenceKind": kind,
+                    "gateID": f"{kind}-gate",
                     "minimumExercisedOpportunities": 1,
                     "producer": reference(producer_path),
                     "checks": [
                         {
                             **reference(check_path),
                             "checkID": f"{kind}-check",
+                            "command": ["true"],
+                            "opportunityCount": 1,
                         }
                     ],
                 }
@@ -679,6 +805,7 @@ def main() -> None:
     test_gold_freeze_contract()
     test_frozen_rule_prerequisites()
     test_execution_prerequisite_freeze_contract()
+    test_invariant_suite_runner_contract()
     test_confirmatory_bundle_panel_binding()
     test_confirmatory_freeze_cli()
     print("representative-book experiment contract tests passed")
