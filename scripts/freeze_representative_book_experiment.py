@@ -40,6 +40,21 @@ REQUIRED_ENDPOINT_IDS = {
     "performance-budget",
 }
 
+REQUIRED_RUN_CONFIGURATIONS = [
+    "A-requested",
+    "B-requested",
+    "C-requested",
+    "C-automatic",
+]
+
+REQUIRED_SCENARIO_EVIDENCE = {
+    "assessmentConsequences",
+    "languageRoutingInvariants",
+    "lexicalReconcilerNLPDegradation",
+    "controlledCrossFormatParity",
+    "performance",
+}
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -56,6 +71,177 @@ def is_number(value: object) -> bool:
 
 def is_positive_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def resolve_artifact_path(repo_root: Path, raw_path: object) -> Path:
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError("frozen artifact reference is missing a path")
+    path = Path(raw_path)
+    return path if path.is_absolute() else repo_root / path
+
+
+def require_hashed_artifact(repo_root: Path, value: dict, label: str) -> Path:
+    path = resolve_artifact_path(repo_root, value.get("path"))
+    expected_sha = value.get("sha256")
+    if not isinstance(expected_sha, str) or len(expected_sha) != 64:
+        raise ValueError(f"{label} is missing a frozen SHA-256")
+    if not path.is_file():
+        raise ValueError(f"{label} does not exist: {path}")
+    actual_sha = sha256_file(path)
+    if actual_sha != expected_sha:
+        raise ValueError(f"{label} SHA-256 mismatch")
+    return path
+
+
+def require_frozen_scenario_registry(
+    registry: dict,
+    repo_root: Path,
+    protocol_version: object,
+) -> None:
+    if registry.get("schemaVersion") != 1 or registry.get("status") != "frozen":
+        raise ValueError("scenario suite registry is not frozen")
+    if registry.get("protocolVersion") != protocol_version:
+        raise ValueError("scenario suite registry targets a different protocol")
+    suites = registry.get("suites")
+    if not isinstance(suites, list) or not suites:
+        raise ValueError("scenario suite registry has no suites")
+    by_kind: dict[str, dict] = {}
+    for suite in suites:
+        kind = suite.get("evidenceKind")
+        if not isinstance(kind, str) or not kind:
+            raise ValueError("scenario suite is missing evidenceKind")
+        if kind in by_kind:
+            raise ValueError(f"duplicate scenario suite for {kind}")
+        by_kind[kind] = suite
+        if not is_positive_int(suite.get("minimumExercisedOpportunities")):
+            raise ValueError(f"scenario suite {kind} has no frozen opportunity minimum")
+        producer = suite.get("producer")
+        if not isinstance(producer, dict):
+            raise ValueError(f"scenario suite {kind} has no evidence producer")
+        require_hashed_artifact(repo_root, producer, f"scenario suite {kind} producer")
+        checks = suite.get("checks")
+        if not isinstance(checks, list) or not checks:
+            raise ValueError(f"scenario suite {kind} has no frozen checks")
+        for index, check in enumerate(checks):
+            if not isinstance(check, dict):
+                raise ValueError(f"scenario suite {kind} check {index} is malformed")
+            if not isinstance(check.get("checkID"), str) or not check["checkID"].strip():
+                raise ValueError(f"scenario suite {kind} check {index} has no checkID")
+            require_hashed_artifact(
+                repo_root,
+                check,
+                f"scenario suite {kind} check {check['checkID']}",
+            )
+    missing = REQUIRED_SCENARIO_EVIDENCE - set(by_kind)
+    if missing:
+        raise ValueError(
+            "scenario suite registry is missing required evidence kinds: "
+            + ", ".join(sorted(missing))
+        )
+
+
+def require_frozen_execution_prerequisites(
+    prerequisites: dict,
+    repo_root: Path,
+    protocol_version: object,
+) -> dict:
+    if prerequisites.get("schemaVersion") != 1 or prerequisites.get("status") != "frozen":
+        raise ValueError("execution prerequisites are not frozen")
+    if prerequisites.get("protocolVersion") != protocol_version:
+        raise ValueError("execution prerequisites target a different protocol")
+
+    panels = prerequisites.get("panelModeInventory")
+    if not isinstance(panels, dict):
+        raise ValueError("execution prerequisites are missing panel/mode inventory")
+    for panel in ("ordinaryOccurrence", "representative"):
+        if panels.get(panel) != REQUIRED_RUN_CONFIGURATIONS:
+            raise ValueError(f"execution prerequisites have incomplete run modes for {panel}")
+
+    dependency = prerequisites.get("dependencyGrouping", {})
+    if dependency.get("manifestField") != "dependencyGroupID" \
+            or dependency.get("metadataReviewCompleted") is not True:
+        raise ValueError("dependency-group mapping has not completed metadata review")
+
+    runtime = prerequisites.get("runtime", {})
+    for field in (
+        "macOSVersion",
+        "buildNumber",
+        "machineArchitecture",
+        "xcodeVersion",
+        "swiftVersion",
+        "locale",
+        "buildConfiguration",
+        "networkPolicy",
+    ):
+        if not isinstance(runtime.get(field), str) or not runtime[field].strip():
+            raise ValueError(f"runtime prerequisite {field} is not frozen")
+
+    resources = prerequisites.get("resources", {})
+    for collection_name in ("resourceSnapshots", "extractionImplementations"):
+        artifacts = resources.get(collection_name)
+        if not isinstance(artifacts, list) or not artifacts:
+            raise ValueError(f"execution prerequisites have no {collection_name}")
+        for index, artifact in enumerate(artifacts):
+            if not isinstance(artifact, dict):
+                raise ValueError(f"{collection_name} entry {index} is malformed")
+            require_hashed_artifact(
+                repo_root,
+                artifact,
+                f"{collection_name} entry {artifact.get('name', index)}",
+            )
+
+    scenario_reference = prerequisites.get("scenarioSuiteRegistry")
+    if not isinstance(scenario_reference, dict):
+        raise ValueError("execution prerequisites have no scenario suite registry")
+    scenario_path = require_hashed_artifact(
+        repo_root,
+        scenario_reference,
+        "scenario suite registry",
+    )
+    scenario_registry = json.loads(scenario_path.read_text(encoding="utf-8"))
+    require_frozen_scenario_registry(scenario_registry, repo_root, protocol_version)
+
+    performance = prerequisites.get("performance", {})
+    if not is_positive_int(performance.get("repetitions")):
+        raise ValueError("performance repetitions are not frozen")
+    if not isinstance(performance.get("runOrder"), list) or not performance["runOrder"]:
+        raise ValueError("performance run order is not frozen")
+    if not isinstance(performance.get("coldWarmPolicy"), str) or not performance["coldWarmPolicy"].strip():
+        raise ValueError("performance cold/warm policy is not frozen")
+    budgets = performance.get("budgets")
+    if not isinstance(budgets, dict) or not budgets:
+        raise ValueError("performance budgets are not frozen")
+    for name, value in budgets.items():
+        if not is_number(value) or value < 0:
+            raise ValueError(f"performance budget {name} is not frozen")
+
+    release = prerequisites.get("releaseDecision", {})
+    for field in ("owner", "independentReviewer", "decisionRecordLocation"):
+        if not isinstance(release.get(field), str) or not release[field].strip():
+            raise ValueError(f"release-decision {field} is not frozen")
+
+    archive = prerequisites.get("privateEvidenceArchive", {})
+    if archive.get("accessVerified") is not True:
+        raise ValueError("private evidence archive access has not been verified")
+    for field in ("location", "retentionPolicy"):
+        if not isinstance(archive.get(field), str) or not archive[field].strip():
+            raise ValueError(f"private evidence archive {field} is not frozen")
+
+    reservations = prerequisites.get("reservationBoundaries")
+    if not isinstance(reservations, list) or not reservations:
+        raise ValueError("reservation boundaries are not frozen")
+    for reservation in reservations:
+        if not isinstance(reservation, dict) or not isinstance(reservation.get("reservationID"), str):
+            raise ValueError("reservation boundary entry is malformed")
+        if reservation.get("consumedByRepresentativeBookExperiment") is not False:
+            raise ValueError(
+                f"reservation {reservation.get('reservationID')} has been consumed or is unspecified"
+            )
+
+    return {
+        "scenarioSuiteRegistrySHA256": sha256_file(scenario_path),
+        "scenarioSuiteRegistryPath": prerequisites["scenarioSuiteRegistry"]["path"],
+    }
 
 
 def require_frozen_rules(rules: dict) -> None:
@@ -160,6 +346,7 @@ def main() -> int:
     parser.add_argument("--analysis-rules", type=Path, required=True)
     parser.add_argument("--endpoint-registry", type=Path, required=True)
     parser.add_argument("--sampling-amendment", type=Path, required=True)
+    parser.add_argument("--execution-prerequisites", type=Path, required=True)
     parser.add_argument(
         "--analysis-code",
         type=Path,
@@ -184,6 +371,10 @@ def main() -> int:
     rules = json.loads(args.analysis_rules.read_text(encoding="utf-8"))
     endpoint_registry = json.loads(args.endpoint_registry.read_text(encoding="utf-8"))
     sampling_amendment = json.loads(args.sampling_amendment.read_text(encoding="utf-8"))
+    execution_prerequisites = json.loads(
+        args.execution_prerequisites.read_text(encoding="utf-8")
+    )
+    repo_root = Path(__file__).resolve().parents[1]
     require_frozen_rules(rules)
     require_frozen_endpoint_registry(endpoint_registry)
     if endpoint_registry.get("protocolVersion") != corpus.get("protocolVersion"):
@@ -194,6 +385,11 @@ def main() -> int:
         raise ValueError("sampling/protocol amendment does not authorize confirmatory execution")
     if sampling_amendment.get("protocolVersion") != corpus.get("protocolVersion"):
         raise ValueError("sampling/protocol amendment targets a different protocol")
+    prerequisite_hashes = require_frozen_execution_prerequisites(
+        execution_prerequisites,
+        repo_root,
+        corpus.get("protocolVersion"),
+    )
 
     gold_by_panel: dict[str, tuple[Path, dict]] = {}
     for path, gold in gold_entries:
@@ -241,6 +437,15 @@ def main() -> int:
     }
     if holdout_documents != corpus_confirmatory:
         raise ValueError("holdout document set differs from the frozen confirmatory corpus")
+    confirmatory_rows = [
+        row for row in corpus.get("documents", []) if row.get("dataRole") == "confirmatory"
+    ]
+    if any(
+        not isinstance(row.get("dependencyGroupID"), str)
+        or not row["dependencyGroupID"].strip()
+        for row in confirmatory_rows
+    ):
+        raise ValueError("confirmatory corpus has documents without dependencyGroupID")
     for panel, (_, gold) in gold_by_panel.items():
         expected_policy = expected_sampling_policies[panel]
         gold_documents = {
@@ -311,6 +516,8 @@ def main() -> int:
         "analysisRulesSHA256": sha256_file(args.analysis_rules),
         "endpointRegistrySHA256": sha256_file(args.endpoint_registry),
         "samplingAmendmentSHA256": sha256_file(args.sampling_amendment),
+        "executionPrerequisitesSHA256": sha256_file(args.execution_prerequisites),
+        **prerequisite_hashes,
         "analysisCodeSHA256": sha256_file(args.analysis_code),
         "releaseAggregatorCodeSHA256": sha256_file(args.release_aggregator_code),
         "checkpointExportHarnessSHA256": {
@@ -329,6 +536,13 @@ def main() -> int:
         "stoppingEnrollmentRule": rules["stoppingEnrollmentRule"],
         "retryPolicy": rules["retryPolicy"],
         "requiredConfirmatoryChecks": rules.get("requiredConfirmatoryChecks", []),
+        "panelModeInventory": execution_prerequisites["panelModeInventory"],
+        "runtime": execution_prerequisites["runtime"],
+        "resources": execution_prerequisites["resources"],
+        "performance": execution_prerequisites["performance"],
+        "releaseDecision": execution_prerequisites["releaseDecision"],
+        "privateEvidenceArchive": execution_prerequisites["privateEvidenceArchive"],
+        "reservationBoundaries": execution_prerequisites["reservationBoundaries"],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")

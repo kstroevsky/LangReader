@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,10 @@ from build_representative_book_gold_manifest import build_gold_manifest
 from freeze_representative_book_experiment import (
     REQUIRED_CONFIRMATORY_CHECKS,
     REQUIRED_ENDPOINT_IDS,
+    REQUIRED_RUN_CONFIGURATIONS,
+    REQUIRED_SCENARIO_EVIDENCE,
     require_frozen_endpoint_registry,
+    require_frozen_execution_prerequisites,
     require_frozen_rules,
 )
 from representative_book_annotation_contract import resolve_occurrence_annotation
@@ -258,6 +262,112 @@ def test_frozen_rule_prerequisites() -> None:
     )
 
 
+def test_execution_prerequisite_freeze_contract() -> None:
+    repo = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+
+        def artifact(name: str, contents: bytes) -> dict:
+            path = directory / name
+            path.write_bytes(contents)
+            return {
+                "name": name,
+                "path": str(path),
+                "sha256": hashlib.sha256(contents).hexdigest(),
+            }
+
+        producer = artifact("producer.py", b"producer\n")
+        check = artifact("check.swift", b"check\n")
+        resource = artifact("resource.bin", b"resource\n")
+        extraction = artifact("extraction.swift", b"extraction\n")
+        suites = {
+            "schemaVersion": 1,
+            "status": "frozen",
+            "protocolVersion": "self-test",
+            "suites": [
+                {
+                    "evidenceKind": kind,
+                    "minimumExercisedOpportunities": 1,
+                    "producer": producer,
+                    "checks": [{**check, "checkID": f"{kind}-check"}],
+                }
+                for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
+            ],
+        }
+        suite_path = directory / "scenario-registry.json"
+        suite_bytes = (json.dumps(suites, sort_keys=True) + "\n").encode()
+        suite_path.write_bytes(suite_bytes)
+        prerequisites = {
+            "schemaVersion": 1,
+            "status": "frozen",
+            "protocolVersion": "self-test",
+            "panelModeInventory": {
+                "ordinaryOccurrence": REQUIRED_RUN_CONFIGURATIONS,
+                "representative": REQUIRED_RUN_CONFIGURATIONS,
+            },
+            "dependencyGrouping": {
+                "manifestField": "dependencyGroupID",
+                "metadataReviewCompleted": True,
+            },
+            "runtime": {
+                "macOSVersion": "test",
+                "buildNumber": "test",
+                "machineArchitecture": "arm64",
+                "xcodeVersion": "test",
+                "swiftVersion": "6",
+                "locale": "en_US_POSIX",
+                "buildConfiguration": "release",
+                "networkPolicy": "offline",
+            },
+            "resources": {
+                "resourceSnapshots": [resource],
+                "extractionImplementations": [extraction],
+            },
+            "scenarioSuiteRegistry": {
+                "path": str(suite_path),
+                "sha256": hashlib.sha256(suite_bytes).hexdigest(),
+            },
+            "performance": {
+                "repetitions": 3,
+                "runOrder": ["cold", "warm"],
+                "coldWarmPolicy": "discard one warmup then measure",
+                "budgets": {"preparationMedianMS": 1000.0},
+            },
+            "releaseDecision": {
+                "owner": "release-owner",
+                "independentReviewer": "reviewer",
+                "decisionRecordLocation": "private/decision.json",
+            },
+            "privateEvidenceArchive": {
+                "location": "private/archive",
+                "retentionPolicy": "retain through review",
+                "accessVerified": True,
+            },
+            "reservationBoundaries": [
+                {
+                    "reservationID": "reservation-v18",
+                    "consumedByRepresentativeBookExperiment": False,
+                }
+            ],
+        }
+        result = require_frozen_execution_prerequisites(
+            prerequisites,
+            repo,
+            "self-test",
+        )
+        assert result["scenarioSuiteRegistrySHA256"] == hashlib.sha256(suite_bytes).hexdigest()
+
+        prerequisites["privateEvidenceArchive"]["accessVerified"] = False
+        expect_error(
+            lambda: require_frozen_execution_prerequisites(
+                prerequisites,
+                repo,
+                "self-test",
+            ),
+            "archive access",
+        )
+
+
 def test_confirmatory_bundle_panel_binding() -> None:
     repo = Path(__file__).resolve().parents[1]
     bundle = {
@@ -324,6 +434,7 @@ def test_confirmatory_freeze_cli() -> None:
                 "documentID": "book",
                 "sourceSHA256": "a" * 64,
                 "dataRole": "confirmatory",
+                "dependencyGroupID": "dependency-book",
             }
         ],
     }
@@ -426,6 +537,95 @@ def test_confirmatory_freeze_cli() -> None:
         amendment_path = write("amendment.json", amendment)
         ordinary_path = write("ordinary.json", gold_by_panel["ordinaryOccurrence"])
         representative_path = write("representative.json", gold_by_panel["representative"])
+        producer_path = directory / "producer.py"
+        producer_path.write_text("producer\n", encoding="utf-8")
+        check_path = directory / "check.swift"
+        check_path.write_text("check\n", encoding="utf-8")
+        resource_path = directory / "resource.bin"
+        resource_path.write_bytes(b"resource\n")
+        extraction_path = directory / "extraction.swift"
+        extraction_path.write_text("extraction\n", encoding="utf-8")
+
+        def reference(path: Path, *, name: str | None = None) -> dict:
+            return {
+                **({"name": name} if name else {}),
+                "path": str(path),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+
+        scenario_registry = {
+            "schemaVersion": 1,
+            "status": "frozen",
+            "protocolVersion": "self-test",
+            "suites": [
+                {
+                    "evidenceKind": kind,
+                    "minimumExercisedOpportunities": 1,
+                    "producer": reference(producer_path),
+                    "checks": [
+                        {
+                            **reference(check_path),
+                            "checkID": f"{kind}-check",
+                        }
+                    ],
+                }
+                for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
+            ],
+        }
+        scenario_path = write("scenario-registry.json", scenario_registry)
+        prerequisites = {
+            "schemaVersion": 1,
+            "status": "frozen",
+            "protocolVersion": "self-test",
+            "panelModeInventory": {
+                "ordinaryOccurrence": REQUIRED_RUN_CONFIGURATIONS,
+                "representative": REQUIRED_RUN_CONFIGURATIONS,
+            },
+            "dependencyGrouping": {
+                "manifestField": "dependencyGroupID",
+                "metadataReviewCompleted": True,
+            },
+            "runtime": {
+                "macOSVersion": "test",
+                "buildNumber": "test",
+                "machineArchitecture": "arm64",
+                "xcodeVersion": "test",
+                "swiftVersion": "6",
+                "locale": "en_US_POSIX",
+                "buildConfiguration": "release",
+                "networkPolicy": "offline",
+            },
+            "resources": {
+                "resourceSnapshots": [reference(resource_path, name="resource")],
+                "extractionImplementations": [
+                    reference(extraction_path, name="extraction")
+                ],
+            },
+            "scenarioSuiteRegistry": reference(scenario_path),
+            "performance": {
+                "repetitions": 3,
+                "runOrder": ["cold", "warm"],
+                "coldWarmPolicy": "test",
+                "budgets": {"preparationMedianMS": 1000.0},
+            },
+            "releaseDecision": {
+                "owner": "owner",
+                "independentReviewer": "reviewer",
+                "decisionRecordLocation": "private/decision.json",
+            },
+            "privateEvidenceArchive": {
+                "location": "private/archive",
+                "retentionPolicy": "retain",
+                "accessVerified": True,
+            },
+            "reservationBoundaries": [
+                {
+                    "reservationID": "reservation-v18",
+                    "consumedByRepresentativeBookExperiment": False,
+                }
+            ],
+        }
+        prerequisites_path = write("execution-prerequisites.json", prerequisites)
         output_path = directory / "freeze.json"
         command = [
             sys.executable,
@@ -444,6 +644,8 @@ def test_confirmatory_freeze_cli() -> None:
             str(registry_path),
             "--sampling-amendment",
             str(amendment_path),
+            "--execution-prerequisites",
+            str(prerequisites_path),
             "--output",
             str(output_path),
         ]
@@ -451,6 +653,10 @@ def test_confirmatory_freeze_cli() -> None:
         freeze = json.loads(output_path.read_text(encoding="utf-8"))
         assert freeze["goldPanels"] == ["ordinaryOccurrence", "representative"]
         assert len(freeze["documents"]) == 2
+        assert freeze["panelModeInventory"]["ordinaryOccurrence"] == REQUIRED_RUN_CONFIGURATIONS
+        assert freeze["scenarioSuiteRegistrySHA256"] == hashlib.sha256(
+            scenario_path.read_bytes()
+        ).hexdigest()
 
         missing_command = list(command)
         second_gold_index = len(missing_command) - 1 - missing_command[::-1].index(
@@ -472,6 +678,7 @@ def main() -> None:
     test_annotation_contract()
     test_gold_freeze_contract()
     test_frozen_rule_prerequisites()
+    test_execution_prerequisite_freeze_contract()
     test_confirmatory_bundle_panel_binding()
     test_confirmatory_freeze_cli()
     print("representative-book experiment contract tests passed")

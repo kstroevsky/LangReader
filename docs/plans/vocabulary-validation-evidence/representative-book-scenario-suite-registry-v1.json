@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "status": "development-not-frozen",
+  "protocolVersion": "representative-book-validation-v1",
+  "suites": [
+    {
+      "evidenceKind": "assessmentConsequences",
+      "minimumExercisedOpportunities": null,
+      "producer": null,
+      "checks": []
+    },
+    {
+      "evidenceKind": "languageRoutingInvariants",
+      "minimumExercisedOpportunities": null,
+      "producer": null,
+      "checks": []
+    },
+    {
+      "evidenceKind": "lexicalReconcilerNLPDegradation",
+      "minimumExercisedOpportunities": null,
+      "producer": null,
+      "checks": []
+    },
+    {
+      "evidenceKind": "controlledCrossFormatParity",
+      "minimumExercisedOpportunities": null,
+      "producer": null,
+      "checks": []
+    },
+    {
+      "evidenceKind": "performance",
+      "minimumExercisedOpportunities": null,
+      "producer": null,
+      "checks": []
+    }
+  ]
+}
