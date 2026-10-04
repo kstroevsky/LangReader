@@ -7,6 +7,22 @@
   "checkpointPredictionsRun": false,
   "holdoutPredictionsRun": false,
   "pilotPurpose": "Exercise prediction-independent ordinary-window generation and estimate annotation volume across English, German, PDF, and EPUB before freezing any budget.",
+  "measurementContract": {
+    "builder": "scripts/build_representative_book_development_pilot_evidence.py",
+    "timingLogSchemaVersion": 1,
+    "timingLogTemplate": "docs/plans/vocabulary-validation-evidence/representative-book-development-pilot-timing-template-v1.json",
+    "requiredMeasurementPanels": ["ordinaryOccurrence", "representative"],
+    "eventYieldPanel": "representative",
+    "requiredMeasurements": [
+      "active annotation seconds per reviewed occurrence",
+      "reviewed and rejected occurrence counts",
+      "rejection rate among reviewed occurrences",
+      "actual and evaluable reconciler split-event yield",
+      "between-document variance of annotation time and split-event yield"
+    ],
+    "completionRule": "All four EN/DE PDF/EPUB pilot documents must have fully reviewed ordinary-occurrence and representative annotations, one prose-free timing session per document/panel, and one-document representative-panel development analyses for event-yield variance. Missing human annotation or analysis remains incomplete rather than being imputed.",
+    "decisionBoundary": "Pilot measurements may justify later sample budgets and support minima. They do not freeze confirmatory thresholds or authorize holdout execution."
+  },
   "supersededUnboundedPilot": {
     "policyVersion": "representative-book-ordinary-occurrence-v1",
     "disposition": "rejected-before-annotation",
