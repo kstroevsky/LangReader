@@ -698,10 +698,48 @@
       "gateID": "performance-budget",
       "opportunityDefinition": null,
       "minimumExercisedOpportunities": null,
-      "producer": null,
-      "dependencies": [],
+      "producer": {
+        "path": "scripts/build_representative_book_performance_evidence.py",
+        "sha256": "ff436f0a8d7eb6bcf16e1a5f79ce3c9ebe2a553bda841b86c1a591eb4be92709"
+      },
+      "dependencies": [
+        {
+          "path": "scripts/capture_perf_baseline.sh",
+          "sha256": "3ae5b0b2e1919651f2c7d13648c907821bbb5caed2dc3a5089fbeaf8aa322dd6"
+        },
+        {
+          "path": "scripts/validate_perf_capture.swift",
+          "sha256": "200df2fd1620c11bd258a9992a74994b9a8cf3fa926663f3cd6a4369f71e86d8"
+        },
+        {
+          "path": "scripts/benchmark_vocabulary_assessment.sh",
+          "sha256": "af478ebf830c30668ee6d1cd91b0e70057bd239466aa1f1f528a2c733a19e00a"
+        },
+        {
+          "path": "scripts/benchmark_vocabulary_assessment.swift",
+          "sha256": "001ee4f297f8a84834747d6d58a0fade94efef3176f495a6340e2a8be03c309c"
+        }
+      ],
       "checks": [],
-      "developmentStatus": "blocked-on-frozen-run-order-repetitions-cold-warm-policy-and-budgets"
+      "performanceContract": {
+        "captureRunner": {
+          "path": "scripts/capture_perf_baseline.sh",
+          "sha256": "3ae5b0b2e1919651f2c7d13648c907821bbb5caed2dc3a5089fbeaf8aa322dd6"
+        },
+        "validator": {
+          "path": "scripts/validate_perf_capture.swift",
+          "sha256": "200df2fd1620c11bd258a9992a74994b9a8cf3fa926663f3cd6a4369f71e86d8"
+        },
+        "benchmarkRunner": {
+          "path": "scripts/benchmark_vocabulary_assessment.sh",
+          "sha256": "af478ebf830c30668ee6d1cd91b0e70057bd239466aa1f1f528a2c733a19e00a"
+        },
+        "benchmarkSource": {
+          "path": "scripts/benchmark_vocabulary_assessment.swift",
+          "sha256": "001ee4f297f8a84834747d6d58a0fade94efef3176f495a6340e2a8be03c309c"
+        }
+      },
+      "developmentStatus": "metric-specific-producer-ready-blocked-on-frozen-repetitions-run-order-budgets-and-capture"
     }
   ]
 }

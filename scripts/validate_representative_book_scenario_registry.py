@@ -22,8 +22,8 @@ INVARIANT_KINDS = {
     "lexicalReconcilerNLPDegradation",
     "controlledCrossFormatParity",
 }
-METRIC_SPECIFIC_KINDS = {"assessmentConsequences"}
-BLOCKED_KINDS = {"performance"}
+METRIC_SPECIFIC_KINDS = {"assessmentConsequences", "performance"}
+BLOCKED_KINDS: set[str] = set()
 REQUIRED_KINDS = INVARIANT_KINDS | METRIC_SPECIFIC_KINDS | BLOCKED_KINDS
 ASSESSMENT_PRODUCER = "scripts/build_representative_book_assessment_evidence.py"
 ASSESSMENT_ANALYZER = "scripts/analyze_representative_book_checkpoints.py"
@@ -36,6 +36,11 @@ ASSESSMENT_POLICY = (
     "docs/plans/vocabulary-validation-evidence/representative-book-assessment-response-policy-v1.json"
 )
 ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
+PERFORMANCE_PRODUCER = "scripts/build_representative_book_performance_evidence.py"
+PERFORMANCE_CAPTURE_RUNNER = "scripts/capture_perf_baseline.sh"
+PERFORMANCE_VALIDATOR = "scripts/validate_perf_capture.swift"
+PERFORMANCE_BENCHMARK_RUNNER = "scripts/benchmark_vocabulary_assessment.sh"
+PERFORMANCE_BENCHMARK_SOURCE = "scripts/benchmark_vocabulary_assessment.swift"
 
 
 def sha256_file(path: Path) -> str:
@@ -242,6 +247,65 @@ def validate_assessment_suite(suite: dict) -> None:
     )
 
 
+def validate_performance_suite(suite: dict) -> None:
+    kind = suite["evidenceKind"]
+    require(
+        suite.get("developmentStatus")
+        == "metric-specific-producer-ready-blocked-on-frozen-repetitions-run-order-budgets-and-capture",
+        f"{kind}: metric-specific producer readiness status changed",
+    )
+    require(suite.get("gateID") == "performance-budget", f"{kind}: wrong gateID")
+    require(
+        suite.get("opportunityDefinition") is None,
+        f"{kind}: opportunity definition was invented before freeze",
+    )
+    require(
+        suite.get("minimumExercisedOpportunities") is None,
+        f"{kind}: opportunity minimum was invented before freeze",
+    )
+    require(suite.get("checks") == [], f"{kind}: metric-specific suite must not use invariant checks")
+
+    producer = suite.get("producer")
+    require(isinstance(producer, dict), f"{kind}: metric-specific producer is missing")
+    producer_path = artifact_path(producer, f"{kind} producer")
+    require(
+        producer_path.resolve() == (ROOT / PERFORMANCE_PRODUCER).resolve(),
+        f"{kind}: wrong metric-specific producer",
+    )
+
+    dependencies = suite.get("dependencies")
+    require(isinstance(dependencies, list) and dependencies, f"{kind}: dependencies are missing")
+    dependency_paths = {
+        artifact_path(value, f"{kind} dependency {index}").resolve()
+        for index, value in enumerate(dependencies)
+    }
+    required_dependencies = (
+        PERFORMANCE_CAPTURE_RUNNER,
+        PERFORMANCE_VALIDATOR,
+        PERFORMANCE_BENCHMARK_RUNNER,
+        PERFORMANCE_BENCHMARK_SOURCE,
+    )
+    for required_path in required_dependencies:
+        require(
+            (ROOT / required_path).resolve() in dependency_paths,
+            f"{kind}: required dependency is not frozen: {required_path}",
+        )
+
+    contract = suite.get("performanceContract")
+    require(isinstance(contract, dict), f"{kind}: performance contract is missing")
+    contract_paths = {
+        "captureRunner": PERFORMANCE_CAPTURE_RUNNER,
+        "validator": PERFORMANCE_VALIDATOR,
+        "benchmarkRunner": PERFORMANCE_BENCHMARK_RUNNER,
+        "benchmarkSource": PERFORMANCE_BENCHMARK_SOURCE,
+    }
+    for field, required_path in contract_paths.items():
+        value = contract.get(field)
+        require(isinstance(value, dict), f"{kind}: performance contract is missing {field}")
+        path = artifact_path(value, f"{kind} performance contract {field}")
+        require(path.resolve() == (ROOT / required_path).resolve(), f"{kind}: wrong {field}")
+
+
 def validate_registry(value: dict) -> None:
     require(value.get("schemaVersion") == 1, "unsupported scenario registry schema")
     require(value.get("status") == "development-not-frozen", "development registry status changed")
@@ -258,8 +322,8 @@ def validate_registry(value: dict) -> None:
     require(set(by_kind) == REQUIRED_KINDS, "scenario registry is missing required evidence kinds")
     for kind in sorted(INVARIANT_KINDS):
         validate_invariant_suite(by_kind[kind])
-    for kind in sorted(METRIC_SPECIFIC_KINDS):
-        validate_assessment_suite(by_kind[kind])
+    validate_assessment_suite(by_kind["assessmentConsequences"])
+    validate_performance_suite(by_kind["performance"])
     for kind in sorted(BLOCKED_KINDS):
         validate_blocked_suite(by_kind[kind])
 

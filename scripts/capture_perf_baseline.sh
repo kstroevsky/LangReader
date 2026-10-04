@@ -137,6 +137,7 @@ DOCX_CACHE_ROOT="$RUN_DIRECTORY/docx-cache"
 mkdir -p "$DOCX_CACHE_ROOT"
 RUN_STARTED="$(date +%s)"
 PERFORMANCE_ENVIRONMENT_INSTALLED=0
+RESOURCE_SAMPLER_PID=""
 SOURCE_REVISION="$(git -C "$ROOT_DIR" rev-parse HEAD)"
 if ! git -C "$ROOT_DIR" diff --quiet HEAD -- Sources Package.swift scripts/build_app.sh \
   || [[ -n "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard -- Sources Package.swift scripts/build_app.sh)" ]]; then
@@ -179,7 +180,45 @@ clear_performance_environment() {
     launchctl unsetenv LEAFREADER_DOCX_CACHE_ROOT || true
   fi
 }
-trap clear_performance_environment EXIT
+
+stop_resource_sampler() {
+  if [[ -n "$RESOURCE_SAMPLER_PID" ]]; then
+    kill "$RESOURCE_SAMPLER_PID" >/dev/null 2>&1 || true
+    wait "$RESOURCE_SAMPLER_PID" >/dev/null 2>&1 || true
+    RESOURCE_SAMPLER_PID=""
+  fi
+}
+
+start_resource_sampler() {
+  local output_path="$1"
+  local phase="$2"
+  local process_id
+  process_id="$(pgrep -x "$APP_NAME" | head -1)"
+  if [[ -z "$process_id" ]]; then
+    echo "Cannot start resource capture because $APP_NAME is not running." >&2
+    exit 1
+  fi
+  echo "sample,epoch_seconds,rss_kb,cpu_percent,cpu_time,run_id,phase,source_revision,build_sha256,fixture_set" > "$output_path"
+  (
+    sample_index=0
+    while kill -0 "$process_id" 2>/dev/null; do
+      row="$(ps -p "$process_id" -o rss=,%cpu=,time= | awk '{$1=$1; print}')"
+      [[ -n "$row" ]] || break
+      epoch="$(perl -MTime::HiRes=time -e 'printf "%.6f", time')"
+      read -r rss cpu cpu_time <<<"$row"
+      echo "$sample_index,$epoch,$rss,$cpu,$cpu_time,$RUN_ID-$phase,$phase,$SOURCE_REVISION,$BUILD_SHA256,$FIXTURE_SET" >> "$output_path"
+      sample_index=$((sample_index + 1))
+      sleep 0.1
+    done
+  ) &
+  RESOURCE_SAMPLER_PID=$!
+}
+
+cleanup_capture() {
+  stop_resource_sampler
+  clear_performance_environment
+}
+trap cleanup_capture EXIT
 
 open_fixture() {
   local file="$1"
@@ -245,6 +284,10 @@ run_phase() {
     exit 1
   fi
 
+  if [[ "$PREPARATION_MODE" == "1" ]]; then
+    start_resource_sampler "$run_base.resources.csv" "$phase"
+  fi
+
   for fixture in "${CAPTURE_FIXTURES[@]}"; do
     open_fixture "$fixture"
   done
@@ -256,6 +299,7 @@ run_phase() {
   echo "==> Quitting $phase phase (flushes raw samples)"
   quit_app
   wait_gone
+  stop_resource_sampler
   if [[ ! -f "$run_base.txt" || ! -f "$run_base.json" ]]; then
     echo "No $phase baseline written — the app did not flush $run_base.txt." >&2
     exit 1
@@ -311,6 +355,8 @@ if [[ "$PREPARATION_MODE" == "1" ]]; then
   mv "$RUN_DIRECTORY/control.json" "$OUT_BASE.control.json"
   mv "$RUN_DIRECTORY/preparation.txt" "$OUT_BASE.preparation.txt"
   mv "$RUN_DIRECTORY/preparation.json" "$OUT_BASE.preparation.json"
+  mv "$RUN_DIRECTORY/control.resources.csv" "$OUT_BASE.control.resources.csv"
+  mv "$RUN_DIRECTORY/preparation.resources.csv" "$OUT_BASE.preparation.resources.csv"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   mv "$RUN_DIRECTORY/interaction.txt" "$OUT_BASE.interaction.txt"
   mv "$RUN_DIRECTORY/interaction.json" "$OUT_BASE.interaction.json"
@@ -330,6 +376,7 @@ rmdir "$RUN_DIRECTORY"
 echo
 if [[ "$PREPARATION_MODE" == "1" ]]; then
   echo "Captured vocabulary preparation control and preparation reports at $OUT_BASE.{control,preparation}.{txt,json}"
+  echo "Run-bound CPU/RSS series written to $OUT_BASE.{control,preparation}.resources.csv"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   echo "Captured interaction baseline ($OUT_BASE.interaction.txt):"
   cat "$OUT_BASE.interaction.txt"

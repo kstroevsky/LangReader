@@ -56,6 +56,15 @@ REQUIRED_SCENARIO_EVIDENCE = {
 }
 
 ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
+METRIC_SPECIFIC_SCENARIO_EVIDENCE = {"assessmentConsequences", "performance"}
+PERFORMANCE_REQUIRED_BUDGETS = {
+    "assessmentColdAllUnknownP95MS",
+    "assessmentColdCoverage98P95MS",
+    "mainThreadUninterruptedWorkP95MS",
+    "visibleReadyRelativeAllowanceFraction",
+    "visibleReadyMinimumAllowanceMS",
+    "preparationPeakRSSDeltaKB",
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -142,11 +151,11 @@ def require_frozen_scenario_registry(
         checks = suite.get("checks")
         if not isinstance(checks, list):
             raise ValueError(f"scenario suite {kind} checks are malformed")
-        if kind != "assessmentConsequences" and not checks:
+        if kind not in METRIC_SPECIFIC_SCENARIO_EVIDENCE and not checks:
             raise ValueError(f"scenario suite {kind} has no frozen checks")
-        if kind == "assessmentConsequences" and checks:
+        if kind in METRIC_SPECIFIC_SCENARIO_EVIDENCE and checks:
             raise ValueError(
-                "assessment scenario suite is metric-specific and must not use invariant checks"
+                f"{kind} scenario suite is metric-specific and must not use invariant checks"
             )
         for index, check in enumerate(checks):
             if not isinstance(check, dict):
@@ -241,7 +250,7 @@ def require_frozen_scenario_registry(
             or seed_policy.get("sharedNumericSeedAcrossGoldAndPredicted") is not True:
         raise ValueError("assessment response policy has no frozen shared gold/predicted seed")
     producer_path = resolve_artifact_path(repo_root, assessment["producer"]["path"])
-    return {
+    bindings = {
         "assessmentEvidenceProducerSHA256": sha256_file(producer_path),
         "assessmentResponsePolicySHA256": sha256_file(response_policy_path),
         "assessmentResponsePolicyVersion": policy_version,
@@ -250,6 +259,41 @@ def require_frozen_scenario_registry(
         "assessmentValidationImplementationSHA256": sha256_file(validation_implementation_path),
         "assessmentPrimaryInstabilityEndpointID": ASSESSMENT_PRIMARY_ENDPOINT,
     }
+
+    performance = by_kind["performance"]
+    performance_contract = performance.get("performanceContract")
+    if not isinstance(performance_contract, dict):
+        raise ValueError("performance scenario suite has no frozen performance contract")
+    performance_artifacts = {
+        "performanceCaptureRunnerSHA256": (
+            "captureRunner",
+            "performance capture runner",
+        ),
+        "performanceValidatorSHA256": (
+            "validator",
+            "performance validator",
+        ),
+        "performanceBenchmarkRunnerSHA256": (
+            "benchmarkRunner",
+            "performance benchmark runner",
+        ),
+        "performanceBenchmarkSourceSHA256": (
+            "benchmarkSource",
+            "performance benchmark source",
+        ),
+    }
+    performance_producer_path = resolve_artifact_path(
+        repo_root,
+        performance["producer"]["path"],
+    )
+    bindings["performanceEvidenceProducerSHA256"] = sha256_file(performance_producer_path)
+    for output_field, (contract_field, label) in performance_artifacts.items():
+        artifact = performance_contract.get(contract_field)
+        if not isinstance(artifact, dict):
+            raise ValueError(f"performance scenario suite has no frozen {contract_field}")
+        path = require_hashed_artifact(repo_root, artifact, label)
+        bindings[output_field] = sha256_file(path)
+    return bindings
 
 
 def require_frozen_execution_prerequisites(
@@ -318,18 +362,31 @@ def require_frozen_execution_prerequisites(
     )
 
     performance = prerequisites.get("performance", {})
-    if not is_positive_int(performance.get("repetitions")):
+    repetitions = performance.get("repetitions")
+    if not is_positive_int(repetitions):
         raise ValueError("performance repetitions are not frozen")
-    if not isinstance(performance.get("runOrder"), list) or not performance["runOrder"]:
-        raise ValueError("performance run order is not frozen")
+    run_order = performance.get("runOrder")
+    if not isinstance(run_order, list) or len(run_order) != repetitions * 2:
+        raise ValueError("performance run order must schedule both workloads for every repetition")
+    if run_order.count("assessmentBenchmark") != repetitions \
+            or run_order.count("vocabularyPreparation") != repetitions:
+        raise ValueError("performance run order is not balanced across required workloads")
     if not isinstance(performance.get("coldWarmPolicy"), str) or not performance["coldWarmPolicy"].strip():
         raise ValueError("performance cold/warm policy is not frozen")
     budgets = performance.get("budgets")
     if not isinstance(budgets, dict) or not budgets:
         raise ValueError("performance budgets are not frozen")
-    for name, value in budgets.items():
+    missing_budgets = PERFORMANCE_REQUIRED_BUDGETS - set(budgets)
+    if missing_budgets:
+        raise ValueError(
+            "performance budgets are missing: " + ", ".join(sorted(missing_budgets))
+        )
+    for name in PERFORMANCE_REQUIRED_BUDGETS:
+        value = budgets[name]
         if not is_number(value) or value < 0:
             raise ValueError(f"performance budget {name} is not frozen")
+    if budgets["visibleReadyRelativeAllowanceFraction"] > 1:
+        raise ValueError("visible-ready relative allowance must be a fraction")
 
     release = prerequisites.get("releaseDecision", {})
     for field in ("owner", "independentReviewer", "decisionRecordLocation"):
@@ -448,6 +505,19 @@ def require_frozen_endpoint_registry(registry: dict) -> None:
             threshold = endpoint.get("thresholdValue")
             if not is_number(threshold):
                 raise ValueError(f"required endpoint {endpoint_id} has no frozen threshold")
+        if endpoint_id == "performance-budget":
+            expected = {
+                "panel": "scenario",
+                "contrast": "candidate-vs-frozen-budget",
+                "metric": "performanceBudgetViolationCount",
+                "direction": "lower-is-better",
+                "thresholdValue": 0,
+                "confidenceMethod": "measured-budget",
+                "requiredForRelease": True,
+            }
+            for field, value in expected.items():
+                if endpoint.get(field) != value:
+                    raise ValueError(f"performance endpoint has incompatible {field}")
     missing = REQUIRED_ENDPOINT_IDS - endpoint_ids
     if missing:
         raise ValueError(

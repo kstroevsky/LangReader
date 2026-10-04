@@ -255,6 +255,19 @@ def test_frozen_rule_prerequisites() -> None:
             for endpoint_id in sorted(REQUIRED_ENDPOINT_IDS)
         ],
     }
+    performance_endpoint = next(
+        endpoint
+        for endpoint in registry["endpoints"]
+        if endpoint["endpointID"] == "performance-budget"
+    )
+    performance_endpoint.update({
+        "panel": "scenario",
+        "contrast": "candidate-vs-frozen-budget",
+        "metric": "performanceBudgetViolationCount",
+        "direction": "lower-is-better",
+        "thresholdValue": 0,
+        "confidenceMethod": "measured-budget",
+    })
     require_frozen_endpoint_registry(registry)
     registry["endpoints"][0]["thresholdValue"] = None
     expect_error(
@@ -300,6 +313,10 @@ def test_execution_prerequisite_freeze_contract() -> None:
         assessment_evaluator = artifact("assessment-evaluator.swift", b"evaluator\n")
         assessment_evaluator_wrapper = artifact("assessment-evaluator.sh", b"wrapper\n")
         assessment_validation = artifact("assessment-validation.swift", b"validation\n")
+        performance_capture = artifact("performance-capture.sh", b"capture\n")
+        performance_validator = artifact("performance-validator.swift", b"validator\n")
+        performance_benchmark_runner = artifact("performance-benchmark.sh", b"benchmark runner\n")
+        performance_benchmark_source = artifact("performance-benchmark.swift", b"benchmark source\n")
         suites = {
             "schemaVersion": 1,
             "status": "frozen",
@@ -333,6 +350,18 @@ def test_execution_prerequisite_freeze_contract() -> None:
             "swiftEvaluatorWrapper": assessment_evaluator_wrapper,
             "swiftEvaluator": assessment_evaluator,
             "validationImplementation": assessment_validation,
+        }
+        performance_suite = next(
+            suite
+            for suite in suites["suites"]
+            if suite["evidenceKind"] == "performance"
+        )
+        performance_suite["checks"] = []
+        performance_suite["performanceContract"] = {
+            "captureRunner": performance_capture,
+            "validator": performance_validator,
+            "benchmarkRunner": performance_benchmark_runner,
+            "benchmarkSource": performance_benchmark_source,
         }
         suite_path = directory / "scenario-registry.json"
         suite_bytes = (json.dumps(suites, sort_keys=True) + "\n").encode()
@@ -369,9 +398,23 @@ def test_execution_prerequisite_freeze_contract() -> None:
             },
             "performance": {
                 "repetitions": 3,
-                "runOrder": ["cold", "warm"],
+                "runOrder": [
+                    "assessmentBenchmark",
+                    "vocabularyPreparation",
+                    "vocabularyPreparation",
+                    "assessmentBenchmark",
+                    "assessmentBenchmark",
+                    "vocabularyPreparation",
+                ],
                 "coldWarmPolicy": "discard one warmup then measure",
-                "budgets": {"preparationMedianMS": 1000.0},
+                "budgets": {
+                    "assessmentColdAllUnknownP95MS": 150.0,
+                    "assessmentColdCoverage98P95MS": 150.0,
+                    "mainThreadUninterruptedWorkP95MS": 16.0,
+                    "visibleReadyRelativeAllowanceFraction": 0.10,
+                    "visibleReadyMinimumAllowanceMS": 50.0,
+                    "preparationPeakRSSDeltaKB": 1024.0,
+                },
             },
             "releaseDecision": {
                 "owner": "release-owner",
@@ -405,6 +448,10 @@ def test_execution_prerequisite_freeze_contract() -> None:
         assert result["assessmentValidationImplementationSHA256"] == assessment_validation["sha256"]
         assert result["assessmentPrimaryInstabilityEndpointID"] \
             == "selectedDeckSymmetricDifferenceNormalizedByUnion"
+        assert result["performanceCaptureRunnerSHA256"] == performance_capture["sha256"]
+        assert result["performanceValidatorSHA256"] == performance_validator["sha256"]
+        assert result["performanceBenchmarkRunnerSHA256"] == performance_benchmark_runner["sha256"]
+        assert result["performanceBenchmarkSourceSHA256"] == performance_benchmark_source["sha256"]
 
         no_shared_seed_policy = artifact(
             "assessment-policy-no-shared-seed.json",
@@ -521,6 +568,14 @@ def test_invariant_suite_runner_contract() -> None:
         assessment_evaluator_wrapper_path.write_text("wrapper\n", encoding="utf-8")
         assessment_validation_path = directory / "assessment-validation.swift"
         assessment_validation_path.write_text("validation\n", encoding="utf-8")
+        performance_capture_path = directory / "performance-capture.sh"
+        performance_capture_path.write_text("capture\n", encoding="utf-8")
+        performance_validator_path = directory / "performance-validator.swift"
+        performance_validator_path.write_text("validator\n", encoding="utf-8")
+        performance_benchmark_runner_path = directory / "performance-benchmark.sh"
+        performance_benchmark_runner_path.write_text("benchmark runner\n", encoding="utf-8")
+        performance_benchmark_source_path = directory / "performance-benchmark.swift"
+        performance_benchmark_source_path.write_text("benchmark source\n", encoding="utf-8")
 
         def reference(path: Path) -> dict:
             return {
@@ -563,6 +618,18 @@ def test_invariant_suite_runner_contract() -> None:
             "swiftEvaluatorWrapper": reference(assessment_evaluator_wrapper_path),
             "swiftEvaluator": reference(assessment_evaluator_path),
             "validationImplementation": reference(assessment_validation_path),
+        }
+        performance_suite = next(
+            suite
+            for suite in suites["suites"]
+            if suite["evidenceKind"] == "performance"
+        )
+        performance_suite["checks"] = []
+        performance_suite["performanceContract"] = {
+            "captureRunner": reference(performance_capture_path),
+            "validator": reference(performance_validator_path),
+            "benchmarkRunner": reference(performance_benchmark_runner_path),
+            "benchmarkSource": reference(performance_benchmark_source_path),
         }
         registry_path = directory / "scenario-registry.json"
         registry_path.write_text(
@@ -743,6 +810,19 @@ def test_confirmatory_freeze_cli() -> None:
             for endpoint_id in sorted(REQUIRED_ENDPOINT_IDS)
         ],
     }
+    performance_endpoint = next(
+        endpoint
+        for endpoint in registry["endpoints"]
+        if endpoint["endpointID"] == "performance-budget"
+    )
+    performance_endpoint.update({
+        "panel": "scenario",
+        "contrast": "candidate-vs-frozen-budget",
+        "metric": "performanceBudgetViolationCount",
+        "direction": "lower-is-better",
+        "thresholdValue": 0,
+        "confidenceMethod": "measured-budget",
+    })
     amendment = {
         "status": "frozen",
         "confirmatoryExecutionAuthorized": True,
@@ -822,6 +902,14 @@ def test_confirmatory_freeze_cli() -> None:
         assessment_evaluator_wrapper_path.write_text("wrapper\n", encoding="utf-8")
         assessment_validation_path = directory / "assessment-validation.swift"
         assessment_validation_path.write_text("validation\n", encoding="utf-8")
+        performance_capture_path = directory / "performance-capture.sh"
+        performance_capture_path.write_text("capture\n", encoding="utf-8")
+        performance_validator_path = directory / "performance-validator.swift"
+        performance_validator_path.write_text("validator\n", encoding="utf-8")
+        performance_benchmark_runner_path = directory / "performance-benchmark.sh"
+        performance_benchmark_runner_path.write_text("benchmark runner\n", encoding="utf-8")
+        performance_benchmark_source_path = directory / "performance-benchmark.swift"
+        performance_benchmark_source_path.write_text("benchmark source\n", encoding="utf-8")
 
         def reference(path: Path, *, name: str | None = None) -> dict:
             return {
@@ -866,6 +954,18 @@ def test_confirmatory_freeze_cli() -> None:
             "swiftEvaluator": reference(assessment_evaluator_path),
             "validationImplementation": reference(assessment_validation_path),
         }
+        performance_suite = next(
+            suite
+            for suite in scenario_registry["suites"]
+            if suite["evidenceKind"] == "performance"
+        )
+        performance_suite["checks"] = []
+        performance_suite["performanceContract"] = {
+            "captureRunner": reference(performance_capture_path),
+            "validator": reference(performance_validator_path),
+            "benchmarkRunner": reference(performance_benchmark_runner_path),
+            "benchmarkSource": reference(performance_benchmark_source_path),
+        }
         scenario_path = write("scenario-registry.json", scenario_registry)
         prerequisites = {
             "schemaVersion": 1,
@@ -898,9 +998,23 @@ def test_confirmatory_freeze_cli() -> None:
             "scenarioSuiteRegistry": reference(scenario_path),
             "performance": {
                 "repetitions": 3,
-                "runOrder": ["cold", "warm"],
+                "runOrder": [
+                    "assessmentBenchmark",
+                    "vocabularyPreparation",
+                    "vocabularyPreparation",
+                    "assessmentBenchmark",
+                    "assessmentBenchmark",
+                    "vocabularyPreparation",
+                ],
                 "coldWarmPolicy": "test",
-                "budgets": {"preparationMedianMS": 1000.0},
+                "budgets": {
+                    "assessmentColdAllUnknownP95MS": 150.0,
+                    "assessmentColdCoverage98P95MS": 150.0,
+                    "mainThreadUninterruptedWorkP95MS": 16.0,
+                    "visibleReadyRelativeAllowanceFraction": 0.10,
+                    "visibleReadyMinimumAllowanceMS": 50.0,
+                    "preparationPeakRSSDeltaKB": 1024.0,
+                },
             },
             "releaseDecision": {
                 "owner": "owner",

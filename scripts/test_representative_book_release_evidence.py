@@ -25,6 +25,29 @@ FREEZE = {
     "bootstrapReplicates": 100,
     "bootstrapPrimaryCluster": "dependencyGroupID",
     "bootstrapSensitivityCluster": "workFamilyID",
+    "performanceEvidenceProducerSHA256": "q" * 64,
+    "performanceCaptureRunnerSHA256": "c" * 64,
+    "performanceValidatorSHA256": "d" * 64,
+    "performanceBenchmarkRunnerSHA256": "b" * 64,
+    "performanceBenchmarkSourceSHA256": "x" * 64,
+    "performance": {
+        "repetitions": 2,
+        "runOrder": [
+            "assessmentBenchmark",
+            "vocabularyPreparation",
+            "vocabularyPreparation",
+            "assessmentBenchmark",
+        ],
+        "coldWarmPolicy": "same-machine paired control/preparation",
+        "budgets": {
+            "assessmentColdAllUnknownP95MS": 150.0,
+            "assessmentColdCoverage98P95MS": 150.0,
+            "mainThreadUninterruptedWorkP95MS": 16.0,
+            "visibleReadyRelativeAllowanceFraction": 0.10,
+            "visibleReadyMinimumAllowanceMS": 50.0,
+            "preparationPeakRSSDeltaKB": 1000.0,
+        },
+    },
     "requiredConfirmatoryChecks": [
         "naturalBookCheckpointAnalysis",
         "assessmentConsequences",
@@ -85,6 +108,30 @@ def evidence(
                 "swiftEvaluatorSHA256": FREEZE["assessmentSwiftEvaluatorSHA256"],
                 "validationImplementationSHA256":
                     FREEZE["assessmentValidationImplementationSHA256"],
+            },
+        })
+    if kind == "performance":
+        value["gateResults"] = [
+            {
+                "gateID": "performance-budget",
+                "required": True,
+                "status": status,
+                "metric": "performanceBudgetViolationCount",
+                "direction": "lower-is-better",
+                "thresholdValue": 0,
+                "value": 0 if status == "pass" else 1,
+            }
+        ]
+        value.update({
+            "performanceContract": FREEZE["performance"],
+            "provenance": {
+                "producerSHA256": FREEZE["performanceEvidenceProducerSHA256"],
+                "captureRunnerSHA256": FREEZE["performanceCaptureRunnerSHA256"],
+                "validatorSHA256": FREEZE["performanceValidatorSHA256"],
+                "benchmarkRunnerSHA256": FREEZE["performanceBenchmarkRunnerSHA256"],
+                "benchmarkSourceSHA256": FREEZE["performanceBenchmarkSourceSHA256"],
+                "scenarioSuiteRegistrySHA256": FREEZE["scenarioSuiteRegistrySHA256"],
+                "endpointRegistrySHA256": FREEZE["endpointRegistrySHA256"],
             },
         })
     return value

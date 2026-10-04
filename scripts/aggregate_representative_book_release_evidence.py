@@ -14,6 +14,7 @@ SCORING_PANEL_EVIDENCE = {
 }
 ASSESSMENT_GATE_ID = "adr0001-assessment-instability"
 ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
+PERFORMANCE_GATE_ID = "performance-budget"
 SCENARIO_EVIDENCE = {
     "assessmentConsequences",
     "languageRoutingInvariants",
@@ -119,6 +120,42 @@ def validate_assessment_binding(
         )
 
 
+def validate_performance_binding(
+    value: dict,
+    freeze: dict,
+    key: tuple[str, str | None],
+) -> None:
+    if value.get("performanceContract") != freeze.get("performance"):
+        raise ValueError(f"{key}: performance contract differs from the freeze")
+    provenance = value.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError(f"{key}: performance evidence has no provenance binding")
+    expected_hashes = {
+        "producerSHA256": "performanceEvidenceProducerSHA256",
+        "captureRunnerSHA256": "performanceCaptureRunnerSHA256",
+        "validatorSHA256": "performanceValidatorSHA256",
+        "benchmarkRunnerSHA256": "performanceBenchmarkRunnerSHA256",
+        "benchmarkSourceSHA256": "performanceBenchmarkSourceSHA256",
+        "scenarioSuiteRegistrySHA256": "scenarioSuiteRegistrySHA256",
+        "endpointRegistrySHA256": "endpointRegistrySHA256",
+    }
+    for evidence_field, freeze_field in expected_hashes.items():
+        if provenance.get(evidence_field) != freeze.get(freeze_field):
+            raise ValueError(f"{key}: {evidence_field} differs from the freeze")
+    required_gates = [
+        gate
+        for gate in value.get("gateResults", [])
+        if gate.get("required", True)
+    ]
+    if len(required_gates) != 1 or required_gates[0].get("gateID") != PERFORMANCE_GATE_ID:
+        raise ValueError(f"{key}: performance evidence must contain exactly the frozen budget gate")
+    gate = required_gates[0]
+    if gate.get("metric") != "performanceBudgetViolationCount" \
+            or gate.get("direction") != "lower-is-better" \
+            or gate.get("thresholdValue") != 0:
+        raise ValueError(f"{key}: performance budget gate semantics changed")
+
+
 def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[str, str | None]:
     key = evidence_key(value)
     if value.get("schemaVersion") != 1:
@@ -163,6 +200,8 @@ def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[st
             raise ValueError(f"{key}: scenario evidence has no exercised opportunities")
     if key[0] == "assessmentConsequences":
         validate_assessment_binding(value, freeze, key)
+    if key[0] == "performance":
+        validate_performance_binding(value, freeze, key)
     return key
 
 

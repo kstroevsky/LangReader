@@ -167,9 +167,9 @@
       "endpointID": "performance-budget",
       "panel": "scenario",
       "contrast": "candidate-vs-frozen-budget",
-      "metric": "measuredPerformanceBudget",
-      "direction": "within-budget",
-      "thresholdValue": null,
+      "metric": "performanceBudgetViolationCount",
+      "direction": "lower-is-better",
+      "thresholdValue": 0,
       "confidenceMethod": "measured-budget",
       "requiredForRelease": true
     }

@@ -153,6 +153,13 @@ aggregate remains a machine-local release checkpoint until an operator supplies
 the manifest above. The synthetic baseline remains the checked-in measurement
 plumbing reference; it must not be presented as the representative gate.
 
+Vocabulary-preparation capture also writes
+`*.{control,preparation}.resources.csv`. Those 10 Hz CPU/RSS series repeat the
+timing report's run ID, phase, source revision, Release binary hash, and fixture
+digest on every row. This lets the representative-book performance producer
+reject mixed or stale resource samples and evaluate a frozen preparation-vs-
+control peak-RSS delta from the same capture identity as the latency evidence.
+
 ## Prepare Vocabulary quality and performance
 
 The pre-reading assessment has a separate reproducible contract covering its
