@@ -115,12 +115,28 @@ def require_frozen_scenario_registry(
         by_kind[kind] = suite
         if not isinstance(suite.get("gateID"), str) or not suite["gateID"].strip():
             raise ValueError(f"scenario suite {kind} has no frozen gateID")
+        if not isinstance(suite.get("opportunityDefinition"), str) \
+                or not suite["opportunityDefinition"].strip():
+            raise ValueError(f"scenario suite {kind} has no frozen opportunity definition")
         if not is_positive_int(suite.get("minimumExercisedOpportunities")):
             raise ValueError(f"scenario suite {kind} has no frozen opportunity minimum")
         producer = suite.get("producer")
         if not isinstance(producer, dict):
             raise ValueError(f"scenario suite {kind} has no evidence producer")
         require_hashed_artifact(repo_root, producer, f"scenario suite {kind} producer")
+        dependencies = suite.get("dependencies", [])
+        if not isinstance(dependencies, list):
+            raise ValueError(f"scenario suite {kind} dependencies are malformed")
+        for dependency_index, dependency in enumerate(dependencies):
+            if not isinstance(dependency, dict):
+                raise ValueError(
+                    f"scenario suite {kind} dependency {dependency_index} is malformed"
+                )
+            require_hashed_artifact(
+                repo_root,
+                dependency,
+                f"scenario suite {kind} dependency {dependency_index}",
+            )
         checks = suite.get("checks")
         if not isinstance(checks, list) or not checks:
             raise ValueError(f"scenario suite {kind} has no frozen checks")

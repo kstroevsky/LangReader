@@ -76,6 +76,9 @@ bash ./scripts/test_vocabulary_representative_book_materializer.sh
 bash ./scripts/test_vocabulary_representative_book_sample_bundle.sh
 python3 ./scripts/analyze_representative_book_checkpoints.py --self-test
 python3 ./scripts/run_representative_book_checkpoint_exports.py --self-test
+python3 ./scripts/run_swift_xctest_filter.py --self-test
+python3 ./scripts/run_representative_book_invariant_suite.py --self-test
+python3 ./scripts/validate_representative_book_scenario_registry.py
 python3 ./scripts/test_representative_book_experiment_contracts.py
 python3 ./scripts/test_representative_book_release_evidence.py
 

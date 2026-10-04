@@ -23,6 +23,63 @@ EXACT_INVARIANT_KINDS = {
 }
 
 
+def require_checkpoint_c_source_identity(freeze: dict, repo_root: Path) -> None:
+    checkpoints = freeze.get("checkpoints")
+    if not isinstance(checkpoints, dict):
+        raise ValueError("scenario evidence freeze is missing checkpoint identities")
+    revision = checkpoints.get("C")
+    if not isinstance(revision, str) or not revision:
+        raise ValueError("scenario evidence freeze is missing checkpoint C")
+    comparison = subprocess.run(
+        [
+            "git",
+            "diff",
+            "--quiet",
+            revision,
+            "--",
+            "Sources/LeafReaderCore",
+            "Sources/LeafReaderApp",
+        ],
+        cwd=repo_root,
+        check=False,
+    )
+    if comparison.returncode == 1:
+        raise ValueError("production sources differ from frozen checkpoint C")
+    if comparison.returncode != 0:
+        raise ValueError("could not verify production sources against frozen checkpoint C")
+    untracked = subprocess.run(
+        [
+            "git",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "Sources/LeafReaderCore",
+            "Sources/LeafReaderApp",
+        ],
+        cwd=repo_root,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    if untracked.stdout.strip():
+        raise ValueError("untracked production sources prevent checkpoint C verification")
+
+
+def require_runner_is_frozen_producer(suite: dict, repo_root: Path) -> None:
+    producer = suite.get("producer")
+    if not isinstance(producer, dict):
+        raise ValueError("scenario suite is missing its frozen producer")
+    raw_path = producer.get("path")
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError("scenario suite producer is missing its path")
+    producer_path = Path(raw_path)
+    if not producer_path.is_absolute():
+        producer_path = repo_root / producer_path
+    if producer_path.resolve() != Path(__file__).resolve():
+        raise ValueError("invariant suite registry does not freeze this runner as producer")
+
+
 def combine(statuses: list[str]) -> str:
     if "fail" in statuses:
         return "fail"
@@ -228,12 +285,14 @@ def main() -> int:
     registry_sha = sha256_file(args.registry)
     if registry_sha != freeze.get("scenarioSuiteRegistrySHA256"):
         raise ValueError("scenario registry does not match the frozen execution certificate")
+    require_checkpoint_c_source_identity(freeze, ROOT)
     registry = json.loads(args.registry.read_text(encoding="utf-8"))
     require_frozen_scenario_registry(registry, ROOT, freeze.get("protocolVersion"))
     suites = {
         suite["evidenceKind"]: suite for suite in registry["suites"]
     }
     suite = suites[args.evidence_kind]
+    require_runner_is_frozen_producer(suite, ROOT)
     evidence = build_evidence(
         freeze=freeze,
         freeze_sha256=freeze_sha,

@@ -289,6 +289,7 @@ def test_execution_prerequisite_freeze_contract() -> None:
                 {
                     "evidenceKind": kind,
                     "gateID": f"{kind}-gate",
+                    "opportunityDefinition": "one named frozen scenario",
                     "minimumExercisedOpportunities": 1,
                     "producer": producer,
                     "checks": [{
@@ -375,6 +376,17 @@ def test_execution_prerequisite_freeze_contract() -> None:
             "has no command",
         )
 
+        missing_opportunity_definition = json.loads(json.dumps(suites))
+        del missing_opportunity_definition["suites"][0]["opportunityDefinition"]
+        expect_error(
+            lambda: require_frozen_scenario_registry(
+                missing_opportunity_definition,
+                repo,
+                "self-test",
+            ),
+            "has no frozen opportunity definition",
+        )
+
         missing_opportunity_count = json.loads(json.dumps(suites))
         del missing_opportunity_count["suites"][0]["checks"][0]["opportunityCount"]
         expect_error(
@@ -419,6 +431,7 @@ def test_invariant_suite_runner_contract() -> None:
                 {
                     "evidenceKind": kind,
                     "gateID": f"{kind}-gate",
+                    "opportunityDefinition": "one named frozen scenario",
                     "minimumExercisedOpportunities": 2,
                     "producer": reference(runner_path),
                     "checks": [
@@ -684,6 +697,7 @@ def test_confirmatory_freeze_cli() -> None:
                 {
                     "evidenceKind": kind,
                     "gateID": f"{kind}-gate",
+                    "opportunityDefinition": "one named frozen scenario",
                     "minimumExercisedOpportunities": 1,
                     "producer": reference(producer_path),
                     "checks": [
