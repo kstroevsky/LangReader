@@ -19,6 +19,113 @@ package struct VocabularyAssessmentConsequenceDiagnostics: Codable, Equatable, S
     package let selectedDeckSymmetricDifferenceNormalizedByUnion: Double
 }
 
+private struct VocabularyAssessmentConsequenceBatchFixture: Decodable {
+    let schemaVersion: Int
+    let comparisons: [Comparison]
+
+    struct Comparison: Decodable {
+        let comparisonID: String
+        let languageCode: String
+        let maximumQuestionCount: Int
+        let targetCoverage: Double
+        let algorithmVersion: Int
+        let goldCandidates: [Candidate]
+        let predictedCandidates: [Candidate]
+    }
+
+    struct Candidate: Decodable {
+        let canonicalKey: String
+        let displayLemma: String
+        let partOfSpeech: VocabularyPartOfSpeech
+        let identityPolicy: VocabularyAssessmentIdentityPolicy
+        let occurrenceCount: Int
+    }
+}
+
+private struct VocabularyAssessmentConsequenceBatchReport: Encodable {
+    let schemaVersion: Int
+    let results: [Result]
+
+    struct Result: Encodable {
+        let comparisonID: String
+        let diagnostics: VocabularyAssessmentConsequenceDiagnostics
+    }
+}
+
+package func evaluateVocabularyAssessmentConsequenceBatchFixture(_ fixtureData: Data) throws -> Data {
+    let fixture = try JSONDecoder().decode(
+        VocabularyAssessmentConsequenceBatchFixture.self,
+        from: fixtureData
+    )
+    guard fixture.schemaVersion == 1, !fixture.comparisons.isEmpty else {
+        throw CocoaError(.coderReadCorrupt)
+    }
+    var seenComparisonIDs = Set<String>()
+    let results = try fixture.comparisons.map { comparison in
+        guard !comparison.comparisonID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              seenComparisonIDs.insert(comparison.comparisonID).inserted,
+              !comparison.languageCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              comparison.maximumQuestionCount >= 0,
+              comparison.targetCoverage.isFinite,
+              (0...1).contains(comparison.targetCoverage),
+              comparison.algorithmVersion > 0 else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        let gold = try vocabularyAssessmentCandidates(comparison.goldCandidates)
+        let predicted = try vocabularyAssessmentCandidates(comparison.predictedCandidates)
+        return VocabularyAssessmentConsequenceBatchReport.Result(
+            comparisonID: comparison.comparisonID,
+            diagnostics: evaluateVocabularyAssessmentConsequence(
+                goldCandidates: gold,
+                predictedCandidates: predicted,
+                languageCode: comparison.languageCode,
+                maximumQuestionCount: comparison.maximumQuestionCount,
+                targetCoverage: comparison.targetCoverage,
+                algorithmVersion: comparison.algorithmVersion
+            )
+        )
+    }
+    let report = VocabularyAssessmentConsequenceBatchReport(schemaVersion: 1, results: results)
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    return try encoder.encode(report)
+}
+
+private func vocabularyAssessmentCandidates(
+    _ values: [VocabularyAssessmentConsequenceBatchFixture.Candidate]
+) throws -> [DocumentVocabularyCandidate] {
+    var seenKeys = Set<String>()
+    return try values.enumerated().map { index, value in
+        guard !value.canonicalKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              seenKeys.insert(value.canonicalKey).inserted,
+              !value.displayLemma.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              value.occurrenceCount > 0 else {
+            throw CocoaError(.coderReadCorrupt)
+        }
+        return DocumentVocabularyCandidate(
+            canonicalKey: value.canonicalKey,
+            displayLemma: value.displayLemma,
+            lexicalItemID: nil,
+            partOfSpeech: value.partOfSpeech,
+            identityPolicy: value.identityPolicy,
+            observedForms: [
+                VocabularyDocumentObservedForm(
+                    surface: value.displayLemma,
+                    occurrenceCount: value.occurrenceCount
+                )
+            ],
+            occurrenceCount: value.occurrenceCount,
+            representativeRange: VocabularyDocumentSourceRange(
+                unitIndex: index,
+                utf16Location: 0,
+                utf16Length: value.displayLemma.utf16.count
+            ),
+            generalFrequencyRank: nil,
+            difficulty: 0
+        )
+    }
+}
+
 package func evaluateVocabularyAssessmentConsequence(
     goldCandidates: [DocumentVocabularyCandidate],
     predictedCandidates: [DocumentVocabularyCandidate],

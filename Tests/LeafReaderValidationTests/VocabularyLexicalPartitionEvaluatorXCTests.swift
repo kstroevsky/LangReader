@@ -81,6 +81,79 @@ final class VocabularyLexicalPartitionEvaluatorXCTests: XCTestCase {
         )
     }
 
+    func testAssessmentConsequenceBatchFixtureRejectsDuplicateCandidateIdentity() throws {
+        let fixture: [String: Any] = [
+            "schemaVersion": 1,
+            "comparisons": [[
+                "comparisonID": "book-a-requested",
+                "languageCode": "en",
+                "maximumQuestionCount": 5,
+                "targetCoverage": 0.98,
+                "algorithmVersion": 7,
+                "goldCandidates": [[
+                    "canonicalKey": "en|record|noun|",
+                    "displayLemma": "record",
+                    "partOfSpeech": "noun",
+                    "identityPolicy": "fullInference",
+                    "occurrenceCount": 2,
+                ]],
+                "predictedCandidates": [
+                    [
+                        "canonicalKey": "en|record|noun|",
+                        "displayLemma": "record",
+                        "partOfSpeech": "noun",
+                        "identityPolicy": "fullInference",
+                        "occurrenceCount": 1,
+                    ],
+                    [
+                        "canonicalKey": "en|record|noun|",
+                        "displayLemma": "record",
+                        "partOfSpeech": "noun",
+                        "identityPolicy": "fullInference",
+                        "occurrenceCount": 1,
+                    ],
+                ],
+            ]],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: fixture)
+        XCTAssertThrowsError(try evaluateVocabularyAssessmentConsequenceBatchFixture(data))
+    }
+
+    func testAssessmentConsequenceBatchFixtureEmitsNormalizedEndpoint() throws {
+        let fixture: [String: Any] = [
+            "schemaVersion": 1,
+            "comparisons": [[
+                "comparisonID": "book-b-requested",
+                "languageCode": "en",
+                "maximumQuestionCount": 5,
+                "targetCoverage": 0.98,
+                "algorithmVersion": 7,
+                "goldCandidates": [[
+                    "canonicalKey": "en|record|noun|",
+                    "displayLemma": "record",
+                    "partOfSpeech": "noun",
+                    "identityPolicy": "fullInference",
+                    "occurrenceCount": 2,
+                ]],
+                "predictedCandidates": [[
+                    "canonicalKey": "en|record|noun|",
+                    "displayLemma": "record",
+                    "partOfSpeech": "noun",
+                    "identityPolicy": "fullInference",
+                    "occurrenceCount": 2,
+                ]],
+            ]],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: fixture)
+        let reportData = try evaluateVocabularyAssessmentConsequenceBatchFixture(data)
+        let report = try JSONSerialization.jsonObject(with: reportData) as? [String: Any]
+        let results = try XCTUnwrap(report?["results"] as? [[String: Any]])
+        let diagnostics = try XCTUnwrap(results.first?["diagnostics"] as? [String: Any])
+        XCTAssertEqual(diagnostics["selectedDeckSymmetricDifferenceNormalizedByUnion"] as? Double, 0)
+        XCTAssertEqual(diagnostics["goldOccurrenceDenominator"] as? Int, 2)
+        XCTAssertEqual(diagnostics["predictedOccurrenceDenominator"] as? Int, 2)
+    }
+
     func testPolicyFixtureProducesDeterministicRiskCoverageAndSafetyGate() throws {
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
