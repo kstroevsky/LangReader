@@ -281,6 +281,24 @@ def test_execution_prerequisite_freeze_contract() -> None:
         check = artifact("check.swift", b"check\n")
         resource = artifact("resource.bin", b"resource\n")
         extraction = artifact("extraction.swift", b"extraction\n")
+        assessment_policy = artifact(
+            "assessment-policy.json",
+            (json.dumps({
+                "schemaVersion": 1,
+                "status": "frozen",
+                "policyVersion": "assessment-self-test-v1",
+                "assessmentMode": {"kind": "targetCoverage", "target": 0.98},
+                "responseSequence": {"evidence": "reportedUnknown", "maximumQuestions": 5},
+                "algorithmVersion": 7,
+                "difficultyPolicy": "fixed-zero-controlled-diagnostic",
+                "seedPolicy": {
+                    "kind": "productionInventoryDerived",
+                    "sharedNumericSeedAcrossGoldAndPredicted": True,
+                },
+            }, sort_keys=True) + "\n").encode(),
+        )
+        assessment_evaluator = artifact("assessment-evaluator.swift", b"evaluator\n")
+        assessment_validation = artifact("assessment-validation.swift", b"validation\n")
         suites = {
             "schemaVersion": 1,
             "status": "frozen",
@@ -301,6 +319,17 @@ def test_execution_prerequisite_freeze_contract() -> None:
                 }
                 for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
             ],
+        }
+        assessment_suite = next(
+            suite
+            for suite in suites["suites"]
+            if suite["evidenceKind"] == "assessmentConsequences"
+        )
+        assessment_suite["assessmentContract"] = {
+            "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
+            "responsePolicy": assessment_policy,
+            "swiftEvaluator": assessment_evaluator,
+            "validationImplementation": assessment_validation,
         }
         suite_path = directory / "scenario-registry.json"
         suite_bytes = (json.dumps(suites, sort_keys=True) + "\n").encode()
@@ -364,6 +393,44 @@ def test_execution_prerequisite_freeze_contract() -> None:
             "self-test",
         )
         assert result["scenarioSuiteRegistrySHA256"] == hashlib.sha256(suite_bytes).hexdigest()
+        assert result["assessmentEvidenceProducerSHA256"] == producer["sha256"]
+        assert result["assessmentResponsePolicySHA256"] == assessment_policy["sha256"]
+        assert result["assessmentResponsePolicyVersion"] == "assessment-self-test-v1"
+        assert result["assessmentSwiftEvaluatorSHA256"] == assessment_evaluator["sha256"]
+        assert result["assessmentValidationImplementationSHA256"] == assessment_validation["sha256"]
+        assert result["assessmentPrimaryInstabilityEndpointID"] \
+            == "selectedDeckSymmetricDifferenceNormalizedByUnion"
+
+        no_shared_seed_policy = artifact(
+            "assessment-policy-no-shared-seed.json",
+            (json.dumps({
+                "schemaVersion": 1,
+                "status": "frozen",
+                "policyVersion": "assessment-self-test-v1",
+                "assessmentMode": {"kind": "targetCoverage", "target": 0.98},
+                "responseSequence": {"evidence": "reportedUnknown", "maximumQuestions": 5},
+                "algorithmVersion": 7,
+                "difficultyPolicy": "fixed-zero-controlled-diagnostic",
+                "seedPolicy": {
+                    "kind": "productionInventoryDerived",
+                    "sharedNumericSeedAcrossGoldAndPredicted": False,
+                },
+            }, sort_keys=True) + "\n").encode(),
+        )
+        no_shared_seed = json.loads(json.dumps(suites))
+        next(
+            suite
+            for suite in no_shared_seed["suites"]
+            if suite["evidenceKind"] == "assessmentConsequences"
+        )["assessmentContract"]["responsePolicy"] = no_shared_seed_policy
+        expect_error(
+            lambda: require_frozen_scenario_registry(
+                no_shared_seed,
+                repo,
+                "self-test",
+            ),
+            "no frozen shared gold/predicted seed",
+        )
 
         malformed_command = json.loads(json.dumps(suites))
         malformed_command["suites"][0]["checks"][0]["command"] = []
@@ -416,6 +483,27 @@ def test_invariant_suite_runner_contract() -> None:
         directory = Path(raw)
         check_path = directory / "check.py"
         check_path.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        assessment_policy_path = directory / "assessment-policy.json"
+        assessment_policy_path.write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "status": "frozen",
+                "policyVersion": "assessment-self-test-v1",
+                "assessmentMode": {"kind": "targetCoverage", "target": 0.98},
+                "responseSequence": {"evidence": "reportedUnknown", "maximumQuestions": 5},
+                "algorithmVersion": 7,
+                "difficultyPolicy": "fixed-zero-controlled-diagnostic",
+                "seedPolicy": {
+                    "kind": "productionInventoryDerived",
+                    "sharedNumericSeedAcrossGoldAndPredicted": True,
+                },
+            }),
+            encoding="utf-8",
+        )
+        assessment_evaluator_path = directory / "assessment-evaluator.swift"
+        assessment_evaluator_path.write_text("evaluator\n", encoding="utf-8")
+        assessment_validation_path = directory / "assessment-validation.swift"
+        assessment_validation_path.write_text("validation\n", encoding="utf-8")
 
         def reference(path: Path) -> dict:
             return {
@@ -445,6 +533,17 @@ def test_invariant_suite_runner_contract() -> None:
                 }
                 for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
             ],
+        }
+        assessment_suite = next(
+            suite
+            for suite in suites["suites"]
+            if suite["evidenceKind"] == "assessmentConsequences"
+        )
+        assessment_suite["assessmentContract"] = {
+            "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
+            "responsePolicy": reference(assessment_policy_path),
+            "swiftEvaluator": reference(assessment_evaluator_path),
+            "validationImplementation": reference(assessment_validation_path),
         }
         registry_path = directory / "scenario-registry.json"
         registry_path.write_text(
@@ -681,6 +780,27 @@ def test_confirmatory_freeze_cli() -> None:
         resource_path.write_bytes(b"resource\n")
         extraction_path = directory / "extraction.swift"
         extraction_path.write_text("extraction\n", encoding="utf-8")
+        assessment_policy_path = directory / "assessment-policy.json"
+        assessment_policy_path.write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "status": "frozen",
+                "policyVersion": "assessment-self-test-v1",
+                "assessmentMode": {"kind": "targetCoverage", "target": 0.98},
+                "responseSequence": {"evidence": "reportedUnknown", "maximumQuestions": 5},
+                "algorithmVersion": 7,
+                "difficultyPolicy": "fixed-zero-controlled-diagnostic",
+                "seedPolicy": {
+                    "kind": "productionInventoryDerived",
+                    "sharedNumericSeedAcrossGoldAndPredicted": True,
+                },
+            }),
+            encoding="utf-8",
+        )
+        assessment_evaluator_path = directory / "assessment-evaluator.swift"
+        assessment_evaluator_path.write_text("evaluator\n", encoding="utf-8")
+        assessment_validation_path = directory / "assessment-validation.swift"
+        assessment_validation_path.write_text("validation\n", encoding="utf-8")
 
         def reference(path: Path, *, name: str | None = None) -> dict:
             return {
@@ -711,6 +831,17 @@ def test_confirmatory_freeze_cli() -> None:
                 }
                 for kind in sorted(REQUIRED_SCENARIO_EVIDENCE)
             ],
+        }
+        assessment_suite = next(
+            suite
+            for suite in scenario_registry["suites"]
+            if suite["evidenceKind"] == "assessmentConsequences"
+        )
+        assessment_suite["assessmentContract"] = {
+            "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
+            "responsePolicy": reference(assessment_policy_path),
+            "swiftEvaluator": reference(assessment_evaluator_path),
+            "validationImplementation": reference(assessment_validation_path),
         }
         scenario_path = write("scenario-registry.json", scenario_registry)
         prerequisites = {
@@ -797,6 +928,17 @@ def test_confirmatory_freeze_cli() -> None:
         assert freeze["scenarioSuiteRegistrySHA256"] == hashlib.sha256(
             scenario_path.read_bytes()
         ).hexdigest()
+        assert freeze["assessmentEvidenceProducerSHA256"] \
+            == hashlib.sha256(producer_path.read_bytes()).hexdigest()
+        assert freeze["assessmentResponsePolicySHA256"] \
+            == hashlib.sha256(assessment_policy_path.read_bytes()).hexdigest()
+        assert freeze["assessmentResponsePolicyVersion"] == "assessment-self-test-v1"
+        assert freeze["assessmentSwiftEvaluatorSHA256"] \
+            == hashlib.sha256(assessment_evaluator_path.read_bytes()).hexdigest()
+        assert freeze["assessmentValidationImplementationSHA256"] \
+            == hashlib.sha256(assessment_validation_path.read_bytes()).hexdigest()
+        assert freeze["assessmentPrimaryInstabilityEndpointID"] \
+            == "selectedDeckSymmetricDifferenceNormalizedByUnion"
 
         missing_command = list(command)
         second_gold_index = len(missing_command) - 1 - missing_command[::-1].index(

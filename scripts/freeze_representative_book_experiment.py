@@ -55,6 +55,8 @@ REQUIRED_SCENARIO_EVIDENCE = {
     "performance",
 }
 
+ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -97,7 +99,7 @@ def require_frozen_scenario_registry(
     registry: dict,
     repo_root: Path,
     protocol_version: object,
-) -> None:
+) -> dict:
     if registry.get("schemaVersion") != 1 or registry.get("status") != "frozen":
         raise ValueError("scenario suite registry is not frozen")
     if registry.get("protocolVersion") != protocol_version:
@@ -164,6 +166,75 @@ def require_frozen_scenario_registry(
             "scenario suite registry is missing required evidence kinds: "
             + ", ".join(sorted(missing))
         )
+    assessment = by_kind["assessmentConsequences"]
+    contract = assessment.get("assessmentContract")
+    if not isinstance(contract, dict):
+        raise ValueError("assessment scenario suite has no frozen assessment contract")
+    if contract.get("primaryEndpointID") != ASSESSMENT_PRIMARY_ENDPOINT:
+        raise ValueError("assessment scenario suite has the wrong frozen primary endpoint")
+    response_policy = contract.get("responsePolicy")
+    swift_evaluator = contract.get("swiftEvaluator")
+    validation_implementation = contract.get("validationImplementation")
+    if not isinstance(response_policy, dict):
+        raise ValueError("assessment scenario suite has no frozen response policy")
+    if not isinstance(swift_evaluator, dict):
+        raise ValueError("assessment scenario suite has no frozen Swift evaluator")
+    if not isinstance(validation_implementation, dict):
+        raise ValueError("assessment scenario suite has no frozen Validation implementation")
+    response_policy_path = require_hashed_artifact(
+        repo_root,
+        response_policy,
+        "assessment response policy",
+    )
+    swift_evaluator_path = require_hashed_artifact(
+        repo_root,
+        swift_evaluator,
+        "assessment Swift evaluator",
+    )
+    validation_implementation_path = require_hashed_artifact(
+        repo_root,
+        validation_implementation,
+        "assessment Validation implementation",
+    )
+    try:
+        policy = json.loads(response_policy_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError("assessment response policy is not valid JSON") from error
+    if policy.get("schemaVersion") != 1 or policy.get("status") != "frozen":
+        raise ValueError("assessment response policy is not frozen")
+    policy_version = policy.get("policyVersion")
+    if not isinstance(policy_version, str) or not policy_version.strip():
+        raise ValueError("assessment response policy has no frozen policyVersion")
+    assessment_mode = policy.get("assessmentMode")
+    target = assessment_mode.get("target") if isinstance(assessment_mode, dict) else None
+    if not isinstance(assessment_mode, dict) or assessment_mode.get("kind") != "targetCoverage" \
+            or not is_number(target) or not 0 < float(target) <= 1:
+        raise ValueError("assessment response policy has no frozen target-coverage mode")
+    response_sequence = policy.get("responseSequence")
+    if not isinstance(response_sequence, dict) \
+            or response_sequence.get("evidence") != "reportedUnknown" \
+            or not isinstance(response_sequence.get("maximumQuestions"), int) \
+            or isinstance(response_sequence.get("maximumQuestions"), bool) \
+            or response_sequence["maximumQuestions"] < 0:
+        raise ValueError("assessment response policy has no frozen reportedUnknown trajectory")
+    if not is_positive_int(policy.get("algorithmVersion")):
+        raise ValueError("assessment response policy has no frozen algorithm version")
+    if policy.get("difficultyPolicy") != "fixed-zero-controlled-diagnostic":
+        raise ValueError("assessment response policy has the wrong frozen difficulty policy")
+    seed_policy = policy.get("seedPolicy")
+    if not isinstance(seed_policy, dict) \
+            or seed_policy.get("kind") != "productionInventoryDerived" \
+            or seed_policy.get("sharedNumericSeedAcrossGoldAndPredicted") is not True:
+        raise ValueError("assessment response policy has no frozen shared gold/predicted seed")
+    producer_path = resolve_artifact_path(repo_root, assessment["producer"]["path"])
+    return {
+        "assessmentEvidenceProducerSHA256": sha256_file(producer_path),
+        "assessmentResponsePolicySHA256": sha256_file(response_policy_path),
+        "assessmentResponsePolicyVersion": policy_version,
+        "assessmentSwiftEvaluatorSHA256": sha256_file(swift_evaluator_path),
+        "assessmentValidationImplementationSHA256": sha256_file(validation_implementation_path),
+        "assessmentPrimaryInstabilityEndpointID": ASSESSMENT_PRIMARY_ENDPOINT,
+    }
 
 
 def require_frozen_execution_prerequisites(
@@ -225,7 +296,11 @@ def require_frozen_execution_prerequisites(
         "scenario suite registry",
     )
     scenario_registry = json.loads(scenario_path.read_text(encoding="utf-8"))
-    require_frozen_scenario_registry(scenario_registry, repo_root, protocol_version)
+    assessment_bindings = require_frozen_scenario_registry(
+        scenario_registry,
+        repo_root,
+        protocol_version,
+    )
 
     performance = prerequisites.get("performance", {})
     if not is_positive_int(performance.get("repetitions")):
@@ -267,6 +342,7 @@ def require_frozen_execution_prerequisites(
     return {
         "scenarioSuiteRegistrySHA256": sha256_file(scenario_path),
         "scenarioSuiteRegistryPath": prerequisites["scenarioSuiteRegistry"]["path"],
+        **assessment_bindings,
     }
 
 

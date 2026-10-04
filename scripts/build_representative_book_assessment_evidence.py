@@ -439,6 +439,7 @@ def validate_confirmatory_assessment_binding(
     freeze: dict,
     response_policy_path: Path,
 ) -> None:
+    policy = json.loads(response_policy_path.read_text(encoding="utf-8"))
     expected = {
         "assessmentEvidenceProducerSHA256": sha256_file(Path(__file__).resolve()),
         "assessmentResponsePolicySHA256": sha256_file(response_policy_path),
@@ -448,6 +449,11 @@ def validate_confirmatory_assessment_binding(
     for field, digest in expected.items():
         if freeze.get(field) != digest:
             raise ValueError(f"confirmatory freeze does not bind current {field}")
+    if freeze.get("assessmentResponsePolicyVersion") != policy.get("policyVersion"):
+        raise ValueError("confirmatory freeze does not bind current assessment response-policy version")
+    if freeze.get("assessmentPrimaryInstabilityEndpointID") \
+            != "selectedDeckSymmetricDifferenceNormalizedByUnion":
+        raise ValueError("confirmatory freeze does not bind the assessment primary instability endpoint")
 
 
 def self_test() -> None:
