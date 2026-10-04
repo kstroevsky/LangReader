@@ -1,8 +1,86 @@
 import Foundation
 import XCTest
+@testable import LeafReaderCore
 @testable import LeafReaderValidation
 
 final class VocabularyLexicalPartitionEvaluatorXCTests: XCTestCase {
+    private func candidate(
+        _ key: String,
+        policy: VocabularyAssessmentIdentityPolicy = .fullInference,
+        occurrenceCount: Int = 1
+    ) -> DocumentVocabularyCandidate {
+        DocumentVocabularyCandidate(
+            canonicalKey: key,
+            displayLemma: key,
+            lexicalItemID: nil,
+            partOfSpeech: .unknown,
+            identityPolicy: policy,
+            observedForms: [
+                VocabularyDocumentObservedForm(surface: key, occurrenceCount: occurrenceCount)
+            ],
+            occurrenceCount: occurrenceCount,
+            representativeRange: VocabularyDocumentSourceRange(
+                unitIndex: 0,
+                utf16Location: 0,
+                utf16Length: key.utf16.count
+            ),
+            generalFrequencyRank: nil,
+            difficulty: 0
+        )
+    }
+
+    func testAssessmentConsequenceNormalizationIsDeterministicAndDefinesEmptyUnionAsZero() {
+        let candidates = [candidate("alpha", occurrenceCount: 3), candidate("beta")]
+        let first = evaluateVocabularyAssessmentConsequence(
+            goldCandidates: candidates,
+            predictedCandidates: candidates,
+            languageCode: "en"
+        )
+        let second = evaluateVocabularyAssessmentConsequence(
+            goldCandidates: candidates,
+            predictedCandidates: candidates,
+            languageCode: "en"
+        )
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.selectedDeckSymmetricDifferenceCount, 0)
+        XCTAssertEqual(first.selectedDeckSymmetricDifferenceNormalizedByUnion, 0)
+        XCTAssertEqual(first.thetaPosteriorJensenShannonDivergence, 0)
+
+        let empty = evaluateVocabularyAssessmentConsequence(
+            goldCandidates: [],
+            predictedCandidates: [],
+            languageCode: "en"
+        )
+        XCTAssertEqual(empty.selectedDeckUnionCount, 0)
+        XCTAssertEqual(empty.selectedDeckSymmetricDifferenceNormalizedByUnion, 0)
+    }
+
+    func testAssessmentConsequenceCountsDirectEvidenceAndFixedOccurrenceDenominators() {
+        let gold = [candidate("alpha", occurrenceCount: 3)]
+        let predicted = [
+            candidate("alpha", occurrenceCount: 2),
+            candidate("anchor|en|surface|alpha|direct|0", policy: .directEvidenceOnly),
+        ]
+        let diagnostics = evaluateVocabularyAssessmentConsequence(
+            goldCandidates: gold,
+            predictedCandidates: predicted,
+            languageCode: "en"
+        )
+        XCTAssertEqual(diagnostics.goldCandidateCount, 1)
+        XCTAssertEqual(diagnostics.predictedCandidateCount, 2)
+        XCTAssertEqual(diagnostics.predictedDirectEvidenceCandidateCount, 1)
+        XCTAssertEqual(diagnostics.goldOccurrenceDenominator, 3)
+        XCTAssertEqual(diagnostics.predictedOccurrenceDenominator, 3)
+        XCTAssertGreaterThanOrEqual(
+            diagnostics.selectedDeckSymmetricDifferenceNormalizedByUnion,
+            0
+        )
+        XCTAssertLessThanOrEqual(
+            diagnostics.selectedDeckSymmetricDifferenceNormalizedByUnion,
+            1
+        )
+    }
+
     func testPolicyFixtureProducesDeterministicRiskCoverageAndSafetyGate() throws {
         let fixtureURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
