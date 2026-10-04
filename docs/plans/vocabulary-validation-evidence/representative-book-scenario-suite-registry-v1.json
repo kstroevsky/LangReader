@@ -8,10 +8,53 @@
       "gateID": "adr0001-assessment-instability",
       "opportunityDefinition": null,
       "minimumExercisedOpportunities": null,
-      "producer": null,
-      "dependencies": [],
+      "producer": {
+        "path": "scripts/build_representative_book_assessment_evidence.py",
+        "sha256": "dd0ef8f30588014612de4ab156206cb2c423c41689f0438876f0689162b1c4be"
+      },
+      "dependencies": [
+        {
+          "path": "scripts/analyze_representative_book_checkpoints.py",
+          "sha256": "9db7ec445b0bc4f20ab77dce80d84b1bf88215724c061d7d28fff8a4497d14fb"
+        },
+        {
+          "path": "scripts/evaluate_representative_book_assessment.sh",
+          "sha256": "b2f03dbe5648c56a844eb7e8cf9e8d2c8faf2c8a8842f74eea2b121e80da60a0"
+        },
+        {
+          "path": "scripts/evaluate_representative_book_assessment.swift",
+          "sha256": "0375c89a26347a2bb19536cbc5985cc67c50928ec806ee448cf5fd7b6f205da2"
+        },
+        {
+          "path": "Sources/LeafReaderValidation/Vocabulary/VocabularyAssessmentConsequenceEvaluator.swift",
+          "sha256": "5c32393d207c07ff7dba60396e28765b26aa84d2e0f05ed9ebcff6c5d9e0b9e6"
+        },
+        {
+          "path": "docs/plans/vocabulary-validation-evidence/representative-book-assessment-response-policy-v1.json",
+          "sha256": "75dc78bb5e5db7ba028ac2c20cd3a974faef93207456f6d6024ea01c4e3b44b0"
+        }
+      ],
       "checks": [],
-      "developmentStatus": "blocked-on-metric-specific-producer-and-frozen-instability-definition"
+      "assessmentContract": {
+        "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
+        "responsePolicy": {
+          "path": "docs/plans/vocabulary-validation-evidence/representative-book-assessment-response-policy-v1.json",
+          "sha256": "75dc78bb5e5db7ba028ac2c20cd3a974faef93207456f6d6024ea01c4e3b44b0"
+        },
+        "swiftEvaluatorWrapper": {
+          "path": "scripts/evaluate_representative_book_assessment.sh",
+          "sha256": "b2f03dbe5648c56a844eb7e8cf9e8d2c8faf2c8a8842f74eea2b121e80da60a0"
+        },
+        "swiftEvaluator": {
+          "path": "scripts/evaluate_representative_book_assessment.swift",
+          "sha256": "0375c89a26347a2bb19536cbc5985cc67c50928ec806ee448cf5fd7b6f205da2"
+        },
+        "validationImplementation": {
+          "path": "Sources/LeafReaderValidation/Vocabulary/VocabularyAssessmentConsequenceEvaluator.swift",
+          "sha256": "5c32393d207c07ff7dba60396e28765b26aa84d2e0f05ed9ebcff6c5d9e0b9e6"
+        }
+      },
+      "developmentStatus": "metric-specific-producer-ready-blocked-on-frozen-seed-threshold-and-opportunity-contract"
     },
     {
       "evidenceKind": "languageRoutingInvariants",

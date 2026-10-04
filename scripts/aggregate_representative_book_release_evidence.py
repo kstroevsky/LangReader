@@ -8,6 +8,12 @@ from pathlib import Path
 
 
 VALID_STATUSES = {"pass", "fail", "inconclusive", "notMeasured", "invalid"}
+SCORING_PANEL_EVIDENCE = {
+    "naturalBookCheckpointAnalysis": {"ordinaryOccurrence", "representative"},
+    "assessmentConsequences": {"ordinaryOccurrence", "representative"},
+}
+ASSESSMENT_GATE_ID = "adr0001-assessment-instability"
+ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
 SCENARIO_EVIDENCE = {
     "assessmentConsequences",
     "languageRoutingInvariants",
@@ -38,6 +44,8 @@ def requirement_keys(freeze: dict) -> list[tuple[str, str | None]]:
                     (check, "representative"),
                 ]
             )
+        elif check == "assessmentConsequences":
+            keys.append((check, "ordinaryOccurrence"))
         else:
             keys.append((check, None))
     return keys
@@ -48,13 +56,67 @@ def evidence_key(value: dict) -> tuple[str, str | None]:
     if not isinstance(kind, str) or not kind:
         raise ValueError("evidence artifact is missing evidenceKind")
     panel = value.get("panel")
-    if kind == "naturalBookCheckpointAnalysis":
-        if panel not in {"ordinaryOccurrence", "representative"}:
-            raise ValueError("natural-book evidence must identify a frozen scoring panel")
+    scoring_panels = SCORING_PANEL_EVIDENCE.get(kind)
+    if scoring_panels is not None:
+        if panel not in scoring_panels:
+            raise ValueError(f"{kind} evidence must identify a frozen scoring panel")
         return kind, panel
     if panel is not None:
         raise ValueError(f"{kind} evidence must not masquerade as a lexical scoring panel")
     return kind, None
+
+
+def validate_assessment_binding(
+    value: dict,
+    freeze: dict,
+    key: tuple[str, str | None],
+) -> None:
+    response_policy = value.get("responsePolicy")
+    if not isinstance(response_policy, dict):
+        raise ValueError(f"{key}: assessment evidence has no response-policy binding")
+    if response_policy.get("sha256") != freeze.get("assessmentResponsePolicySHA256"):
+        raise ValueError(f"{key}: assessment response-policy hash differs from the freeze")
+    if response_policy.get("policyVersion") != freeze.get("assessmentResponsePolicyVersion"):
+        raise ValueError(f"{key}: assessment response-policy version differs from the freeze")
+
+    primary_endpoint = value.get("primaryEndpoint")
+    if not isinstance(primary_endpoint, dict) \
+            or primary_endpoint.get("endpointID") != ASSESSMENT_PRIMARY_ENDPOINT \
+            or primary_endpoint.get("endpointID") != freeze.get("assessmentPrimaryInstabilityEndpointID"):
+        raise ValueError(f"{key}: assessment primary endpoint differs from the freeze")
+
+    provenance = value.get("provenance")
+    if not isinstance(provenance, dict):
+        raise ValueError(f"{key}: assessment evidence has no provenance binding")
+    expected_hashes = {
+        "producerSHA256": "assessmentEvidenceProducerSHA256",
+        "swiftEvaluatorWrapperSHA256": "assessmentSwiftEvaluatorWrapperSHA256",
+        "swiftEvaluatorSHA256": "assessmentSwiftEvaluatorSHA256",
+        "validationImplementationSHA256": "assessmentValidationImplementationSHA256",
+    }
+    for evidence_field, freeze_field in expected_hashes.items():
+        if provenance.get(evidence_field) != freeze.get(freeze_field):
+            raise ValueError(f"{key}: {evidence_field} differs from the freeze")
+
+    if value.get("scenarioSuiteRegistrySHA256") != freeze.get("scenarioSuiteRegistrySHA256"):
+        raise ValueError(f"{key}: assessment scenario registry differs from the freeze")
+    if value.get("endpointRegistrySHA256") != freeze.get("endpointRegistrySHA256"):
+        raise ValueError(f"{key}: assessment endpoint registry differs from the freeze")
+
+    required_gate_ids = {
+        gate.get("gateID")
+        for gate in value.get("gateResults", [])
+        if gate.get("required", True)
+    }
+    if key[1] == "ordinaryOccurrence":
+        if required_gate_ids != {ASSESSMENT_GATE_ID}:
+            raise ValueError(
+                f"{key}: ordinary-occurrence assessment evidence must contain exactly the frozen primary gate"
+            )
+    elif required_gate_ids:
+        raise ValueError(
+            f"{key}: non-primary assessment panel must not contribute a required release gate"
+        )
 
 
 def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[str, str | None]:
@@ -99,6 +161,8 @@ def validate_evidence(value: dict, freeze: dict, freeze_sha256: str) -> tuple[st
         opportunity_count = value.get("exercisedOpportunityCount")
         if not isinstance(opportunity_count, int) or opportunity_count <= 0:
             raise ValueError(f"{key}: scenario evidence has no exercised opportunities")
+    if key[0] == "assessmentConsequences":
+        validate_assessment_binding(value, freeze, key)
     return key
 
 

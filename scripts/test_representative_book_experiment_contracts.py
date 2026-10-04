@@ -298,6 +298,7 @@ def test_execution_prerequisite_freeze_contract() -> None:
             }, sort_keys=True) + "\n").encode(),
         )
         assessment_evaluator = artifact("assessment-evaluator.swift", b"evaluator\n")
+        assessment_evaluator_wrapper = artifact("assessment-evaluator.sh", b"wrapper\n")
         assessment_validation = artifact("assessment-validation.swift", b"validation\n")
         suites = {
             "schemaVersion": 1,
@@ -325,9 +326,11 @@ def test_execution_prerequisite_freeze_contract() -> None:
             for suite in suites["suites"]
             if suite["evidenceKind"] == "assessmentConsequences"
         )
+        assessment_suite["checks"] = []
         assessment_suite["assessmentContract"] = {
             "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
             "responsePolicy": assessment_policy,
+            "swiftEvaluatorWrapper": assessment_evaluator_wrapper,
             "swiftEvaluator": assessment_evaluator,
             "validationImplementation": assessment_validation,
         }
@@ -396,6 +399,8 @@ def test_execution_prerequisite_freeze_contract() -> None:
         assert result["assessmentEvidenceProducerSHA256"] == producer["sha256"]
         assert result["assessmentResponsePolicySHA256"] == assessment_policy["sha256"]
         assert result["assessmentResponsePolicyVersion"] == "assessment-self-test-v1"
+        assert result["assessmentSwiftEvaluatorWrapperSHA256"] \
+            == assessment_evaluator_wrapper["sha256"]
         assert result["assessmentSwiftEvaluatorSHA256"] == assessment_evaluator["sha256"]
         assert result["assessmentValidationImplementationSHA256"] == assessment_validation["sha256"]
         assert result["assessmentPrimaryInstabilityEndpointID"] \
@@ -433,7 +438,12 @@ def test_execution_prerequisite_freeze_contract() -> None:
         )
 
         malformed_command = json.loads(json.dumps(suites))
-        malformed_command["suites"][0]["checks"][0]["command"] = []
+        malformed_suite = next(
+            suite
+            for suite in malformed_command["suites"]
+            if suite["evidenceKind"] != "assessmentConsequences"
+        )
+        malformed_suite["checks"][0]["command"] = []
         expect_error(
             lambda: require_frozen_scenario_registry(
                 malformed_command,
@@ -455,7 +465,12 @@ def test_execution_prerequisite_freeze_contract() -> None:
         )
 
         missing_opportunity_count = json.loads(json.dumps(suites))
-        del missing_opportunity_count["suites"][0]["checks"][0]["opportunityCount"]
+        opportunity_suite = next(
+            suite
+            for suite in missing_opportunity_count["suites"]
+            if suite["evidenceKind"] != "assessmentConsequences"
+        )
+        del opportunity_suite["checks"][0]["opportunityCount"]
         expect_error(
             lambda: require_frozen_scenario_registry(
                 missing_opportunity_count,
@@ -502,6 +517,8 @@ def test_invariant_suite_runner_contract() -> None:
         )
         assessment_evaluator_path = directory / "assessment-evaluator.swift"
         assessment_evaluator_path.write_text("evaluator\n", encoding="utf-8")
+        assessment_evaluator_wrapper_path = directory / "assessment-evaluator.sh"
+        assessment_evaluator_wrapper_path.write_text("wrapper\n", encoding="utf-8")
         assessment_validation_path = directory / "assessment-validation.swift"
         assessment_validation_path.write_text("validation\n", encoding="utf-8")
 
@@ -539,9 +556,11 @@ def test_invariant_suite_runner_contract() -> None:
             for suite in suites["suites"]
             if suite["evidenceKind"] == "assessmentConsequences"
         )
+        assessment_suite["checks"] = []
         assessment_suite["assessmentContract"] = {
             "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
             "responsePolicy": reference(assessment_policy_path),
+            "swiftEvaluatorWrapper": reference(assessment_evaluator_wrapper_path),
             "swiftEvaluator": reference(assessment_evaluator_path),
             "validationImplementation": reference(assessment_validation_path),
         }
@@ -799,6 +818,8 @@ def test_confirmatory_freeze_cli() -> None:
         )
         assessment_evaluator_path = directory / "assessment-evaluator.swift"
         assessment_evaluator_path.write_text("evaluator\n", encoding="utf-8")
+        assessment_evaluator_wrapper_path = directory / "assessment-evaluator.sh"
+        assessment_evaluator_wrapper_path.write_text("wrapper\n", encoding="utf-8")
         assessment_validation_path = directory / "assessment-validation.swift"
         assessment_validation_path.write_text("validation\n", encoding="utf-8")
 
@@ -837,9 +858,11 @@ def test_confirmatory_freeze_cli() -> None:
             for suite in scenario_registry["suites"]
             if suite["evidenceKind"] == "assessmentConsequences"
         )
+        assessment_suite["checks"] = []
         assessment_suite["assessmentContract"] = {
             "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
             "responsePolicy": reference(assessment_policy_path),
+            "swiftEvaluatorWrapper": reference(assessment_evaluator_wrapper_path),
             "swiftEvaluator": reference(assessment_evaluator_path),
             "validationImplementation": reference(assessment_validation_path),
         }
@@ -935,6 +958,8 @@ def test_confirmatory_freeze_cli() -> None:
         assert freeze["assessmentResponsePolicyVersion"] == "assessment-self-test-v1"
         assert freeze["assessmentSwiftEvaluatorSHA256"] \
             == hashlib.sha256(assessment_evaluator_path.read_bytes()).hexdigest()
+        assert freeze["assessmentSwiftEvaluatorWrapperSHA256"] \
+            == hashlib.sha256(assessment_evaluator_wrapper_path.read_bytes()).hexdigest()
         assert freeze["assessmentValidationImplementationSHA256"] \
             == hashlib.sha256(assessment_validation_path.read_bytes()).hexdigest()
         assert freeze["assessmentPrimaryInstabilityEndpointID"] \

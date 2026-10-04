@@ -140,8 +140,14 @@ def require_frozen_scenario_registry(
                 f"scenario suite {kind} dependency {dependency_index}",
             )
         checks = suite.get("checks")
-        if not isinstance(checks, list) or not checks:
+        if not isinstance(checks, list):
+            raise ValueError(f"scenario suite {kind} checks are malformed")
+        if kind != "assessmentConsequences" and not checks:
             raise ValueError(f"scenario suite {kind} has no frozen checks")
+        if kind == "assessmentConsequences" and checks:
+            raise ValueError(
+                "assessment scenario suite is metric-specific and must not use invariant checks"
+            )
         for index, check in enumerate(checks):
             if not isinstance(check, dict):
                 raise ValueError(f"scenario suite {kind} check {index} is malformed")
@@ -173,10 +179,13 @@ def require_frozen_scenario_registry(
     if contract.get("primaryEndpointID") != ASSESSMENT_PRIMARY_ENDPOINT:
         raise ValueError("assessment scenario suite has the wrong frozen primary endpoint")
     response_policy = contract.get("responsePolicy")
+    swift_evaluator_wrapper = contract.get("swiftEvaluatorWrapper")
     swift_evaluator = contract.get("swiftEvaluator")
     validation_implementation = contract.get("validationImplementation")
     if not isinstance(response_policy, dict):
         raise ValueError("assessment scenario suite has no frozen response policy")
+    if not isinstance(swift_evaluator_wrapper, dict):
+        raise ValueError("assessment scenario suite has no frozen Swift evaluator wrapper")
     if not isinstance(swift_evaluator, dict):
         raise ValueError("assessment scenario suite has no frozen Swift evaluator")
     if not isinstance(validation_implementation, dict):
@@ -185,6 +194,11 @@ def require_frozen_scenario_registry(
         repo_root,
         response_policy,
         "assessment response policy",
+    )
+    swift_evaluator_wrapper_path = require_hashed_artifact(
+        repo_root,
+        swift_evaluator_wrapper,
+        "assessment Swift evaluator wrapper",
     )
     swift_evaluator_path = require_hashed_artifact(
         repo_root,
@@ -231,6 +245,7 @@ def require_frozen_scenario_registry(
         "assessmentEvidenceProducerSHA256": sha256_file(producer_path),
         "assessmentResponsePolicySHA256": sha256_file(response_policy_path),
         "assessmentResponsePolicyVersion": policy_version,
+        "assessmentSwiftEvaluatorWrapperSHA256": sha256_file(swift_evaluator_wrapper_path),
         "assessmentSwiftEvaluatorSHA256": sha256_file(swift_evaluator_path),
         "assessmentValidationImplementationSHA256": sha256_file(validation_implementation_path),
         "assessmentPrimaryInstabilityEndpointID": ASSESSMENT_PRIMARY_ENDPOINT,

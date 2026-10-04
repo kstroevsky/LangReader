@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
+import random
 import subprocess
 import tempfile
 from collections import defaultdict
@@ -15,6 +17,7 @@ from analyze_representative_book_checkpoints import (
     annotation_map,
     build_observations,
     export_path,
+    percentile,
     sha256_file,
     validate_confirmatory_freeze,
 )
@@ -30,6 +33,16 @@ EVALUATOR_SOURCE = ROOT / "scripts/evaluate_representative_book_assessment.swift
 VALIDATION_SOURCE = (
     ROOT
     / "Sources/LeafReaderValidation/Vocabulary/VocabularyAssessmentConsequenceEvaluator.swift"
+)
+PRIMARY_ASSESSMENT_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
+ASSESSMENT_RELEASE_GATE_ID = "adr0001-assessment-instability"
+ASSESSMENT_RELEASE_METRIC = "assessmentInstabilityDelta"
+PRIMARY_ASSESSMENT_PANEL = "ordinaryOccurrence"
+ASSESSMENT_CONTRASTS = (
+    ("A-requested", "B-requested"),
+    ("B-requested", "C-requested"),
+    ("A-requested", "C-requested"),
+    ("C-requested", "C-automatic"),
 )
 VALID_POS = {
     "noun",
@@ -280,6 +293,294 @@ def run_swift_evaluator(fixture: dict) -> dict:
     return report
 
 
+def is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and math.isfinite(float(value))
+
+
+def _mean(values: list[float]) -> float:
+    if not values:
+        raise ValueError("cannot average an empty assessment population")
+    return sum(values) / len(values)
+
+
+def assessment_documents(comparisons: list[dict]) -> list[dict]:
+    by_document: dict[str, dict] = {}
+    for comparison in comparisons:
+        document_id = _nonempty(comparison.get("documentID"))
+        run_id = _nonempty(comparison.get("runID"))
+        work_family_id = _nonempty(comparison.get("workFamilyID"))
+        dependency_group_id = _nonempty(comparison.get("dependencyGroupID"))
+        diagnostics = comparison.get("diagnostics")
+        if document_id is None or run_id not in RUN_IDS:
+            raise ValueError("assessment comparison is missing document/run identity")
+        if work_family_id is None or dependency_group_id is None:
+            raise ValueError(f"{document_id}: assessment comparison is missing dependence metadata")
+        if not isinstance(diagnostics, dict):
+            raise ValueError(f"{document_id}|{run_id}: assessment diagnostics are missing")
+        value = diagnostics.get(PRIMARY_ASSESSMENT_ENDPOINT)
+        if not is_number(value) or not 0 <= float(value) <= 1:
+            raise ValueError(
+                f"{document_id}|{run_id}: primary assessment instability is not a finite proportion"
+            )
+
+        document = by_document.setdefault(
+            document_id,
+            {
+                "documentID": document_id,
+                "workFamilyID": work_family_id,
+                "dependencyGroupID": dependency_group_id,
+                "languageCode": comparison.get("languageCode"),
+                "runValues": {},
+            },
+        )
+        if document["workFamilyID"] != work_family_id \
+                or document["dependencyGroupID"] != dependency_group_id:
+            raise ValueError(f"{document_id}: assessment dependence metadata changed across runs")
+        if run_id in document["runValues"]:
+            raise ValueError(f"{document_id}: duplicate assessment comparison for {run_id}")
+        document["runValues"][run_id] = float(value)
+
+    for document in by_document.values():
+        missing = set(RUN_IDS) - set(document["runValues"])
+        if missing:
+            raise ValueError(
+                f"{document['documentID']}: assessment comparison set is incomplete: {sorted(missing)}"
+            )
+    return [by_document[key] for key in sorted(by_document)]
+
+
+def equal_work_macro(documents: list[dict], run_id: str) -> float:
+    by_work: dict[tuple[object, str], list[float]] = defaultdict(list)
+    for document in documents:
+        work_family_id = document["workFamilyID"]
+        draw_id = document.get("_bootstrapDraw")
+        by_work[(draw_id, work_family_id)].append(float(document["runValues"][run_id]))
+    work_means = [_mean(values) for values in by_work.values()]
+    return _mean(work_means)
+
+
+def assessment_contrast(
+    documents: list[dict],
+    checkpoint_from: str,
+    checkpoint_to: str,
+) -> dict:
+    from_value = equal_work_macro(documents, checkpoint_from)
+    to_value = equal_work_macro(documents, checkpoint_to)
+    return {
+        "from": checkpoint_from,
+        "to": checkpoint_to,
+        "fromValue": from_value,
+        "toValue": to_value,
+        "pointDelta": to_value - from_value,
+    }
+
+
+def paired_assessment_bootstrap(
+    documents: list[dict],
+    checkpoint_from: str,
+    checkpoint_to: str,
+    replicates: int | None,
+    confidence: float,
+    seed: int,
+    *,
+    cluster_field: str,
+) -> dict:
+    result = assessment_contrast(documents, checkpoint_from, checkpoint_to)
+    if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates <= 0:
+        result["bootstrap"] = {
+            "status": "notRun",
+            "reason": "bootstrap replicate count is not frozen",
+        }
+        return result
+
+    by_cluster: dict[str, list[dict]] = defaultdict(list)
+    for document in documents:
+        cluster = _nonempty(document.get(cluster_field))
+        if cluster is None:
+            raise ValueError(f"assessment document is missing bootstrap cluster {cluster_field}")
+        by_cluster[cluster].append(document)
+    clusters = sorted(by_cluster)
+    if not clusters:
+        raise ValueError(f"no {cluster_field} clusters are available for assessment bootstrap")
+
+    rng = random.Random(seed)
+    deltas: list[float] = []
+    for _ in range(replicates):
+        selected = [clusters[rng.randrange(len(clusters))] for _ in clusters]
+        resampled: list[dict] = []
+        for draw_index, cluster in enumerate(selected):
+            for document in by_cluster[cluster]:
+                clone = dict(document)
+                clone["_bootstrapDraw"] = draw_index
+                resampled.append(clone)
+        deltas.append(
+            assessment_contrast(resampled, checkpoint_from, checkpoint_to)["pointDelta"]
+        )
+
+    alpha = (1 - confidence) / 2
+    result["bootstrap"] = {
+        "status": "complete",
+        "cluster": cluster_field,
+        "confidence": confidence,
+        "replicates": replicates,
+        "validReplicateCount": len(deltas),
+        "validReplicateFraction": len(deltas) / replicates,
+        "interval": {
+            "lowerBound": percentile(deltas, alpha),
+            "upperBound": percentile(deltas, 1 - alpha),
+        },
+        "seed": seed,
+    }
+    return result
+
+
+def assessment_analysis(comparisons: list[dict], rules: dict) -> dict:
+    documents = assessment_documents(comparisons)
+    bootstrap = rules.get("bootstrap", {})
+    replicates = bootstrap.get("replicates")
+    confidence = float(bootstrap.get("confidenceInterval", 0.95))
+    seed = int(bootstrap.get("seed", 20261002))
+    primary_cluster = bootstrap.get("primaryCluster", "dependencyGroupID")
+    sensitivity_cluster = bootstrap.get("sensitivityCluster", "workFamilyID")
+    contrasts = {}
+    for index, (lhs, rhs) in enumerate(ASSESSMENT_CONTRASTS):
+        key = f"{lhs}->{rhs}"
+        contrasts[key] = {
+            "dependencyGroupPrimary": paired_assessment_bootstrap(
+                documents,
+                lhs,
+                rhs,
+                replicates,
+                confidence,
+                seed + index,
+                cluster_field=primary_cluster,
+            ),
+            "workFamilySensitivity": paired_assessment_bootstrap(
+                documents,
+                lhs,
+                rhs,
+                replicates,
+                confidence,
+                seed + 100 + index,
+                cluster_field=sensitivity_cluster,
+            ),
+        }
+
+    return {
+        "primaryEstimand": {
+            "unit": "equal work-family macro",
+            "description": (
+                "Assessment instability is computed per document against gold, documents are averaged "
+                "within work family, and work families receive equal weight. Dependency groups define "
+                "the primary bootstrap uncertainty rather than the estimand weighting."
+            ),
+            "runValues": {
+                run_id: equal_work_macro(documents, run_id) for run_id in RUN_IDS
+            },
+        },
+        "contrasts": contrasts,
+        "support": {
+            "documentCount": len(documents),
+            "workFamilyCount": len({row["workFamilyID"] for row in documents}),
+            "dependencyGroupCount": len({row["dependencyGroupID"] for row in documents}),
+        },
+    }
+
+
+def require_assessment_endpoint(endpoint_registry: dict) -> dict:
+    if endpoint_registry.get("schemaVersion") != 1 \
+            or endpoint_registry.get("status") != "frozen":
+        raise ValueError("confirmatory assessment requires a frozen endpoint registry")
+    matching = [
+        endpoint
+        for endpoint in endpoint_registry.get("endpoints", [])
+        if endpoint.get("endpointID") == ASSESSMENT_RELEASE_GATE_ID
+    ]
+    if len(matching) != 1:
+        raise ValueError("frozen endpoint registry does not contain exactly one assessment gate")
+    endpoint = matching[0]
+    expected = {
+        "panel": PRIMARY_ASSESSMENT_PANEL,
+        "contrast": "A-requested->B-requested",
+        "metric": ASSESSMENT_RELEASE_METRIC,
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+        "requiredForRelease": True,
+    }
+    for field, value in expected.items():
+        if endpoint.get(field) != value:
+            raise ValueError(f"assessment endpoint has incompatible {field}")
+    if not is_number(endpoint.get("thresholdValue")):
+        raise ValueError("assessment endpoint has no frozen threshold")
+    return endpoint
+
+
+def assessment_gate_result(analysis: dict, endpoint: dict) -> dict:
+    primary = analysis["contrasts"]["A-requested->B-requested"]["dependencyGroupPrimary"]
+    bootstrap = primary.get("bootstrap", {})
+    threshold = float(endpoint["thresholdValue"])
+    point = primary.get("pointDelta")
+    interval = bootstrap.get("interval") if isinstance(bootstrap, dict) else None
+    upper = interval.get("upperBound") if isinstance(interval, dict) else None
+
+    status = "inconclusive"
+    reason = "assessment bootstrap uncertainty is unavailable"
+    if is_number(point) and float(point) > threshold:
+        status = "fail"
+        reason = "observed A-to-B assessment-instability delta exceeds the frozen threshold"
+    elif bootstrap.get("status") == "complete" and is_number(upper):
+        if float(upper) <= threshold:
+            status = "pass"
+            reason = "upper dependency-group bootstrap bound satisfies the frozen threshold"
+        else:
+            reason = (
+                "point estimate satisfies the frozen threshold but the upper dependency-group "
+                "bootstrap bound does not establish it"
+            )
+
+    return {
+        "gateID": ASSESSMENT_RELEASE_GATE_ID,
+        "required": True,
+        "status": status,
+        "reason": reason,
+        "panel": PRIMARY_ASSESSMENT_PANEL,
+        "contrast": endpoint["contrast"],
+        "metric": endpoint["metric"],
+        "direction": endpoint["direction"],
+        "thresholdValue": threshold,
+        "pointEstimate": point,
+        "confidenceMethod": endpoint["confidenceMethod"],
+        "confidenceInterval": interval,
+    }
+
+
+def validate_confirmatory_analysis_contract(freeze: dict, rules: dict) -> None:
+    if rules.get("analysisStatus") != "frozen":
+        raise ValueError("confirmatory assessment requires frozen analysis rules")
+    bootstrap = rules.get("bootstrap")
+    if not isinstance(bootstrap, dict):
+        raise ValueError("confirmatory assessment analysis rules have no bootstrap contract")
+    primary_cluster = bootstrap.get("primaryCluster")
+    sensitivity_cluster = bootstrap.get("sensitivityCluster")
+    replicates = bootstrap.get("replicates")
+    confidence = bootstrap.get("confidenceInterval")
+    seed = bootstrap.get("seed")
+    if primary_cluster != "dependencyGroupID" \
+            or primary_cluster != freeze.get("bootstrapPrimaryCluster"):
+        raise ValueError("confirmatory assessment primary bootstrap cluster is not frozen")
+    if sensitivity_cluster != "workFamilyID" \
+            or sensitivity_cluster != freeze.get("bootstrapSensitivityCluster"):
+        raise ValueError("confirmatory assessment sensitivity bootstrap cluster is not frozen")
+    if not isinstance(replicates, int) or isinstance(replicates, bool) or replicates <= 0 \
+            or replicates != freeze.get("bootstrapReplicates"):
+        raise ValueError("confirmatory assessment bootstrap replicate count is not frozen")
+    if not is_number(confidence) or abs(float(confidence) - 0.95) > 1e-12:
+        raise ValueError("confirmatory assessment requires the frozen 95% bootstrap interval")
+    if not isinstance(seed, int) or isinstance(seed, bool):
+        raise ValueError("confirmatory assessment bootstrap seed is not frozen")
+
+
 def build_assessment_evidence(
     corpus: dict,
     gold: dict,
@@ -340,6 +641,8 @@ def build_assessment_evidence(
             })
             metadata_by_id[comparison_id] = {
                 "documentID": document_id,
+                "workFamilyID": document.get("workFamilyID"),
+                "dependencyGroupID": document.get("dependencyGroupID"),
                 "panel": gold.get("panel"),
                 "checkpoint": checkpoint,
                 "checkpointRevision": corpus["checkpoints"][checkpoint],
@@ -382,8 +685,8 @@ def build_assessment_evidence(
             **metadata,
             "diagnostics": diagnostics,
             "primaryInstabilityEndpoint": {
-                "endpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
-                "value": diagnostics.get("selectedDeckSymmetricDifferenceNormalizedByUnion"),
+                "endpointID": PRIMARY_ASSESSMENT_ENDPOINT,
+                "value": diagnostics.get(PRIMARY_ASSESSMENT_ENDPOINT),
                 "definition": (
                     "selected-deck symmetric-difference cardinality divided by the gold/predicted "
                     "selected-deck union cardinality; both-empty is zero"
@@ -412,7 +715,7 @@ def build_assessment_evidence(
                 policy["sharedNumericSeedAcrossGoldAndPredicted"],
         },
         "primaryEndpoint": {
-            "endpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
+            "endpointID": PRIMARY_ASSESSMENT_ENDPOINT,
             "acceptanceThreshold": None,
             "status": "development-unfrozen",
         },
@@ -435,24 +738,110 @@ def build_assessment_evidence(
     }
 
 
+def finalize_confirmatory_evidence(
+    evidence: dict,
+    *,
+    freeze: dict,
+    freeze_sha256: str,
+    rules: dict,
+    endpoint_registry: dict,
+    endpoint_registry_sha256: str,
+) -> dict:
+    panel = evidence.get("panel")
+    if panel not in {"ordinaryOccurrence", "representative"}:
+        raise ValueError("confirmatory assessment evidence requires a frozen scoring panel")
+    if endpoint_registry.get("protocolVersion") != evidence.get("protocolVersion"):
+        raise ValueError("assessment endpoint registry targets a different protocol")
+    if endpoint_registry_sha256 != freeze.get("endpointRegistrySHA256"):
+        raise ValueError("confirmatory assessment endpoint registry differs from the execution freeze")
+    validate_confirmatory_analysis_contract(freeze, rules)
+
+    analysis = assessment_analysis(evidence["comparisons"], rules)
+    support = analysis["support"]
+    if support["documentCount"] <= 0:
+        raise ValueError("confirmatory assessment evidence has no document opportunities")
+
+    if panel == PRIMARY_ASSESSMENT_PANEL:
+        endpoint = require_assessment_endpoint(endpoint_registry)
+        gate_results = [assessment_gate_result(analysis, endpoint)]
+        status = gate_results[0]["status"]
+        primary_endpoint = {
+            "endpointID": PRIMARY_ASSESSMENT_ENDPOINT,
+            "releaseGateID": ASSESSMENT_RELEASE_GATE_ID,
+            "acceptanceThreshold": endpoint["thresholdValue"],
+            "status": status,
+        }
+        limitations = [
+            "The fixed reportedUnknown response trajectory is a controlled diagnostic, not real-learner evidence.",
+            "The release gate uses the frozen ordinary-occurrence panel only; reconciliation-panel assessment diagnostics remain separate and cannot be pooled into this endpoint.",
+        ]
+    else:
+        gate_results = [
+            {
+                "gateID": "assessment-consequences-representative-diagnostic",
+                "required": False,
+                "status": "pass",
+                "reason": (
+                    "reconciliation-panel assessment diagnostics were measured but are not the frozen "
+                    "ADR-0001 assessment release endpoint"
+                ),
+                "panel": panel,
+            }
+        ]
+        status = "inconclusive"
+        primary_endpoint = {
+            "endpointID": PRIMARY_ASSESSMENT_ENDPOINT,
+            "releaseGateID": None,
+            "acceptanceThreshold": None,
+            "status": "diagnostic-only",
+        }
+        limitations = [
+            "The fixed reportedUnknown response trajectory is a controlled diagnostic, not real-learner evidence.",
+            "This reconciliation-panel artifact is diagnostic-only; only ordinary-occurrence assessment evidence can satisfy the frozen ADR-0001 release gate.",
+        ]
+
+    result = dict(evidence)
+    result.update({
+        "freezeSHA256": freeze_sha256,
+        "checkpoints": freeze.get("checkpoints"),
+        "status": status,
+        "exercisedOpportunityCount": support["documentCount"],
+        "scenarioSuiteRegistrySHA256": freeze.get("scenarioSuiteRegistrySHA256"),
+        "endpointRegistrySHA256": endpoint_registry_sha256,
+        "gateResults": gate_results,
+        "primaryEndpoint": primary_endpoint,
+        "analysis": analysis,
+        "limitations": limitations,
+    })
+    result["provenance"] = {
+        **result["provenance"],
+        "analysisRulesSHA256": freeze.get("analysisRulesSHA256"),
+        "endpointRegistrySHA256": endpoint_registry_sha256,
+    }
+    return result
+
+
 def validate_confirmatory_assessment_binding(
     freeze: dict,
     response_policy_path: Path,
+    endpoint_registry_path: Path,
 ) -> None:
     policy = json.loads(response_policy_path.read_text(encoding="utf-8"))
     expected = {
         "assessmentEvidenceProducerSHA256": sha256_file(Path(__file__).resolve()),
         "assessmentResponsePolicySHA256": sha256_file(response_policy_path),
+        "assessmentSwiftEvaluatorWrapperSHA256": sha256_file(EVALUATOR),
         "assessmentSwiftEvaluatorSHA256": sha256_file(EVALUATOR_SOURCE),
         "assessmentValidationImplementationSHA256": sha256_file(VALIDATION_SOURCE),
     }
     for field, digest in expected.items():
         if freeze.get(field) != digest:
             raise ValueError(f"confirmatory freeze does not bind current {field}")
+    if freeze.get("endpointRegistrySHA256") != sha256_file(endpoint_registry_path):
+        raise ValueError("confirmatory freeze does not bind the current endpoint registry")
     if freeze.get("assessmentResponsePolicyVersion") != policy.get("policyVersion"):
         raise ValueError("confirmatory freeze does not bind current assessment response-policy version")
-    if freeze.get("assessmentPrimaryInstabilityEndpointID") \
-            != "selectedDeckSymmetricDifferenceNormalizedByUnion":
+    if freeze.get("assessmentPrimaryInstabilityEndpointID") != PRIMARY_ASSESSMENT_ENDPOINT:
         raise ValueError("confirmatory freeze does not bind the assessment primary instability endpoint")
 
 
@@ -539,6 +928,80 @@ def self_test() -> None:
             raise
     else:
         raise AssertionError("unresolved shared seed incorrectly became confirmatory-eligible")
+
+    comparisons = []
+    fixture_values = {
+        "book-1": {
+            "workFamilyID": "work-1",
+            "dependencyGroupID": "dependency-1",
+            "values": {
+                "A-requested": 0.8,
+                "B-requested": 0.6,
+                "C-requested": 0.6,
+                "C-automatic": 0.6,
+            },
+        },
+        "book-2": {
+            "workFamilyID": "work-1",
+            "dependencyGroupID": "dependency-1",
+            "values": {
+                "A-requested": 0.4,
+                "B-requested": 0.2,
+                "C-requested": 0.2,
+                "C-automatic": 0.2,
+            },
+        },
+        "book-3": {
+            "workFamilyID": "work-2",
+            "dependencyGroupID": "dependency-2",
+            "values": {
+                "A-requested": 0.6,
+                "B-requested": 0.3,
+                "C-requested": 0.3,
+                "C-automatic": 0.3,
+            },
+        },
+    }
+    for document_id, fixture_value in fixture_values.items():
+        for run_id, value in fixture_value["values"].items():
+            comparisons.append({
+                "documentID": document_id,
+                "workFamilyID": fixture_value["workFamilyID"],
+                "dependencyGroupID": fixture_value["dependencyGroupID"],
+                "runID": run_id,
+                "languageCode": "en",
+                "diagnostics": {PRIMARY_ASSESSMENT_ENDPOINT: value},
+            })
+    rules = {
+        "bootstrap": {
+            "primaryCluster": "dependencyGroupID",
+            "sensitivityCluster": "workFamilyID",
+            "confidenceInterval": 0.95,
+            "replicates": 100,
+            "seed": 7,
+        }
+    }
+    analysis = assessment_analysis(comparisons, rules)
+    if abs(analysis["primaryEstimand"]["runValues"]["A-requested"] - 0.6) > 1e-12:
+        raise AssertionError("assessment primary estimand stopped using equal-work weighting")
+    primary = analysis["contrasts"]["A-requested->B-requested"]["dependencyGroupPrimary"]
+    if abs(primary["pointDelta"] - (-0.25)) > 1e-12:
+        raise AssertionError("assessment A-to-B gold-relative instability delta changed")
+    endpoint = {
+        "contrast": "A-requested->B-requested",
+        "metric": ASSESSMENT_RELEASE_METRIC,
+        "direction": "lower-is-better",
+        "confidenceMethod": "dependency-group-bootstrap-95-two-sided",
+        "thresholdValue": -0.1,
+    }
+    if assessment_gate_result(analysis, endpoint)["status"] != "pass":
+        raise AssertionError("clearly favorable assessment instability failed its release gate")
+    endpoint["thresholdValue"] = -0.22
+    if assessment_gate_result(analysis, endpoint)["status"] != "inconclusive":
+        raise AssertionError("uncertain assessment instability did not remain inconclusive")
+    endpoint["thresholdValue"] = -0.3
+    if assessment_gate_result(analysis, endpoint)["status"] != "fail":
+        raise AssertionError("observed assessment threshold violation did not fail")
     print("representative-book assessment evidence producer self-test passed")
 
 
@@ -551,6 +1014,7 @@ def main() -> int:
     parser.add_argument("--response-policy", type=Path, default=DEFAULT_RESPONSE_POLICY)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--analysis-rules", type=Path)
+    parser.add_argument("--endpoint-registry", type=Path)
     parser.add_argument("--confirmatory-freeze", type=Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
@@ -571,11 +1035,18 @@ def main() -> int:
         raise ValueError("gold and corpus checkpoint provenance differ")
     confirmatory = gold.get("dataRole") == "confirmatory"
     validate_response_policy(response_policy, confirmatory=confirmatory)
+    rules = None
+    endpoint_registry = None
+    freeze = None
     if confirmatory:
-        if args.analysis_rules is None or args.confirmatory_freeze is None:
+        if args.analysis_rules is None or args.endpoint_registry is None \
+                or args.confirmatory_freeze is None:
             raise ValueError(
-                "confirmatory assessment evidence requires --analysis-rules and --confirmatory-freeze"
+                "confirmatory assessment evidence requires --analysis-rules, --endpoint-registry, "
+                "and --confirmatory-freeze"
             )
+        rules = json.loads(args.analysis_rules.read_text(encoding="utf-8"))
+        endpoint_registry = json.loads(args.endpoint_registry.read_text(encoding="utf-8"))
         validate_confirmatory_freeze(
             args.confirmatory_freeze,
             args.corpus_manifest,
@@ -584,7 +1055,11 @@ def main() -> int:
             corpus["checkpoints"],
         )
         freeze = json.loads(args.confirmatory_freeze.read_text(encoding="utf-8"))
-        validate_confirmatory_assessment_binding(freeze, args.response_policy)
+        validate_confirmatory_assessment_binding(
+            freeze,
+            args.response_policy,
+            args.endpoint_registry,
+        )
 
     annotations = annotation_map(gold, args.annotation_dir)
     evidence = build_assessment_evidence(
@@ -597,6 +1072,16 @@ def main() -> int:
     )
     evidence["provenance"]["corpusManifestSHA256"] = sha256_file(args.corpus_manifest)
     evidence["provenance"]["goldManifestSHA256"] = sha256_file(args.gold_manifest)
+    if confirmatory:
+        assert freeze is not None and rules is not None and endpoint_registry is not None
+        evidence = finalize_confirmatory_evidence(
+            evidence,
+            freeze=freeze,
+            freeze_sha256=sha256_file(args.confirmatory_freeze),
+            rules=rules,
+            endpoint_registry=endpoint_registry,
+            endpoint_registry_sha256=sha256_file(args.endpoint_registry),
+        )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(evidence, indent=2, sort_keys=True) + "\n",

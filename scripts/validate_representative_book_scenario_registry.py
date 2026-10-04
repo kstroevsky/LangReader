@@ -22,8 +22,20 @@ INVARIANT_KINDS = {
     "lexicalReconcilerNLPDegradation",
     "controlledCrossFormatParity",
 }
-BLOCKED_KINDS = {"assessmentConsequences", "performance"}
-REQUIRED_KINDS = INVARIANT_KINDS | BLOCKED_KINDS
+METRIC_SPECIFIC_KINDS = {"assessmentConsequences"}
+BLOCKED_KINDS = {"performance"}
+REQUIRED_KINDS = INVARIANT_KINDS | METRIC_SPECIFIC_KINDS | BLOCKED_KINDS
+ASSESSMENT_PRODUCER = "scripts/build_representative_book_assessment_evidence.py"
+ASSESSMENT_ANALYZER = "scripts/analyze_representative_book_checkpoints.py"
+ASSESSMENT_EVALUATOR_WRAPPER = "scripts/evaluate_representative_book_assessment.sh"
+ASSESSMENT_EVALUATOR = "scripts/evaluate_representative_book_assessment.swift"
+ASSESSMENT_VALIDATION = (
+    "Sources/LeafReaderValidation/Vocabulary/VocabularyAssessmentConsequenceEvaluator.swift"
+)
+ASSESSMENT_POLICY = (
+    "docs/plans/vocabulary-validation-evidence/representative-book-assessment-response-policy-v1.json"
+)
+ASSESSMENT_PRIMARY_ENDPOINT = "selectedDeckSymmetricDifferenceNormalizedByUnion"
 
 
 def sha256_file(path: Path) -> str:
@@ -155,6 +167,81 @@ def validate_blocked_suite(suite: dict) -> None:
     require(suite.get("checks") == [], f"{kind}: checks were invented")
 
 
+def validate_assessment_suite(suite: dict) -> None:
+    kind = suite["evidenceKind"]
+    require(
+        suite.get("developmentStatus")
+        == "metric-specific-producer-ready-blocked-on-frozen-seed-threshold-and-opportunity-contract",
+        f"{kind}: metric-specific producer readiness status changed",
+    )
+    require(suite.get("gateID") == "adr0001-assessment-instability", f"{kind}: wrong gateID")
+    require(
+        suite.get("opportunityDefinition") is None,
+        f"{kind}: opportunity definition was invented before freeze",
+    )
+    require(
+        suite.get("minimumExercisedOpportunities") is None,
+        f"{kind}: opportunity minimum was invented before freeze",
+    )
+    require(suite.get("checks") == [], f"{kind}: metric-specific suite must not use invariant checks")
+
+    producer = suite.get("producer")
+    require(isinstance(producer, dict), f"{kind}: metric-specific producer is missing")
+    producer_path = artifact_path(producer, f"{kind} producer")
+    require(
+        producer_path.resolve() == (ROOT / ASSESSMENT_PRODUCER).resolve(),
+        f"{kind}: wrong metric-specific producer",
+    )
+
+    dependencies = suite.get("dependencies")
+    require(isinstance(dependencies, list) and dependencies, f"{kind}: dependencies are missing")
+    dependency_paths = {
+        artifact_path(value, f"{kind} dependency {index}").resolve()
+        for index, value in enumerate(dependencies)
+    }
+    for required_path in (
+        ASSESSMENT_ANALYZER,
+        ASSESSMENT_EVALUATOR_WRAPPER,
+        ASSESSMENT_EVALUATOR,
+        ASSESSMENT_VALIDATION,
+        ASSESSMENT_POLICY,
+    ):
+        require(
+            (ROOT / required_path).resolve() in dependency_paths,
+            f"{kind}: required dependency is not frozen: {required_path}",
+        )
+
+    contract = suite.get("assessmentContract")
+    require(isinstance(contract, dict), f"{kind}: assessment contract is missing")
+    require(
+        contract.get("primaryEndpointID") == ASSESSMENT_PRIMARY_ENDPOINT,
+        f"{kind}: assessment primary endpoint changed",
+    )
+    contract_paths = {
+        "responsePolicy": ASSESSMENT_POLICY,
+        "swiftEvaluatorWrapper": ASSESSMENT_EVALUATOR_WRAPPER,
+        "swiftEvaluator": ASSESSMENT_EVALUATOR,
+        "validationImplementation": ASSESSMENT_VALIDATION,
+    }
+    for field, required_path in contract_paths.items():
+        value = contract.get(field)
+        require(isinstance(value, dict), f"{kind}: assessment contract is missing {field}")
+        path = artifact_path(value, f"{kind} assessment contract {field}")
+        require(path.resolve() == (ROOT / required_path).resolve(), f"{kind}: wrong {field}")
+
+    policy = json.loads((ROOT / ASSESSMENT_POLICY).read_text(encoding="utf-8"))
+    require(
+        policy.get("status") == "development-not-frozen",
+        f"{kind}: development registry must not silently freeze the response policy",
+    )
+    seed_policy = policy.get("seedPolicy")
+    require(
+        isinstance(seed_policy, dict)
+        and seed_policy.get("sharedNumericSeedAcrossGoldAndPredicted") is False,
+        f"{kind}: unresolved shared-seed prerequisite changed without a frozen amendment",
+    )
+
+
 def validate_registry(value: dict) -> None:
     require(value.get("schemaVersion") == 1, "unsupported scenario registry schema")
     require(value.get("status") == "development-not-frozen", "development registry status changed")
@@ -171,6 +258,8 @@ def validate_registry(value: dict) -> None:
     require(set(by_kind) == REQUIRED_KINDS, "scenario registry is missing required evidence kinds")
     for kind in sorted(INVARIANT_KINDS):
         validate_invariant_suite(by_kind[kind])
+    for kind in sorted(METRIC_SPECIFIC_KINDS):
+        validate_assessment_suite(by_kind[kind])
     for kind in sorted(BLOCKED_KINDS):
         validate_blocked_suite(by_kind[kind])
 
