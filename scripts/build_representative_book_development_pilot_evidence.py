@@ -8,7 +8,10 @@ import statistics
 import tempfile
 from pathlib import Path
 
+from run_representative_book_checkpoint_exports import CHECKPOINTS, harness_sha256
 
+
+ROOT = Path(__file__).resolve().parents[1]
 MEASUREMENT_PANELS = ("ordinaryOccurrence", "representative")
 EVENT_YIELD_PANEL = "representative"
 RUN_IDS = ("B-requested", "C-requested", "C-automatic")
@@ -27,6 +30,52 @@ def load_json(path: Path) -> dict:
     if not isinstance(value, dict):
         raise ValueError(f"expected JSON object: {path}")
     return value
+
+
+def pilot_analysis_identity(pilot: dict) -> dict:
+    checkpoints = pilot.get("checkpoints")
+    if checkpoints != CHECKPOINTS:
+        raise ValueError("development pilot checkpoint identity does not match the export harness")
+    contract = pilot.get("measurementContract")
+    if not isinstance(contract, dict):
+        raise ValueError("development pilot is missing measurementContract")
+    identity = contract.get("analysisIdentity")
+    if not isinstance(identity, dict):
+        raise ValueError("development pilot is missing analysisIdentity")
+    if identity.get("reportSchemaVersion") != 3:
+        raise ValueError("development pilot must require analysis report schemaVersion 3")
+    for field in ("analysisCode", "analysisRules"):
+        artifact = identity.get(field)
+        if not isinstance(artifact, dict):
+            raise ValueError(f"development pilot is missing {field} identity")
+        path = artifact.get("path")
+        digest = artifact.get("sha256")
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"development pilot {field} path is invalid")
+        if not isinstance(digest, str) or len(digest) != 64:
+            raise ValueError(f"development pilot {field} SHA-256 is invalid")
+    harnesses = identity.get("checkpointExportHarnessSHA256")
+    if not isinstance(harnesses, dict) or set(harnesses) != set(CHECKPOINTS):
+        raise ValueError("development pilot checkpoint harness identity is incomplete")
+    if any(not isinstance(value, str) or len(value) != 64 for value in harnesses.values()):
+        raise ValueError("development pilot checkpoint harness SHA-256 is invalid")
+    return identity
+
+
+def validate_local_pilot_contract(pilot: dict) -> None:
+    identity = pilot_analysis_identity(pilot)
+    for field in ("analysisCode", "analysisRules"):
+        artifact = identity[field]
+        path = ROOT / artifact["path"]
+        if not path.is_file():
+            raise ValueError(f"development pilot {field} artifact does not exist: {artifact['path']}")
+        if sha256_file(path) != artifact["sha256"]:
+            raise ValueError(f"development pilot {field} SHA-256 is stale")
+    expected_harnesses = {
+        checkpoint: harness_sha256(ROOT, checkpoint) for checkpoint in CHECKPOINTS
+    }
+    if identity["checkpointExportHarnessSHA256"] != expected_harnesses:
+        raise ValueError("development pilot checkpoint export harness identity is stale")
 
 
 def pilot_documents(pilot: dict) -> dict[str, dict]:
@@ -71,11 +120,19 @@ def expected_occurrences(document: dict, panel: str) -> int:
 def summarize_gold(
     pilot_by_id: dict[str, dict],
     gold_paths: list[Path],
+    protocol_version: str,
+    checkpoints: dict,
 ) -> tuple[dict, dict[str, dict]]:
     by_key: dict[tuple[str, str], dict] = {}
     by_hash: dict[str, dict] = {}
     for path in gold_paths:
         gold = load_json(path)
+        if gold.get("schemaVersion") != 2:
+            raise ValueError(f"pilot gold must use schemaVersion 2: {path}")
+        if gold.get("protocolVersion") != protocol_version:
+            raise ValueError(f"pilot gold protocol differs from the pilot contract: {path}")
+        if gold.get("checkpoints") != checkpoints:
+            raise ValueError(f"pilot gold checkpoint identity differs from the pilot contract: {path}")
         if gold.get("dataRole") != "development":
             raise ValueError(f"pilot gold must be development-only: {path}")
         panel = gold.get("panel")
@@ -259,18 +316,56 @@ def summarize_event_yield(
     pilot_by_id: dict[str, dict],
     gold_by_hash: dict[str, dict],
     analysis_paths: list[Path],
+    protocol_version: str,
+    checkpoints: dict,
+    expected_identity: dict,
 ) -> dict:
     rows = []
     covered_documents: set[str] = set()
+    shared_runtime_identity: dict | None = None
     for path in analysis_paths:
         report = load_json(path)
         if report.get("dataRole") != "development":
             raise ValueError(f"pilot analysis must be development-only: {path}")
         if report.get("goldPanel") != EVENT_YIELD_PANEL:
             continue
+        if report.get("schemaVersion") != expected_identity["reportSchemaVersion"]:
+            raise ValueError(f"pilot analysis schema differs from the measurement contract: {path}")
+        if report.get("protocolVersion") != protocol_version:
+            raise ValueError(f"pilot analysis protocol differs from the measurement contract: {path}")
+        if report.get("checkpoints") != checkpoints:
+            raise ValueError(f"pilot analysis checkpoint identity differs from the pilot contract: {path}")
         provenance = report.get("provenance")
         if not isinstance(provenance, dict):
             raise ValueError(f"pilot analysis is missing provenance: {path}")
+        if provenance.get("checkpoints") != checkpoints:
+            raise ValueError(f"pilot analysis provenance has different checkpoints: {path}")
+        if provenance.get("analysisCodeSHA256") != expected_identity["analysisCode"]["sha256"]:
+            raise ValueError(f"pilot analysis code identity differs from the measurement contract: {path}")
+        if provenance.get("analysisRulesSHA256") != expected_identity["analysisRules"]["sha256"]:
+            raise ValueError(f"pilot analysis rules identity differs from the measurement contract: {path}")
+        runtime = report.get("runtimeEnvironment")
+        if not isinstance(runtime, dict):
+            raise ValueError(f"pilot analysis is missing runtime environment: {path}")
+        if runtime.get("experimentHarnessSHA256ByCheckpoint") != expected_identity[
+            "checkpointExportHarnessSHA256"
+        ]:
+            raise ValueError(f"pilot analysis export harness identity differs from the measurement contract: {path}")
+        current_runtime_identity = {
+            field: runtime.get(field)
+            for field in (
+                "commonRuntime",
+                "naturalLanguageRuntimeByRun",
+                "languageSelectionModesByRun",
+                "dictionaryAttestationStatesByRun",
+            )
+        }
+        if any(not isinstance(value, dict) for value in current_runtime_identity.values()):
+            raise ValueError(f"pilot analysis runtime identity is incomplete: {path}")
+        if shared_runtime_identity is None:
+            shared_runtime_identity = current_runtime_identity
+        elif shared_runtime_identity != current_runtime_identity:
+            raise ValueError("pilot event-yield reports do not share one runtime identity")
         gold_sha = provenance.get("goldManifestSHA256")
         gold = gold_by_hash.get(gold_sha)
         if gold is None:
@@ -339,6 +434,14 @@ def summarize_event_yield(
         "panel": EVENT_YIELD_PANEL,
         "expectedDocumentCount": len(pilot_by_id),
         "presentDocumentCount": len(covered_documents),
+        "analysisIdentity": {
+            "reportSchemaVersion": expected_identity["reportSchemaVersion"],
+            "analysisCodeSHA256": expected_identity["analysisCode"]["sha256"],
+            "analysisRulesSHA256": expected_identity["analysisRules"]["sha256"],
+            "checkpoints": checkpoints,
+            "checkpointExportHarnessSHA256": expected_identity["checkpointExportHarnessSHA256"],
+            "runtimeEnvironment": shared_runtime_identity,
+        },
         "runs": by_run,
         "status": "complete" if len(covered_documents) == len(pilot_by_id) else "incomplete",
     }
@@ -355,10 +458,23 @@ def build_report(
         raise ValueError("unsupported representative-book pilot protocol")
     if pilot.get("holdoutPredictionsRun") is not False:
         raise ValueError("development pilot evidence cannot consume holdout predictions")
+    expected_identity = pilot_analysis_identity(pilot)
     pilot_by_id = pilot_documents(pilot)
-    annotation, gold_by_hash = summarize_gold(pilot_by_id, gold_paths)
+    annotation, gold_by_hash = summarize_gold(
+        pilot_by_id,
+        gold_paths,
+        pilot["protocolVersion"],
+        pilot["checkpoints"],
+    )
     timing = summarize_timing(pilot_by_id, load_json(timing_path) if timing_path else None)
-    event_yield = summarize_event_yield(pilot_by_id, gold_by_hash, analysis_paths)
+    event_yield = summarize_event_yield(
+        pilot_by_id,
+        gold_by_hash,
+        analysis_paths,
+        pilot["protocolVersion"],
+        pilot["checkpoints"],
+        expected_identity,
+    )
     complete = (
         all(annotation[panel]["status"] == "complete" for panel in MEASUREMENT_PANELS)
         and timing["status"] == "complete"
@@ -402,7 +518,20 @@ def self_test() -> None:
             )
         pilot = {
             "protocolVersion": "representative-book-validation-v1",
+            "checkpoints": dict(CHECKPOINTS),
             "holdoutPredictionsRun": False,
+            "measurementContract": {
+                "analysisIdentity": {
+                    "reportSchemaVersion": 3,
+                    "analysisCode": {"path": "analysis.py", "sha256": "a" * 64},
+                    "analysisRules": {"path": "rules.json", "sha256": "b" * 64},
+                    "checkpointExportHarnessSHA256": {
+                        "A": "c" * 64,
+                        "B": "d" * 64,
+                        "C": "e" * 64,
+                    },
+                }
+            },
             "boundedPilot": {"documents": documents},
         }
         pilot_path = root / "pilot.json"
@@ -411,6 +540,9 @@ def self_test() -> None:
         gold_paths = []
         for panel, total in (("ordinaryOccurrence", 10), ("representative", 4)):
             gold = {
+                "schemaVersion": 2,
+                "protocolVersion": pilot["protocolVersion"],
+                "checkpoints": pilot["checkpoints"],
                 "dataRole": "development",
                 "panel": panel,
                 "documents": [
@@ -455,6 +587,9 @@ def self_test() -> None:
         representative_gold = load_json(gold_paths[1])
         for row in representative_gold["documents"]:
             single_gold = {
+                "schemaVersion": 2,
+                "protocolVersion": pilot["protocolVersion"],
+                "checkpoints": pilot["checkpoints"],
                 "dataRole": "development",
                 "panel": "representative",
                 "documents": [row],
@@ -463,10 +598,33 @@ def self_test() -> None:
             single_path.write_text(json.dumps(single_gold), encoding="utf-8")
             # Event-yield reports intentionally bind one-document gold manifests.
             report = {
+                "schemaVersion": 3,
+                "protocolVersion": pilot["protocolVersion"],
+                "checkpoints": pilot["checkpoints"],
                 "dataRole": "development",
                 "goldPanel": "representative",
                 "approvedOccurrenceCount": 3,
-                "provenance": {"goldManifestSHA256": sha256_file(single_path)},
+                "runtimeEnvironment": {
+                    "commonRuntime": {
+                        "osVersion": "test",
+                        "osBuildVersion": "test",
+                        "machineArchitecture": "arm64",
+                        "xcodeVersion": "test",
+                        "swiftVersion": "test",
+                    },
+                    "experimentHarnessSHA256ByCheckpoint": pilot["measurementContract"][
+                        "analysisIdentity"
+                    ]["checkpointExportHarnessSHA256"],
+                    "naturalLanguageRuntimeByRun": {run_id: ["test"] for run_id in RUN_IDS},
+                    "languageSelectionModesByRun": {run_id: ["test"] for run_id in RUN_IDS},
+                    "dictionaryAttestationStatesByRun": {run_id: ["test"] for run_id in RUN_IDS},
+                },
+                "provenance": {
+                    "goldManifestSHA256": sha256_file(single_path),
+                    "checkpoints": pilot["checkpoints"],
+                    "analysisCodeSHA256": "a" * 64,
+                    "analysisRulesSHA256": "b" * 64,
+                },
                 "runReports": {
                     run_id: {
                         "splitEvents": {
@@ -532,6 +690,28 @@ def self_test() -> None:
         else:
             raise AssertionError("analysis/gold approved-occurrence mismatch unexpectedly passed")
 
+        mismatched_identity = load_json(analysis_paths[0])
+        mismatched_identity["provenance"]["analysisRulesSHA256"] = "f" * 64
+        mismatched_identity_path = root / "analysis-mismatched-identity.json"
+        mismatched_identity_path.write_text(json.dumps(mismatched_identity), encoding="utf-8")
+        try:
+            build_report(pilot_path, gold_paths, timing_path, [mismatched_identity_path, *analysis_paths[1:]])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("mixed pilot analysis identity unexpectedly passed")
+
+        mismatched_runtime = load_json(analysis_paths[0])
+        mismatched_runtime["runtimeEnvironment"]["commonRuntime"]["osBuildVersion"] = "different"
+        mismatched_runtime_path = root / "analysis-mismatched-runtime.json"
+        mismatched_runtime_path.write_text(json.dumps(mismatched_runtime), encoding="utf-8")
+        try:
+            build_report(pilot_path, gold_paths, timing_path, [mismatched_runtime_path, *analysis_paths[1:]])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("mixed pilot runtime identity unexpectedly passed")
+
         tampered = load_json(gold_paths[0])
         tampered["documents"][0]["approvedOccurrenceCount"] -= 1
         tampered_path = root / "tampered.json"
@@ -553,9 +733,16 @@ def main() -> int:
     parser.add_argument("--analysis-report", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--check-contract", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         self_test()
+        return 0
+    if args.check_contract:
+        if args.pilot_contract is None:
+            parser.error("--check-contract requires --pilot-contract")
+        validate_local_pilot_contract(load_json(args.pilot_contract.resolve()))
+        print("representative-book development pilot measurement contract is current")
         return 0
     if args.pilot_contract is None or args.output is None:
         parser.error("--pilot-contract and --output are required")
