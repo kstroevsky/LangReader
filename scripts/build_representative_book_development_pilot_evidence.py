@@ -171,8 +171,11 @@ def summarize_timing(
     pilot_by_id: dict[str, dict],
     timing: dict | None,
 ) -> dict:
-    if timing is not None and timing.get("schemaVersion") != 1:
-        raise ValueError("timing log must use schemaVersion 1")
+    if timing is not None:
+        if timing.get("schemaVersion") != 1:
+            raise ValueError("timing log must use schemaVersion 1")
+        if timing.get("dataRole") != "development" or timing.get("containsExtractedProse") is not False:
+            raise ValueError("timing log must be development-only and prose-free")
     rows = [] if timing is None else timing.get("sessions")
     if rows is None:
         rows = []
@@ -186,8 +189,6 @@ def summarize_timing(
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("timing session must be an object")
-        if timing.get("dataRole") != "development" or timing.get("containsExtractedProse") is not False:
-            raise ValueError("timing log must be development-only and prose-free")
         document_id = row.get("documentID")
         panel = row.get("panel")
         if panel not in MEASUREMENT_PANELS or document_id not in pilot_by_id:
@@ -274,10 +275,13 @@ def summarize_event_yield(
         gold = gold_by_hash.get(gold_sha)
         if gold is None:
             raise ValueError(f"pilot analysis gold manifest was not supplied: {path}")
+        if gold.get("dataRole") != "development" or gold.get("panel") != EVENT_YIELD_PANEL:
+            raise ValueError(f"pilot analysis references incompatible gold: {path}")
+        gold_documents = [row for row in gold.get("documents", []) if isinstance(row, dict)]
         document_ids = [
             row.get("documentID")
-            for row in gold.get("documents", [])
-            if isinstance(row, dict) and row.get("documentID") in pilot_by_id
+            for row in gold_documents
+            if row.get("documentID") in pilot_by_id
         ]
         if not document_ids:
             continue
@@ -292,6 +296,9 @@ def summarize_event_yield(
         approved = report.get("approvedOccurrenceCount")
         if not isinstance(approved, int) or approved <= 0:
             raise ValueError(f"pilot analysis has no approved occurrences: {path}")
+        gold_row = next(row for row in gold_documents if row.get("documentID") == document_id)
+        if approved != gold_row.get("approvedOccurrenceCount"):
+            raise ValueError(f"pilot analysis approved-occurrence count differs from gold: {path}")
         for run_id in RUN_IDS:
             split = report.get("runReports", {}).get(run_id, {}).get("splitEvents")
             if not isinstance(split, dict) or split.get("status") != "measured":
@@ -300,6 +307,8 @@ def summarize_event_yield(
             evaluable = split.get("evaluableActualSplitEventCount")
             if not isinstance(actual, int) or actual < 0 or not isinstance(evaluable, int) or evaluable < 0:
                 raise ValueError(f"pilot analysis has invalid split-event counts for {run_id}: {path}")
+            if evaluable > actual:
+                raise ValueError(f"pilot analysis has more evaluable than actual split events for {run_id}: {path}")
             rows.append(
                 {
                     "documentID": document_id,
@@ -488,6 +497,21 @@ def self_test() -> None:
         if incomplete["status"] != "incomplete":
             raise AssertionError("empty pilot evidence unexpectedly completed")
 
+        invalid_empty_timing = {
+            "schemaVersion": 1,
+            "dataRole": "confirmatory",
+            "containsExtractedProse": False,
+            "sessions": [],
+        }
+        invalid_empty_timing_path = root / "timing-invalid-empty.json"
+        invalid_empty_timing_path.write_text(json.dumps(invalid_empty_timing), encoding="utf-8")
+        try:
+            build_report(pilot_path, gold_paths, invalid_empty_timing_path, analysis_paths)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid empty timing log unexpectedly passed")
+
         partial_timing = dict(timing)
         partial_timing["sessions"] = [dict(row) for row in timing["sessions"]]
         partial_timing["sessions"][0]["reviewedOccurrenceCount"] -= 1
@@ -496,6 +520,17 @@ def self_test() -> None:
         partial_report = build_report(pilot_path, gold_paths, partial_timing_path, analysis_paths)
         if partial_report["timing"]["status"] != "incomplete":
             raise AssertionError("partial timing session unexpectedly completed")
+
+        mismatched_analysis = load_json(analysis_paths[0])
+        mismatched_analysis["approvedOccurrenceCount"] += 1
+        mismatched_analysis_path = root / "analysis-mismatched-approved.json"
+        mismatched_analysis_path.write_text(json.dumps(mismatched_analysis), encoding="utf-8")
+        try:
+            build_report(pilot_path, gold_paths, timing_path, [mismatched_analysis_path, *analysis_paths[1:]])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("analysis/gold approved-occurrence mismatch unexpectedly passed")
 
         tampered = load_json(gold_paths[0])
         tampered["documents"][0]["approvedOccurrenceCount"] -= 1
