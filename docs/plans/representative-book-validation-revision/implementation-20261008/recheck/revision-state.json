@@ -1,0 +1,69 @@
+{
+  "phase": "COMPLETE",
+  "disposition": "Repaired and independently rechecked implementation plan, not implemented/frozen experimental evidence",
+  "activeRevision": "recheck",
+  "baseHashes": {
+    "base-implementation.md": "ffa2c779411b447eef710ec39d0db6e93d03480b75ac25b1df3821be7d4cf398",
+    "base-protocol.md": "720a68dc05578480e9a47ebab8ea79d446e33b54923abe9ea28456c5892e0ff9",
+    "base-low-human.md": "ff2fcff825beab58d309103975228ea26656af21dbc4bef1b5e136669cd70434"
+  },
+  "candidateHashes": {
+    "low-human": "241d893de4755246cac432fc0147c754b949664d8c6a184e81a004c0239402bb",
+    "protocol": "bf5e07c7f534f053a953b4e2588890d43697afd5d3b372b91d0e41728f666931",
+    "implementation": "4171ad7f1f0568121b41803a3d99164f8b210867102de46a6e43630d2726621d"
+  },
+  "mechanicalResults": {
+    "low-human": "PASS",
+    "protocol": "PASS",
+    "implementation": "PASS"
+  },
+  "findingsRepaired": 14,
+  "semanticRepairCycles": 2,
+  "independentReview": {
+    "mathematicalAndTarget": "PASS after residual contradictory sentence removed",
+    "implementationAndWorkflow": "PASS after companion formula/workflow synchronized"
+  },
+  "ownExactMath": {
+    "weightedDrawSequenceProbabilitySum": "1",
+    "pooledTruth": "3/4",
+    "pooledCorrectedExpectation": "3/4",
+    "languageTruth": {
+      "en": "1/2",
+      "de": "1"
+    },
+    "languageCorrectedExpectation": {
+      "en": "1/2",
+      "de": "1"
+    },
+    "oldConditionalEnglishAverage": "2/3",
+    "correctEqualWorkEnglishAverage": "1/2",
+    "jointCoefficientResidualProjection": "PASS",
+    "limitations": "Independent exact arithmetic of stated sampling/target identities, not implemented route verification."
+  },
+  "independentMath": {
+    "residualPopulations": 625,
+    "drawSequencesEach": 9,
+    "result": "PASS for q/kappa and nonconstant coefficient cases"
+  },
+  "freshChecks": [
+    "git diff --check",
+    "existing experiment contract tests",
+    "existing release evidence tests",
+    "pilot contract freshness",
+    "three preservation guards",
+    "linked hashes and relative links",
+    "stale-method negative controls"
+  ],
+  "sourceCodeModified": false,
+  "holdoutExecuted": false,
+  "openPlanFindings": [],
+  "pendingImplementationDefects": [
+    "Canonical agreement currently casefolds Stra\u00dfe/Strasse together while scoring distinguishes them; planned correction/regression, source unchanged"
+  ],
+  "remainingExecutionWork": [
+    "Implement route, scalar methods and UI contracts",
+    "Review competence/reference fidelity and source/probe provenance",
+    "Budget/precision and release-feasibility preflight",
+    "Freeze formal prerequisites and adequate legacy certification evidence before holdout use"
+  ]
+}

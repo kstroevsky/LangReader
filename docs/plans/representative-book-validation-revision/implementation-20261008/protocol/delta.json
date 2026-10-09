@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "base_sha256": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490",
+  "changes": [
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-001"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1"
+      ],
+      "required_literals": [
+        "# Representative-Book Validation Experiment v1"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "07",
+        "08",
+        "10",
+        "187",
+        "198",
+        "2",
+        "20",
+        "2026",
+        "20261008",
+        "256",
+        "30",
+        "50",
+        "67",
+        "70",
+        "897"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    },
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-02",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-008"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening"
+      ],
+      "required_literals": [
+        "## Analysis plan before holdout opening"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "0001",
+        "0002",
+        "250",
+        "50",
+        "95%",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    },
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-03",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-006"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Common checkpoint export"
+      ],
+      "required_literals": [
+        "## Common checkpoint export"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "256"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    },
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-04",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-007"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries"
+      ],
+      "required_literals": [
+        "## Gold, analysis, and freeze boundaries"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    },
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-05",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-005"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Human annotation protocol"
+      ],
+      "required_literals": [
+        "## Human annotation protocol"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "10",
+        "100",
+        "18",
+        "20%",
+        "200",
+        "250",
+        "49",
+        "50",
+        "90"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    },
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-06",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-011"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Next scientific steps"
+      ],
+      "required_literals": [
+        "## Next scientific steps"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "1",
+        "16",
+        "2",
+        "20",
+        "3",
+        "4",
+        "5",
+        "50",
+        "6",
+        "7",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    },
+    {
+      "feedback_id": "IMPLEMENTATION-protocol-07",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "PROTOCOL-004"
+      ],
+      "payload_source": "2026-10-08 user: write implementation findings from papers, update current plan, double-check efficient detailed plan",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Sampling and local artifacts"
+      ],
+      "required_literals": [
+        "## Sampling and local artifacts"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "000",
+        "256",
+        "4",
+        "50"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Implement accepted bounded-audit direction and concrete research adaptations while retaining all existing release contracts."
+    }
+  ]
+}

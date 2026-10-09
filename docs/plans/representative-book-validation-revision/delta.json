@@ -1,0 +1,753 @@
+{
+  "schema_version": 1,
+  "base_sha256": "5fa590a38704175d49388a95d5d17bebe6a7903b647bb4185bb36f75ae1664d3",
+  "changes": [
+    {
+      "feedback_id": "DELTA-001",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-018"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "10. Double annotation"
+      ],
+      "required_literals": [
+        "# 10. Double annotation"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "10"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-002",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-023"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "15. ADR-0001 primary metrics"
+      ],
+      "required_literals": [
+        "# 15. ADR-0001 primary metrics"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "15",
+        "16"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-003",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-024"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "16. Automatic-split hard gate"
+      ],
+      "required_literals": [
+        "# 16. Automatic-split hard gate"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "0001",
+        "16",
+        "245",
+        "250",
+        "73",
+        "95%",
+        "95.4%",
+        "98%",
+        "98.0%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-004",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-025"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "17. Risk–coverage analysis"
+      ],
+      "required_literals": [
+        "# 17. Risk–coverage analysis"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "17",
+        "2",
+        "3",
+        "4"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-005",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-026"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "18. Downstream assessment consequences"
+      ],
+      "required_literals": [
+        "# 18. Downstream assessment consequences"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "18"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-006",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-027"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "19. Add an end-to-end checkpoint exporter"
+      ],
+      "required_literals": [
+        "# 19. Add an end-to-end checkpoint exporter"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "16",
+        "19"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-007",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-004"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "2. Experimental checkpoints"
+      ],
+      "required_literals": [
+        "# 2. Experimental checkpoints"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "0002",
+        "2",
+        "970"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-008",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-028"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "20. End-to-end A/B/C run"
+      ],
+      "required_literals": [
+        "# 20. End-to-end A/B/C run"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "0002",
+        "20"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-009",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-029"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "21. Environment freeze"
+      ],
+      "required_literals": [
+        "# 21. Environment freeze"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "21"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-010",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-030"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "22. NLP-degradation experiment"
+      ],
+      "required_literals": [
+        "# 22. NLP-degradation experiment"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "0001",
+        "22"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-011",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-035"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "25. B → C analysis: ADR-0002"
+      ],
+      "required_literals": [
+        "# 25. B → C analysis: ADR-0002"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0002",
+        "20",
+        "25"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-012",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-036"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "26. ADR-0002 language-routing corpus"
+      ],
+      "required_literals": [
+        "# 26. ADR-0002 language-routing corpus"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0002",
+        "26",
+        "47"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-013",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-037"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "27. ADR-0002 hard invariants"
+      ],
+      "required_literals": [
+        "# 27. ADR-0002 hard invariants"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "0002",
+        "27",
+        "99.9%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-014",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-038"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "28. Statistical unit"
+      ],
+      "required_literals": [
+        "# 28. Statistical unit"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "20261002",
+        "24",
+        "25",
+        "26",
+        "28",
+        "50",
+        "95%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-015",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-039"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "29. Do not mix micro and macro summaries"
+      ],
+      "required_literals": [
+        "# 29. Do not mix micro and macro summaries"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "29"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-016",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-041"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "29. Do not mix micro and macro summaries / Macro view"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## Macro view"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-017",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-040"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "29. Do not mix micro and macro summaries / Micro view"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## Micro view"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-018",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-042"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "30. Predeclare material-worsening thresholds"
+      ],
+      "required_literals": [
+        "# 30. Predeclare material-worsening thresholds"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "250",
+        "30",
+        "95%",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-019",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-044"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "32. Confirmatory freeze"
+      ],
+      "required_literals": [
+        "# 32. Confirmatory freeze"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "32"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-020",
+      "operation": "ADD",
+      "requirement_ids": [
+        "CONTRACT-055"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "33. Relationship to existing reservations"
+      ],
+      "required_literals": [
+        "# 33. Relationship to existing reservations"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "33"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-021",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-045"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "33. Relationship to the existing v17 reservation"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "# 33. Relationship to the existing v17 reservation"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-022",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-046"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "34. Holdout execution"
+      ],
+      "required_literals": [
+        "# 34. Holdout execution"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "34"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-023",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-047"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "35. Decision table"
+      ],
+      "required_literals": [
+        "# 35. Decision table"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "2",
+        "3",
+        "35",
+        "4",
+        "7",
+        "8"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-024",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-048"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "36. Interpretation"
+      ],
+      "required_literals": [
+        "# 36. Interpretation"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "0002",
+        "36"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-025",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-049"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "36. Interpretation / ADR-0001 succeeds if"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## ADR-0001 succeeds if"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-026",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-050"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "36. Interpretation / ADR-0002 succeeds if"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## ADR-0002 succeeds if"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-027",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-051"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "36. Interpretation / Complete architecture succeeds if"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## Complete architecture succeeds if"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-028",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-053"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "38. Recommended artifact layout"
+      ],
+      "required_literals": [
+        "# 38. Recommended artifact layout"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "0002",
+        "38"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-029",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-054"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "39. Recommended execution order"
+      ],
+      "required_literals": [
+        "# 39. Recommended execution order"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "20",
+        "39",
+        "50"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-030",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-010"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "6. Do not use one sampling scheme for everything"
+      ],
+      "required_literals": [
+        "# 6. Do not use one sampling scheme for everything"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "50",
+        "6"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-031",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-012"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "6. Do not use one sampling scheme for everything / Challenge panel"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## Challenge panel"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-032",
+      "operation": "REMOVE",
+      "requirement_ids": [
+        "CONTRACT-011"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "6. Do not use one sampling scheme for everything / Representative panel"
+      ],
+      "required_literals": [],
+      "forbidden_literals": [
+        "## Representative panel"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-033",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-013"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "7. Existing representative-book tooling"
+      ],
+      "required_literals": [
+        "# 7. Existing representative-book tooling"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "12",
+        "256",
+        "32",
+        "7",
+        "80"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-034",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-014"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "8. Development candidate generation"
+      ],
+      "required_literals": [
+        "# 8. Development candidate generation"
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "6",
+        "8"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    },
+    {
+      "feedback_id": "DELTA-035",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "CONTRACT-001"
+      ],
+      "payload_source": "User requests deep improvement; supplied audit; local repository review and independent methodological review",
+      "allowed_sections": [
+        "<preamble>"
+      ],
+      "required_literals": [
+        "Proposed revised experiment specification — 2026-10-02. This retains the original three-checkpoint, two-stage purpose and strengthens its sampling, measurement, inference, and release contracts. It is not frozen and does not authorize holdout execution."
+      ],
+      "forbidden_literals": [],
+      "allowed_new_numeric_tokens": [
+        "02",
+        "10",
+        "18",
+        "20",
+        "2026",
+        "26",
+        "50",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Resolve audited methodology or stale implementation contract; unchanged sections are byte-preserved."
+    }
+  ]
+}

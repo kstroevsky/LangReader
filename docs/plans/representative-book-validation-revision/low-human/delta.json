@@ -1,0 +1,248 @@
+{
+  "schema_version": 1,
+  "base_sha256": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490",
+  "changes": [
+    {
+      "feedback_id": "HUMAN-EFFORT-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-001"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1"
+      ],
+      "required_literals": [
+        "# Representative-Book Validation Experiment v1"
+      ],
+      "allowed_new_numeric_tokens": [
+        "07",
+        "10",
+        "187",
+        "198",
+        "2",
+        "20",
+        "2026",
+        "50",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-02",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-008"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening"
+      ],
+      "required_literals": [
+        "## Analysis plan before holdout opening"
+      ],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "0001",
+        "0002",
+        "250",
+        "50",
+        "95%",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-03",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LOW-HUMAN-012"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Automation and linguistic reference"
+      ],
+      "required_literals": [
+        "## Automation and linguistic reference"
+      ],
+      "allowed_new_numeric_tokens": [
+        "20",
+        "50",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-04",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-006"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Common checkpoint export"
+      ],
+      "required_literals": [
+        "## Common checkpoint export"
+      ],
+      "allowed_new_numeric_tokens": [
+        "0001",
+        "256"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-05",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LOW-HUMAN-014"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Effort and release interpretation"
+      ],
+      "required_literals": [
+        "## Effort and release interpretation"
+      ],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "150",
+        "2",
+        "250",
+        "385",
+        "50",
+        "8",
+        "92.87%",
+        "95%",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-06",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-007"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries"
+      ],
+      "required_literals": [
+        "## Gold, analysis, and freeze boundaries"
+      ],
+      "allowed_new_numeric_tokens": [
+        "1",
+        "2"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-07",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-005"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Human annotation protocol"
+      ],
+      "required_literals": [
+        "## Human annotation protocol"
+      ],
+      "allowed_new_numeric_tokens": [
+        "10",
+        "100",
+        "20%",
+        "200",
+        "250",
+        "4",
+        "5",
+        "50",
+        "90",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-08",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-011"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Next scientific steps"
+      ],
+      "required_literals": [
+        "## Next scientific steps"
+      ],
+      "allowed_new_numeric_tokens": [
+        "1",
+        "100",
+        "2",
+        "20",
+        "3",
+        "4",
+        "5",
+        "50",
+        "6",
+        "7",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-09",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LOW-HUMAN-013"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Research basis and deliberately deferred methods"
+      ],
+      "required_literals": [
+        "## Research basis and deliberately deferred methods"
+      ],
+      "allowed_new_numeric_tokens": [
+        "14",
+        "2020",
+        "2301.09633",
+        "2406.04291"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    },
+    {
+      "feedback_id": "HUMAN-EFFORT-10",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-004"
+      ],
+      "payload_source": "2026-10-07 user: minimise human evaluation realistically; use corpus breadth; research linguistic/mathematical approaches",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Sampling and local artifacts"
+      ],
+      "required_literals": [
+        "## Sampling and local artifacts"
+      ],
+      "allowed_new_numeric_tokens": [
+        "000",
+        "256",
+        "4",
+        "50"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Explicitly amend exhaustive labeling and freeze/inference timing; preserve original safety and release gates."
+    }
+  ]
+}

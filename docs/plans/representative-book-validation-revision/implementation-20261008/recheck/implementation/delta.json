@@ -1,0 +1,306 @@
+{
+  "schema_version": 1,
+  "base_sha256": "ffa2c779411b447eef710ec39d0db6e93d03480b75ac25b1df3821be7d4cf398",
+  "changes": [
+    {
+      "feedback_id": "RECHECK-implementation-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-001"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan"
+      ],
+      "required_literals": [
+        "# Representative-book low-human validation implementation plan"
+      ],
+      "allowed_new_numeric_tokens": [
+        "08",
+        "10",
+        "2026",
+        "33"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-02",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-014"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 10. Dependency-ordered implementation slices"
+      ],
+      "required_literals": [
+        "## 10. Dependency-ordered implementation slices"
+      ],
+      "allowed_new_numeric_tokens": [
+        "10",
+        "16",
+        "20",
+        "50",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-03",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-015"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 11. Verification and efficiency discipline"
+      ],
+      "required_literals": [
+        "## 11. Verification and efficiency discipline"
+      ],
+      "allowed_new_numeric_tokens": [
+        "11",
+        "16",
+        "6"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-04",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-016"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 12. Deliverables, remaining decisions and paper traceability"
+      ],
+      "required_literals": [
+        "## 12. Deliverables, remaining decisions and paper traceability"
+      ],
+      "allowed_new_numeric_tokens": [
+        "10.1093",
+        "12",
+        "20",
+        "2020",
+        "2301.09633",
+        "2311.01453",
+        "2406.04291",
+        "26.4",
+        "404"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-05",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-003"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 2. Verified starting point and preserved contracts"
+      ],
+      "required_literals": [
+        "## 2. Verified starting point and preserved contracts"
+      ],
+      "allowed_new_numeric_tokens": [
+        "07",
+        "10",
+        "187",
+        "198",
+        "2",
+        "20",
+        "2026",
+        "30",
+        "50",
+        "67",
+        "70",
+        "897",
+        "970"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-06",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-004"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 3. What to implement from the papers"
+      ],
+      "required_literals": [
+        "## 3. What to implement from the papers"
+      ],
+      "allowed_new_numeric_tokens": [
+        "3",
+        "50"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-07",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-006"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 5. Artifact and provenance contracts"
+      ],
+      "required_literals": [
+        "## 5. Artifact and provenance contracts"
+      ],
+      "allowed_new_numeric_tokens": [
+        "16",
+        "5",
+        "50"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-08",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-007"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 6. Local reference adapter and linguistic mappings"
+      ],
+      "required_literals": [
+        "## 6. Local reference adapter and linguistic mappings"
+      ],
+      "allowed_new_numeric_tokens": [
+        "16",
+        "6"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-09",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-008"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 7. Human workflow and bounded sampling"
+      ],
+      "required_literals": [
+        "## 7. Human workflow and bounded sampling"
+      ],
+      "allowed_new_numeric_tokens": [
+        "1",
+        "10",
+        "100",
+        "18",
+        "20%",
+        "200",
+        "49",
+        "50",
+        "7",
+        "90",
+        "95%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-10",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-011"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / First confidence implementation: exact bounds for weighted draws"
+      ],
+      "required_literals": [
+        "### First confidence implementation: exact bounds for weighted draws"
+      ],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "0.05",
+        "1",
+        "2"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-11",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-010"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Fixed-frame scope"
+      ],
+      "required_literals": [
+        "### Fixed-frame scope"
+      ],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "1"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-12",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-012"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Non-additive and safety boundaries"
+      ],
+      "required_literals": [
+        "### Non-additive and safety boundaries"
+      ],
+      "allowed_new_numeric_tokens": [
+        "250",
+        "95%",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-implementation-13",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "IMPLEMENTATION-013"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-book low-human validation implementation plan / 9. Two freezes, machine reports and release integration"
+      ],
+      "required_literals": [
+        "## 9. Two freezes, machine reports and release integration"
+      ],
+      "allowed_new_numeric_tokens": [
+        "18",
+        "30",
+        "50",
+        "8",
+        "9"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    }
+  ]
+}

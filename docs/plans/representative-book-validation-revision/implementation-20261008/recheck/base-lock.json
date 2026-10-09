@@ -1,0 +1,9 @@
+{
+  "revisionReason": "User requested renewed skeptical audit and fixes",
+  "baseStatus": "Previously verified working plan, not executed/frozen evidence",
+  "hashes": {
+    "base-implementation.md": "ffa2c779411b447eef710ec39d0db6e93d03480b75ac25b1df3821be7d4cf398",
+    "base-protocol.md": "720a68dc05578480e9a47ebab8ea79d446e33b54923abe9ea28456c5892e0ff9",
+    "base-low-human.md": "ff2fcff825beab58d309103975228ea26656af21dbc4bef1b5e136669cd70434"
+  }
+}

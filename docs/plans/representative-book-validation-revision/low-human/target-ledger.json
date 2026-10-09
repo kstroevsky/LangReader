@@ -1,0 +1,285 @@
+{
+  "schema_version": 1,
+  "canonical_sha256": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490",
+  "requirements": [
+    {
+      "id": "LOW-HUMAN-001",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1",
+      "summary": "Representative-Book Validation Experiment v1",
+      "normative_payload": {
+        "exact_section_text": "# Representative-Book Validation Experiment v1\n\nProposed low-human amendment — 2026-10-07. This document supersedes the exhaustive annotation requirements in the earlier proposed workflow. It is a revised specification, not an implemented execution certificate. Current code and the checked-in analysis rules still enforce the old route; confirmation remains blocked until the new route is implemented and frozen.\n\nAll 70 files were cataloged. The completed pilot sampled four fiction documents (one EN/DE document per PDF/EPUB format), yielding 2,198 ordinary and 187 reconciliation occurrences without human labels or checkpoint output. Its purpose was feasibility, not a decision that the other books lacked value. The audit replaces that manual pilot completion dependency with automation across the existing 20 development and 50 confirmatory roles.\n\nThe old blanket double-annotation decision was conservative and excessive for the user's effort constraint. The revised design retains all numerical release gates, coarse lexical identity, checkpoint/mode comparisons, and independent holdout boundaries. It seeks cheaper evidence and accepts an inconclusive outcome when available effort cannot establish the original claim.\n\n",
+        "numeric_signals": [
+          "07",
+          "10",
+          "187",
+          "198",
+          "2",
+          "20",
+          "2026",
+          "50",
+          "70"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "# Representative-Book Validation Experiment v1"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-002",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Checkpoints",
+      "summary": "Checkpoints",
+      "normative_payload": {
+        "exact_section_text": "## Checkpoints\n\nThe experiment compares three immutable software revisions under one runtime and one frozen sample bundle per document:\n\n| Checkpoint | Revision | Meaning |\n| --- | --- | --- |\n| A | `d74a198551f437814b6f305342c235523ecf8df3` | pre-ADR-0001 baseline |\n| B | `ac321721cdd52d966cc859040106feb544a67735` | final ADR-0001 / PR #12 head |\n| C | `970b049d7aa3a0770c6b9dfa84e6b40e6e327da9` | ADR-0002 / PR #13 head rebased on B |\n\n`B` is an ancestor of `C`. The A/B/C exporter compiles each historical Core revision from a `git archive`; it does not mutate the working tree or back-port newer semantics into A.\n\n",
+        "numeric_signals": [
+          "0001",
+          "0002",
+          "12",
+          "13",
+          "970"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Checkpoints"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-003",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Corpus and role freeze",
+      "summary": "Corpus and role freeze",
+      "normative_payload": {
+        "exact_section_text": "## Corpus and role freeze\n\nThe canonical source list is `representative-book-corpus-manifest-v1.json`. It currently freezes 70 PDF/EPUB files by SHA-256 from `~/Desktop/books`: 20 development and 50 confirmatory. Both roles contain English, German, PDF, and EPUB strata.\n\nRole assignment is source-structure based and was performed before checkpoint predictions:\n\n- standalone `en/` and `de/` cohorts are development;\n- the paired `en+de/` cohort is confirmatory;\n- Patrick Radden Keefe and Saša Stanišić stay development because the same work families already appear in the standalone development cohort;\n- translations in one work family may not cross roles;\n- confirmatory documents use the prediction-independent ordinary-occurrence and repeated-surface reconciliation panels; the challenge panel remains development-only.\n\nThe generated `representative-book-holdout-manifest-v1.json` is the confirmatory subset. It contains metadata and hashes only, never extracted prose.\n\n",
+        "numeric_signals": [
+          "20",
+          "256",
+          "50",
+          "70"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Corpus and role freeze"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-004",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Sampling and local artifacts",
+      "summary": "Sampling and local artifacts",
+      "normative_payload": {
+        "exact_section_text": "## Sampling and local artifacts\n\nThe three selection panels remain unchanged. The amendment changes which items acquire human reference labels: ordinary-frame rows can be machine-only, audited, or unreviewed; only audited labels are human gold. A small probability audit is a sampling layer on the fixed panel, not a renamed challenge panel. Development-only uncertainty enrichment remains separately reported.\n\n`build_vocabulary_representative_book_candidates.swift` supports PDF and EPUB with three explicitly different policies:\n\n- `representative-book-challenge-v3` is development-only and may use NaturalLanguage lemma/POS output to prioritize likely failure cases;\n- `representative-book-ordinary-occurrence-v2` selects source units by a recorded seeded SHA-256 order, selects a bounded deterministic window inside each unit, and retains every eligible lexical token in each scoring window, including singletons and varied inflections;\n- `representative-book-representative-v2` groups and orders candidates only from source position, canonical surface, and deterministic hashes. It retains only canonical surface groups observed at least twice, so its estimand is explicitly **repeated lexical-surface candidates eligible for reconciliation**.\n\nOrdinary-occurrence, repeated-surface reconciliation, and challenge results are separate estimands. They must never be pooled into one “book accuracy” number. The initial unbounded ordinary-window v1 development pilot was rejected before annotation after four EPUB units produced more than 4,000 scoring occurrences. Policy v2 adds explicit bounded-window provenance. The pre-output amendment is recorded in `representative-book-sampling-amendment-v1.json`; it preserves the existing 50-document membership and does not authorize confirmatory execution.\n\nBoth policies sample PDFs across readable PDFKit pages rather than sampling all page indexes and silently dropping empty pages. Original PDF page numbers and total page count remain frozen in provenance. EPUB continues to use `epub-paragraph-pack-v1` units from the production `WebDocumentLoader`.\n\nEPUB text comes from the production `WebDocumentLoader`; PDF text comes from PDFKit. Schema-v3 provenance additionally records eligible-unit count, sampling probability, selection policy, and the ordinary-panel seed. Annotation templates and sample bundles contain copyrighted prose and therefore remain local. Safe metadata and corpus manifests may be checked in.\n\n`materialize_vocabulary_representative_book_fixture.swift` still accepts the existing schema-v1 Martin Eden development annotations and also accepts schema-v2 PDF/EPUB annotations. Approved rows are aligned to exact Core occurrence ranges. Human gold lemma/POS remains authoritative.\n\n",
+        "numeric_signals": [
+          "000",
+          "256",
+          "4",
+          "50"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Sampling and local artifacts"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-005",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Human annotation protocol",
+      "summary": "Human annotation protocol",
+      "normative_payload": {
+        "exact_section_text": "## Human annotation protocol\n\nReplace exhaustive manual annotation with broad automation and a bounded human audit. This supersedes the requirement for two independent passes on every confirmatory sampled occurrence; it does not weaken any numerical split, quality, routing, or performance gate.\n\nInitial development budget: up to 100 probability-sampled occurrence judgments (5 in each development document with eligible text), plus up to 50 development-only diagnostic occurrences selected from disagreements, rare forms, mixed capitalization, and extraction concerns. Use one language-competent reviewer. Independently re-review a random 20% of the probability sample; disagreement referrals are separate. The 50 targeted diagnostics do not enter an unweighted population accuracy estimate. These are proposed effort limits, not statistical sample-size claims.\n\nUse short sessions with a 10-minute timer and persistent progress. The initial campaign has a 90-minute active human-time cap including re-review and adjudication. If the cap is reached, retain incomplete status and continue automated work; do not secretly enlarge the request. Freeze the probability audit subset in advance; missing human responses retain their inclusion identities and conservative uncertainty, rather than replacing slow/difficult cases. Actual timing is measured by the task interface, so separate spreadsheet-style timing sessions are unnecessary.\n\nFor a later frozen confirmatory audit, start with up to 4 preselected ordinary occurrences per document with eligible text (a maximum of 200 across 50 documents) and a random 20% independent re-review. This budget is a default feasibility choice, not a promise that small improvements or 98% split precision can be established. Confirmatory label budgets, time caps and completeness thresholds must be fixed from development before holdout output. Increase support only in a separately predeclared design; otherwise report inconclusive.\n\nSource extraction failures remain document-level outcomes with no invented token frame. If a document has no eligible text, report its zero eligible count and failure; do not compensate by adding favorable documents. The token estimand is conditional on the explicitly frozen eligible frame, while source/extraction success uses all scheduled documents.\n\nAudit frames must include machine-agreement cases as well as disagreements, and keep EN/DE, formats, and genres visible. Each probability-selected occurrence has a recorded inclusion probability. A reviewer supplies context-based lemma, coarse POS, and approved/rejected/uncertain status. During the first independent pass, hide all machine reference labels, A/B/C outputs, confidence, and split suggestions. Second reviewers see neither first-pass nor machine labels. Suggestions may assist development-only diagnosis but must not contaminate the probability audit used as a reference.\n\nThe random second review estimates human-label reliability; it is not a guarantee of gold quality. Preserve both labels and adjudication reasons. Freeze an acceptable disagreement/unknown-rate rule on development. If reliability is inadequate, escalate independent review only within the declared budget or mark the affected endpoints inconclusive. A single reviewer without independent checking may provide exploratory labels, but cannot silently be presented as independently verified gold.\n\nFor formal split certification, independently verify the complete membership of every audited split event, including all children and residuals relevant to decision correctness. Budget in occurrence judgments and active minutes, not merely event cards. The unchanged support requirement is at least 250 evaluable actual split events per claimed candidate/mode, plus the previously required language/group support. The initial small audit does not discharge it. Reuse exact same occurrence labels across matching checkpoint/mode memberships; do not double-count shared events as independent evidence. If formal certification exceeds the allowed human budget, keep the split claim inconclusive and experimental promotion blocked.\n\nHuman labels, machine reference labels, and unaudited status use distinct provenance and storage. Never fill `goldLemma`, `goldPartOfSpeech`, or reviewer fields with generated predictions. Genuine ambiguity and extraction corruption remain observable; missing human audit labels are not application abstentions. A hash/range/surface mismatch remains an integrity failure.\n\n",
+        "numeric_signals": [
+          "10",
+          "100",
+          "20%",
+          "200",
+          "250",
+          "4",
+          "5",
+          "50",
+          "90",
+          "98%"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Human annotation protocol"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-006",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Common checkpoint export",
+      "summary": "Common checkpoint export",
+      "normative_payload": {
+        "exact_section_text": "## Common checkpoint export\n\nCompatibility note: the last paragraph below describes the currently implemented exhaustive-gold export gate. The proposed two-freeze audit route supersedes that timing requirement once separately implemented; it does not disable it today. Requested/automatic language behavior and immutable sample provenance remain identical.\n\n`run_representative_book_checkpoint_exports.py` consumes one or more frozen local sample bundles and emits the same version-neutral schema from A, B, and C. In batch mode it compiles each historical checkpoint once and reuses that immutable exporter across documents; it does not rebuild Core for every book. Common fields include source range, surface, requested/detected/routed language where available, lemma/anchor, predicted POS, final resolved lexical key, resolution state, assessment identity policy, context fingerprint, evidence providers, reconciler version, and source/runtime provenance.\n\nEvery raw checkpoint export records the macOS version/build, machine architecture, Xcode version, Swift version, NaturalLanguage runtime signature, language-selection mode, dictionary-attestation state, and SHA-256 of the experiment harness. The analyzer refuses to aggregate books/checkpoints whose OS/build/architecture/Xcode/Swift signature differs and refuses a checkpoint whose harness hash changes between books.\n\nFields that did not exist in A are emitted as null. A is not made to emulate ADR-0001. The four scheduled runs are A requested-language, B requested-language, C requested-language, and C automatic. The first three isolate lexical adapter/reconciliation changes; C requested-to-automatic isolates language-detection effects. An undetermined C automatic decision emits no lexical prediction and cannot fall back to corpus requested/gold language.\n\nSample bundles also carry the exact annotation SHA-256 and candidate-selection policy. Confirmatory execution is mechanically blocked unless a separate confirmatory freeze record says `status: frozen`, contains the exact A/B/C revisions, hashes the corpus manifest, gold manifest, and analysis rules, and lists the exact source/annotation/sampled-text tuple for the bundle being executed. This prevents a post-freeze document or re-annotated sample from being slipped into a confirmatory run.\n\n",
+        "numeric_signals": [
+          "0001",
+          "256"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Common checkpoint export"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-007",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+      "summary": "Gold, analysis, and freeze boundaries",
+      "normative_payload": {
+        "exact_section_text": "## Gold, analysis, and freeze boundaries\n\nThere are two freezes in the proposed audit route:\n\n1. Before confirmatory output, freeze candidates, source panels, reference generation, audit-selection rules/seeds, endpoint definitions, estimation/interval algorithms, label/time budgets, release rules and runtime/resource provenance.\n2. Freeze human audit labels, rejection/uncertainty records and independent re-review before correctness results are unblinded.\n\nOutput-dependent audit-frame construction, such as identifying actual split events, is allowed only mechanically under the first freeze. An isolated custodian may build the frames; reviewers and implementation authors must not use partial quality to alter candidates or select favorable cases. All predictions are produced once from immutable inputs. No post-output tuning, changed margins, discretionary enrichment or outcome-driven enrollment. If this separation cannot be maintained, use preselected complete processing scopes with gold frozen before predictions instead.\n\nThis intentionally supersedes the old complete-human-gold-before-export requirement for this new route, and the old zero-unreviewed requirement over the entire machine scoring frame. It preserves complete disposition of every selected audit item and complete gold membership for every event or partition scope used as directly scored reference evidence. All scheduled documents remain accounted for, including extraction/model failure.\n\nThe existing `build_representative_book_gold_manifest.py`, freeze/export/analyzer contracts still enforce the exhaustive route. They must not be bypassed by relabeling audit-only data as approved complete gold. Implement separately versioned audit artifacts and an explicit execution-certificate route, preserving validation of the old route.\n\nFor additive occurrence metrics, estimate a fixed-frame finite-corpus quantity using machine-assisted audit correction. Let F contain every frozen eligible occurrence; w_i are the existing document-to-work macro weights normalized over F; m_i is a frozen machine proxy for a scalar outcome; S is a probability-selected human audit with inclusion probability pi_i; y_i is its human-established outcome. Use:\n\n```text\nestimate = sum_{i in F}(w_i * m_i)\n         + sum_{i in S}(w_i / pi_i * (y_i - m_i))\n```\n\nCorrect paired A→B, B→C and A→C differences on shared human labels as well as each system's yield/error burden. A proxy may be wrong or share errors with a candidate; the audit estimates the correction. If it has no predictive value, use the unassisted design-based audit estimate. Optional tuning of its weight belongs to development or a valid cross-fitting procedure, never uncontrolled fitting on the final audit.\n\nThis point estimator is design-unbiased conditional on fixed references and a genuine probability sampling design. Its uncertainty is not supplied by point unbiasedness. Freeze finite-population audit variance/bounds and nonresponse handling, with non-degenerate conservative intervals for bounded residuals; separately assess work/author dependence for broader-than-fixed-frame claims. Existing dependency-group bootstrap alone omits the human-subsampling uncertainty and cannot be copied unchanged. Validate the chosen two-stage method with independently calculated synthetic populations before confirmation.\n\nCoverage, C/W/U/M accounting, exact joins, extra/duplicate/boundary diagnostics, and document-language routing denominators retain their definitions. Human labels determine C/W; machine-only C/W values are explicitly provisional. Automated resolution coverage does not require pretending every token has gold.\n\nB³, gold-anchor recall, collision partitions and adaptive-assessment consequences are not corrected by blindly applying a per-token mean formula. Direct human scoring requires complete membership of the metric's actual document/index scope, including possible cross-window/cross-lemma contamination. A separately processed complete annotated window is a valid window-level diagnostic; it is not the original document-level release endpoint. If budgets cannot support that endpoint or a separately validated estimator, keep the original gate inconclusive.\n\nThe new route needs audit hashes, reference model/resource versions, probability and pair-inclusion design, reviewer/provenance records, the two freezes, and a release aggregator that distinguishes machine-only, audited, certified and inconclusive evidence. Existing exact software/source/runtime hashes, split-event identity, opportunity minima, resource/extraction checks, macro weighting, and separate scoring panels remain mandatory.\n\nThe new route preserves every non-annotation execution prerequisite explicitly: bootstrap configuration; planned stratification and dependency metadata review; all non-inferiority margins; comparable-coverage procedure; useful-coverage, correct-yield and burden thresholds; merge guardrails; per-language and dependency-group support; finite retry policy; complete panel/mode inventory; runtime/locale/network/build identity; resource and extraction implementation snapshots/hashes; transitive scenario-suite registry with actual producers/checks, hashes and opportunity minima; performance repetitions, run order, cold/warm policy and budgets; named release owner and independent reviewer; private raw-evidence retention and access; and explicit no-consumption reservation boundaries. Integrated non-inferiority and net-benefit components must name executable metrics, direction, and their frozen margin or positive minimum benefit. The certificate binds the corpus, holdout, scoring frames, both freeze records, audit/reference provenance, analysis and release-aggregation code, rules, endpoint registry, sampling amendment, execution prerequisites, transitive scenario registry and exact exporters. Missing prerequisites block the new route just as they block the old one.\n\n",
+        "numeric_signals": [
+          "1",
+          "2"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Gold, analysis, and freeze boundaries"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-008",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening",
+      "summary": "Analysis plan before holdout opening",
+      "normative_payload": {
+        "exact_section_text": "## Analysis plan before holdout opening\n\nCompatibility note: human-assisted estimates require the new interval contract in this amendment. Existing release thresholds, metrics and default exhaustive-route aggregation below remain the baseline contracts. The machine reference alone cannot satisfy a hard gate. Budget-limited audit results do not silently replace document-level B³ or the formal split support requirement.\n\nFixed hard gates from ADR-0001 are:\n\n- automatic split precision >= 98%;\n- two-sided Wilson 95% lower bound >= 95%;\n- automatic splits when NLP is unavailable = 0.\n\nADR-0001 also requires A requested→B requested false-merge and false-split non-inferiority on the reconciliation panel. ADR-0002 routing invariant counters are expected to remain zero. C automatic must satisfy the frozen B requested→C automatic integrated-quality non-inferiority components, and the complete architecture requires the frozen A requested→C automatic net-benefit components in addition to the same product guardrails. The primary descriptive estimand computes document metrics first, averages documents within each work family, then averages work families equally. Primary uncertainty resamples connected dependency groups formed from work families and verified non-generic shared authors; work-family resampling is retained as sensitivity analysis.\n\nNumerical non-inferiority margins for requirements such as “false merges must not materially worsen” are intentionally not invented here. They must be justified from development evidence and product consequences, then frozen before confirmatory results are opened. The final freeze also records bootstrap replicate count, planned stratification, missing-data policy, stopping/enrollment rule, analysis-code SHA, corpus-manifest SHA, and human-gold-manifest SHA.\n\nThe representative-book corpus is a deliberately heterogeneous English/German PDF/EPUB validation corpus, not a probability sample from the eventual user library distribution. Confirmatory claims apply only to the frozen 50-document holdout and the separately defined ordinary-occurrence and repeated-surface populations.\n\nThe confirmatory enrollment rule is outcome-independent: execute all 50 sources in both scoring panels and all four run modes, with no early stopping or post-output document changes. The `250+` target applies separately to evaluable actual split events for each claimed candidate/mode and is supplemented by frozen per-language and dependency-group minima. Insufficient support is inconclusive; observed safety violations fail. Only predeclared infrastructure failures may be retried.\n\n",
+        "numeric_signals": [
+          "0",
+          "0001",
+          "0002",
+          "250",
+          "50",
+          "95%",
+          "98%"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Analysis plan before holdout opening"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-009",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Format and degradation checks",
+      "summary": "Format and degradation checks",
+      "normative_payload": {
+        "exact_section_text": "## Format and degradation checks\n\nNatural-book evidence reports PDF and EPUB separately as well as pooled. Synthetic cross-format fixtures remain the controlled parity test; natural books are not assumed text-identical across editions/translations. NLP-degradation testing must explicitly remove linguistic evidence and verify that unresolved/direct-evidence behavior does not create automatic splits.\n\n",
+        "numeric_signals": [],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Format and degradation checks"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-010",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Relationship to existing reservations",
+      "summary": "Relationship to existing reservations",
+      "normative_payload": {
+        "exact_section_text": "## Relationship to existing reservations\n\nThe existing v17/v18 vocabulary reservations are separate evidence programs. This corpus does not consume v18 merely because the representative-book tooling is ready. `development-confirmation-reservation-v18.json` remains sealed/unexecuted until its own release conditions are satisfied.\n\n",
+        "numeric_signals": [],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Relationship to existing reservations"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-011",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Next scientific steps",
+      "summary": "Next scientific steps",
+      "normative_payload": {
+        "exact_section_text": "## Next scientific steps\n\n1. Use all 70 files for prediction-independent source/extraction coverage and bounded-window feasibility. Keep failure records and all original document roles. Do not require human gold for this step.\n2. Run all 20 development documents through the four checkpoint configurations and a frozen external linguistic reference. Record output coverage, actual split counts, routing and extraction diagnostics without gold; report reference-based comparisons as provisional. The four pilot books are not a mandatory completion dependency.\n3. Create the bounded up-to-100-random plus up-to-50-diagnostic development audit, with short sessions and limited independent re-review. Reuse already human-annotated external fixtures as supplemental linguistic evidence. Measure residual error, reviewer reliability, time and label nonresponse before choosing final budgets.\n4. Use the audit to assess which product comparisons can be estimated precisely under the effort cap. Product harm determines acceptable margins; noisy machine labels do not justify relaxing them. Leave infeasible strict endpoints inconclusive.\n5. Implement and test versioned audit selection, artifact/provenance separation, finite-population paired estimators and conservative confidence intervals, separate partition/event evidence and the two-freeze execution certificate. Preserve the existing exhaustive-gold route. No freeze flag is changed merely because this plan exists.\n6. Freeze the confirmation design and candidates, including which claims and split/partition audits are pursued within their fixed budgets. Then process all 50 holdout documents once in the required modes; gather the small probability audit AND every prespecified split/partition audit, complete required independent review, seal all of their labels in freeze 2, and only then unblind quality. Do not decide to add a certification audit after seeing the small-audit outcome. No additional corpus membership or code tuning based on results.\n7. Run the existing assessment, routing, degradation, cross-format and performance suites under freeze 1; any human gold they need is included in freeze 2 before quality unblinding. After the planned audits and suites are sealed, aggregate all required evidence; insufficient gold, support or precision remains inconclusive. A certification route omitted under the initial effort budget remains unmeasured/inconclusive rather than being added selectively after results.\n\n\n",
+        "numeric_signals": [
+          "1",
+          "100",
+          "2",
+          "20",
+          "3",
+          "4",
+          "5",
+          "50",
+          "6",
+          "7",
+          "70"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Next scientific steps"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-012",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Automation and linguistic reference",
+      "summary": "Automation and linguistic reference",
+      "normative_payload": {
+        "exact_section_text": "## Automation and linguistic reference\n\nUse source diagnostics across all 70 documents now; predictions and machine references across the 20 development documents now; the 50 holdout predictions only under the frozen new route. A failed extraction remains a corpus outcome, rather than a silently replaced source. Actual split-count yield can be measured automatically; evaluable/correct split yield requires reference evidence.\n\nUse a separately frozen Stanza EN/DE lemma/POS pipeline as the first external reference candidate. Do not select whichever tool agrees most with A/B/C. Preserve its model hashes, training-treebank provenance, license, version, context window, coarse-POS mapping and exact-offset alignment. Apple output is the subject of the comparison, not an independent gold reference. Stanza is a differently implemented reference, but shared training/domain biases are still possible.\n\nRule/dictionary evidence may flag implausible forms, German capitalization/compounds, inflection patterns, or extraction corruption; such constraints are diagnostics unless independently validated as sufficient correctness conditions. English/German translations are dependence clusters, not word-by-word POS gold. Existing UD fixtures can reduce newly collected labels, but mapping differences and training/test overlap must be checked. Public benchmarks complement real-book evidence rather than replacing its claim.\n\nLLM judgments, if later useful, remain local/private or use an explicitly authorized data-transfer policy. Never send book prose to an external service merely because the annotation design suggests AI assistance. An ensemble or weak-supervision label model is optional development tooling; agreement is not an automatic certificate of truth.\n\n",
+        "numeric_signals": [
+          "20",
+          "50",
+          "70"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Automation and linguistic reference"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-013",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Research basis and deliberately deferred methods",
+      "summary": "Research basis and deliberately deferred methods",
+      "normative_payload": {
+        "exact_section_text": "## Research basis and deliberately deferred methods\n\n- Prediction-Powered Inference combines plentiful machine predictions with scarce gold measurements and includes a finite-population formulation. The mean correction motivates our model-assisted audit estimator; confidence methods must match the actual book/audit design. [Paper](https://arxiv.org/html/2301.09633).\n- Stratified Prediction-Powered Inference allocates labels and reference weights across heterogeneous strata. Its asymptotic assumptions need adaptation for this clustered finite corpus, so it is a development comparison against the simpler design-based correction, not an automatic drop-in certification. [Paper](https://arxiv.org/html/2406.04291v2).\n- Active Testing uses informed stochastic acquisition with bias correction. Start with fixed random/stratified audits; deploy active acquisition only if its probability accounting and intervals outperform the simpler design on development. [Paper](https://proceedings.mlr.press/v139/kossen21a.html).\n- Stanza supplies a reusable multilingual lemma/POS/morphology reference candidate. Existing English/German UD test data provides prior human annotation. These support linguistic breadth; neither establishes accuracy on this corpus without an audit. [Stanza paper](https://aclanthology.org/2020.acl-demos.14/), [English GUM](https://universaldependencies.org/treebanks/en_gum/index.html), [German HDT](https://universaldependencies.org/treebanks/de_hdt/index.html).\n- Confidence sequences permit statistically valid repeated examination in appropriate sampling designs. They are deferred here: fixed audit budgets retain the original no-early-stopping rule. A future anytime-valid sequential route would require a separate amendment and does not remove the inherited split-support floor. [Sampling-without-replacement paper](https://proceedings.neurips.cc/paper_files/paper/2020/file/e96c7de8f6390b1e6c71556e4e0a4959-Paper.pdf).\n\n",
+        "numeric_signals": [
+          "14",
+          "2020",
+          "2301.09633",
+          "2406.04291"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Research basis and deliberately deferred methods"
+      ]
+    },
+    {
+      "id": "LOW-HUMAN-014",
+      "status": "active",
+      "section": "Representative-Book Validation Experiment v1 / Effort and release interpretation",
+      "summary": "Effort and release interpretation",
+      "normative_payload": {
+        "exact_section_text": "## Effort and release interpretation\n\nThe initial request shrinks from 2,385 first-pass pilot labels to at most 150 first-pass development judgments plus the limited independent check; these figures describe different diagnostic scopes and do not promise equal statistical precision. Do not convert this into a guarantee that a short audit validates 98% accuracy. An ordinary independent sample of 150 has about an 8-percentage-point worst-case normal-approximation 95% half-width before clustering; a useful reference may reduce residual variance, but this must be measured.\n\nPreserve the hard split gates: precision >= 98%, two-sided Wilson 95% lower bound >= 95%, required-NLP-unavailable splits = 0. The inherited 250 evaluable-event target applies separately per claimed run. For its unweighted Wilson calculation use a frozen equal-probability event sample or census, not a pool of disagreement-enriched events. Complete event membership and independent review are required; conservatively account for unassessable sampled events. A 50/50 perfect sample has Wilson lower bound approximately 92.87%, illustrating why a handful of checked examples cannot certify the target. Wilson does not correct within-book dependence.\n\nMachine diagnostics can support implementation readiness. Audit-corrected mean effects can support narrower statistical claims. Formal lexical promotion still requires every existing quality, split, assessment, coverage, format, degradation and performance gate. Missing certified evidence produces inconclusive status and preserves the current production algorithm choice. Statistical efficiency changes the cost of obtaining evidence; it does not turn absent evidence into a pass.\n",
+        "numeric_signals": [
+          "0",
+          "150",
+          "2",
+          "250",
+          "385",
+          "50",
+          "8",
+          "92.87%",
+          "95%",
+          "98%"
+        ],
+        "versioned_signals": []
+      },
+      "anchors": [
+        "## Effort and release interpretation"
+      ]
+    }
+  ]
+}

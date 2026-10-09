@@ -1,0 +1,139 @@
+{
+  "schema_version": 1,
+  "base_sha256": "ff2fcff825beab58d309103975228ea26656af21dbc4bef1b5e136669cd70434",
+  "changes": [
+    {
+      "feedback_id": "RECHECK-low-human-01",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-007"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries"
+      ],
+      "required_literals": [
+        "## Gold, analysis, and freeze boundaries"
+      ],
+      "allowed_new_numeric_tokens": [
+        "0",
+        "1",
+        "2"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-low-human-02",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-005"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Human annotation protocol"
+      ],
+      "required_literals": [
+        "## Human annotation protocol"
+      ],
+      "allowed_new_numeric_tokens": [
+        "10",
+        "100",
+        "20%",
+        "200",
+        "250",
+        "50",
+        "90",
+        "98%"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-low-human-03",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-015"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Implementation specification and current protocol"
+      ],
+      "required_literals": [
+        "## Implementation specification and current protocol"
+      ],
+      "allowed_new_numeric_tokens": [
+        "08",
+        "10",
+        "2026",
+        "20261008",
+        "256",
+        "4171"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-low-human-04",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-011"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Next scientific steps"
+      ],
+      "required_literals": [
+        "## Next scientific steps"
+      ],
+      "allowed_new_numeric_tokens": [
+        "1",
+        "2",
+        "20",
+        "3",
+        "4",
+        "5",
+        "50",
+        "6",
+        "7",
+        "70"
+      ],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-low-human-05",
+      "operation": "ADD",
+      "requirement_ids": [
+        "LOW-HUMAN-016"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Post-review implementation corrections"
+      ],
+      "required_literals": [
+        "## Post-review implementation corrections"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    },
+    {
+      "feedback_id": "RECHECK-low-human-06",
+      "operation": "AMEND",
+      "requirement_ids": [
+        "LOW-HUMAN-010"
+      ],
+      "payload_source": "User renewed skeptical audit and explicit fix request; source counterexamples and independent findings",
+      "allowed_sections": [
+        "Representative-Book Validation Experiment v1 / Relationship to existing reservations"
+      ],
+      "required_literals": [
+        "## Relationship to existing reservations"
+      ],
+      "allowed_new_numeric_tokens": [],
+      "allowed_new_versioned_tokens": [],
+      "reason": "Focused correctness/efficiency/authority repair; retain effort ceilings and original release gates."
+    }
+  ]
+}

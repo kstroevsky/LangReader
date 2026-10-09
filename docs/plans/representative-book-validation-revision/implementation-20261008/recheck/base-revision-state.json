@@ -1,0 +1,57 @@
+{
+  "date": "2026-10-08",
+  "phase": "COMPLETE",
+  "disposition": "Verified implementation specification; new audit route remains to be implemented and frozen",
+  "implementation_sha256": "ffa2c779411b447eef710ec39d0db6e93d03480b75ac25b1df3821be7d4cf398",
+  "base_hashes": {
+    "base-current-protocol.md": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490",
+    "base-low-human-plan.md": "21de955b5c9737776266b2692b5ccce84f19d7c19ff565460150cea437dbcfb3"
+  },
+  "candidate_protocol_sha256": "720a68dc05578480e9a47ebab8ea79d446e33b54923abe9ea28456c5892e0ff9",
+  "candidate_low_human_sha256": "ff2fcff825beab58d309103975228ea26656af21dbc4bef1b5e136669cd70434",
+  "mechanical_verification": {
+    "protocol": "PASS",
+    "low-human": "PASS"
+  },
+  "independent_review": "PASS by fresh final verifier after capacity-limited initial attempts",
+  "semantic_repair_cycles": 2,
+  "demonstrated_repairs": [
+    "Separate pre-output re-review rule from later realized roster",
+    "Replace inefficient per-book confidence penalties with explicit weighted language-pool draw design",
+    "Require budget/precision preflight before asking for human labels",
+    "Preserve raw corrected point estimates that overshoot physical range"
+  ],
+  "fresh_checks": [
+    "git diff --check",
+    "test_representative_book_experiment_contracts.py",
+    "test_representative_book_release_evidence.py",
+    "development_pilot_evidence.py --check-contract",
+    "relative links and linked implementation SHA256",
+    "independent weighted-draw and binomial arithmetic"
+  ],
+  "own_math_checks": {
+    "binomialCoverageGridCases": 1212,
+    "minimumCoverageOnCheckedGrid": 0.9533292961113599,
+    "weightedDrawExpectation": 0.5,
+    "weightedTruth": 0.5,
+    "sequenceProbabilitySum": 1.0,
+    "rawPointOvershootCases": 4,
+    "zeroOf50UpperBound": 0.07112173646419767,
+    "limitations": "Independent arithmetic checks of plan primitives only; not production analyzer implementation or comprehensive coverage proof."
+  },
+  "independent_math_checks": {
+    "weighted_paired_configurations": 2048,
+    "categorical_populations": 231,
+    "result": "PASS; design checks do not substitute for implementing/analyzing the new route"
+  },
+  "production_code_modified": false,
+  "holdout_predictions_run": false,
+  "human_labels_fabricated": false,
+  "open_plan_findings": [],
+  "execution_prerequisites": [
+    "Versioned contracts/reference/selection/review/analyzer implementation",
+    "Synthetic regression and realistic-budget precision checks",
+    "Real bounded development audit and reviewer reliability",
+    "Frozen margins/resources/runtime/claim set and enforceable two-phase certificates"
+  ]
+}

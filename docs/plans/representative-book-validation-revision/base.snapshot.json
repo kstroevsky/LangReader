@@ -1,0 +1,820 @@
+{
+  "schema_version": 1,
+  "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/original-plan.md",
+  "sha256": "5fa590a38704175d49388a95d5d17bebe6a7903b647bb4185bb36f75ae1664d3",
+  "bytes": 36906,
+  "lines": 1570,
+  "sections": [
+    {
+      "path": "<preamble>",
+      "level": 0,
+      "heading": "<preamble>",
+      "start_line": 1,
+      "end_line": 4,
+      "sha256": "a15d3e5a15d10c24caa03cf30106e2e8f646e8ce451e7f7d984d2e515e8c120d",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "12",
+        "13"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment",
+      "level": 1,
+      "heading": "Representative-Book Validation Experiment",
+      "start_line": 5,
+      "end_line": 6,
+      "sha256": "0d400b8e4a796f05ff9b31abd03031bb85ae0fb00f74ecdb4055f4a1037638f6",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment / 1. Purpose",
+      "level": 2,
+      "heading": "1. Purpose",
+      "start_line": 7,
+      "end_line": 45,
+      "sha256": "693b3557bd5a2c18834898e14f6db8215a4ce379075e4038707032fc93f26552",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002",
+        "1"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "2. Experimental checkpoints",
+      "level": 1,
+      "heading": "2. Experimental checkpoints",
+      "start_line": 46,
+      "end_line": 81,
+      "sha256": "88735042c945ad147d84fa883965ca612170daad669ccfa471a9e19d92ab5827",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002",
+        "12",
+        "13",
+        "2",
+        "40"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "3. Two different experiments are required",
+      "level": 1,
+      "heading": "3. Two different experiments are required",
+      "start_line": 82,
+      "end_line": 85,
+      "sha256": "eeba4ab22d6061c45db7ea0aa92784b26ac1cf88c6d8e350116786f6bd75fb3e",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "3"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "3. Two different experiments are required / Stage D — Development corpus",
+      "level": 2,
+      "heading": "Stage D — Development corpus",
+      "start_line": 86,
+      "end_line": 118,
+      "sha256": "c042ee7bb6b5057494eb4b13874dce160332aad69511544aa01e749c84e21930",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "3. Two different experiments are required / Stage H — Frozen holdout corpus",
+      "level": 2,
+      "heading": "Stage H — Frozen holdout corpus",
+      "start_line": 119,
+      "end_line": 135,
+      "sha256": "24d0a5282d33abaf19c5ac40300e3ac83831afea8c50f3b47cecb3e6ce4294fb",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "4. Corpus partitioning",
+      "level": 1,
+      "heading": "4. Corpus partitioning",
+      "start_line": 136,
+      "end_line": 164,
+      "sha256": "20e70e7579f2e002d1e5ddd12ab0913074eb2debef37c9122fb317aa61740871",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "4"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "5. Corpus dimensions",
+      "level": 1,
+      "heading": "5. Corpus dimensions",
+      "start_line": 165,
+      "end_line": 209,
+      "sha256": "3b529211527fc0b9844a3a920e7913c24abd1742e439d43e86c5db69a22770da",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002",
+        "2",
+        "3",
+        "4",
+        "5",
+        "7",
+        "8"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "6. Do not use one sampling scheme for everything",
+      "level": 1,
+      "heading": "6. Do not use one sampling scheme for everything",
+      "start_line": 210,
+      "end_line": 213,
+      "sha256": "da94a0e38bdcdf2542ecfbb921ee0e436e47aa8adcbc4aeb604e060853abf91f",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "6"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "6. Do not use one sampling scheme for everything / Representative panel",
+      "level": 2,
+      "heading": "Representative panel",
+      "start_line": 214,
+      "end_line": 233,
+      "sha256": "ee65d3d63d2e508242443e3cf2bbb268a19caba486bef8a5932e956305b9006a",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "6. Do not use one sampling scheme for everything / Challenge panel",
+      "level": 2,
+      "heading": "Challenge panel",
+      "start_line": 234,
+      "end_line": 261,
+      "sha256": "607639b30c531820067224e6fed3b75c97daf03cf41f3ee528cdd17b23f02eef",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "7. Existing representative-book tooling",
+      "level": 1,
+      "heading": "7. Existing representative-book tooling",
+      "start_line": 262,
+      "end_line": 318,
+      "sha256": "d46db68008248c30546c6d721f64cb13666374dda971259c73a02ec8f2c57e26",
+      "code_fences": 10,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "12",
+        "256",
+        "32",
+        "7",
+        "80"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "8. Development candidate generation",
+      "level": 1,
+      "heading": "8. Development candidate generation",
+      "start_line": 319,
+      "end_line": 383,
+      "sha256": "105bbdeb2ea90ec2067e7c8ba3eead60f5cc15d7cbf1a364d3eb15c6c53f56ec",
+      "code_fences": 10,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "8"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "9. Gold annotation rules",
+      "level": 1,
+      "heading": "9. Gold annotation rules",
+      "start_line": 384,
+      "end_line": 409,
+      "sha256": "d15f9cc493d77890dadc1a7be486525635a9ee3cb89d63664041b8aa0e243a7d",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "9"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "9. Gold annotation rules / Annotation decision",
+      "level": 2,
+      "heading": "Annotation decision",
+      "start_line": 410,
+      "end_line": 427,
+      "sha256": "bee834be04a73c47631fa630fb0f702f92326164376fca5a70535cb210d26113",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "9. Gold annotation rules / Prevent model-induced annotation bias",
+      "level": 2,
+      "heading": "Prevent model-induced annotation bias",
+      "start_line": 428,
+      "end_line": 453,
+      "sha256": "50b8d67256bd077a883997d8e2768ef8e81597b764f83bbb88fdf3a8c62dc596",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "10. Double annotation",
+      "level": 1,
+      "heading": "10. Double annotation",
+      "start_line": 454,
+      "end_line": 492,
+      "sha256": "697183645b605425814733696fb8d51efb1b19dda46756de3e5d1218661e4467",
+      "code_fences": 6,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1",
+        "10",
+        "2"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "11. Freeze gold before model comparison",
+      "level": 1,
+      "heading": "11. Freeze gold before model comparison",
+      "start_line": 493,
+      "end_line": 521,
+      "sha256": "ddf10a65ca2da7a1f2f4b481cd77785e78c38cfb6cff6671940d161f9e37b7ac",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "11",
+        "256"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "12. Materialize the current ADR-0001 diagnostic fixture",
+      "level": 1,
+      "heading": "12. Materialize the current ADR-0001 diagnostic fixture",
+      "start_line": 522,
+      "end_line": 565,
+      "sha256": "8e8de22870d57f53aea9ee8e6603af899e6ec83cfc6af6ced1e735e1e9c903cc",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "12",
+        "16",
+        "256"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "13. Understand what the current materialized fixture measures",
+      "level": 1,
+      "heading": "13. Understand what the current materialized fixture measures",
+      "start_line": 566,
+      "end_line": 624,
+      "sha256": "d22f5f2f90c1329a89933dd7ca11a865bac7e3b7f7be4beb8f6720a27f3ae133",
+      "code_fences": 12,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "13"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "14. Run the lexical-partition evaluator",
+      "level": 1,
+      "heading": "14. Run the lexical-partition evaluator",
+      "start_line": 625,
+      "end_line": 642,
+      "sha256": "d5741c1db556d6593b943a93fb1891aaf26ec8ddea1b85becc0b6f18c2cc1b3e",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "14"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "15. ADR-0001 primary metrics",
+      "level": 1,
+      "heading": "15. ADR-0001 primary metrics",
+      "start_line": 643,
+      "end_line": 668,
+      "sha256": "ccfe8ebadc4e3c944ad5f07acf3e3052a0e34897fa382688e74d0b247ec02a91",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "15",
+        "95%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "16. Automatic-split hard gate",
+      "level": 1,
+      "heading": "16. Automatic-split hard gate",
+      "start_line": 669,
+      "end_line": 723,
+      "sha256": "a8417c7b3c9fd494d9576cf45e115866732bb763bc3099e8ad5945906f6ed3af",
+      "code_fences": 10,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0",
+        "0001",
+        "16",
+        "245",
+        "250",
+        "73",
+        "95%",
+        "95.4%",
+        "98%",
+        "98.0%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "17. Risk–coverage analysis",
+      "level": 1,
+      "heading": "17. Risk–coverage analysis",
+      "start_line": 724,
+      "end_line": 767,
+      "sha256": "7e7a547c2c98ccd81039bbe7236a9b97977b23ae583e810cb6e3cc0da562668a",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "17",
+        "2",
+        "3",
+        "4"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "18. Downstream assessment consequences",
+      "level": 1,
+      "heading": "18. Downstream assessment consequences",
+      "start_line": 768,
+      "end_line": 801,
+      "sha256": "85e4e3e97cbe8592041c7ac0890daef5544338e8762d6872a9e7c7b24eefae21",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "18"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "19. Add an end-to-end checkpoint exporter",
+      "level": 1,
+      "heading": "19. Add an end-to-end checkpoint exporter",
+      "start_line": 802,
+      "end_line": 835,
+      "sha256": "f0070349c00e3944fcfe80f8c1fdee2386252ec4ffd6eeffc71d8478f026c956",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "19"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "20. End-to-end A/B/C run",
+      "level": 1,
+      "heading": "20. End-to-end A/B/C run",
+      "start_line": 836,
+      "end_line": 884,
+      "sha256": "46c1760844eccf5e78d77cf658d444af009bef8da472dc94f01032fb87e78159",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "20"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "21. Environment freeze",
+      "level": 1,
+      "heading": "21. Environment freeze",
+      "start_line": 885,
+      "end_line": 913,
+      "sha256": "b14c3d193ca70280249cf80b7c3ad88e2ba72372bacc3b4d9a3a536f682ec42a",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "21"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "22. NLP-degradation experiment",
+      "level": 1,
+      "heading": "22. NLP-degradation experiment",
+      "start_line": 914,
+      "end_line": 950,
+      "sha256": "38ba6a7873868bda5737ebdd73fdf103e758d85da8a7c1ef41fb25755b25253f",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0",
+        "0001",
+        "22"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "23. PDF / EPUB / DOCX experiment",
+      "level": 1,
+      "heading": "23. PDF / EPUB / DOCX experiment",
+      "start_line": 951,
+      "end_line": 954,
+      "sha256": "86958b1c2ab67c3e533528a6ec3eeacf1431aae6a861075248d7a61bf300a9b7",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "23"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "23. PDF / EPUB / DOCX experiment / Natural-format evidence",
+      "level": 2,
+      "heading": "Natural-format evidence",
+      "start_line": 955,
+      "end_line": 960,
+      "sha256": "801327759a8cd41f8b47480c5757734ac8e2b725fbfe1ccbdf838f234ecfc616",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "23. PDF / EPUB / DOCX experiment / Controlled cross-format parity",
+      "level": 2,
+      "heading": "Controlled cross-format parity",
+      "start_line": 961,
+      "end_line": 1000,
+      "sha256": "d2fa6c5f382b6f538a55551bd8a1831cd85f5663ec9a00b06b2e7cce908f9ef5",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "24. A → B analysis: ADR-0001",
+      "level": 1,
+      "heading": "24. A → B analysis: ADR-0001",
+      "start_line": 1001,
+      "end_line": 1047,
+      "sha256": "619783dedaf6ad9c51e29bc8e61a96b918110df8fdf0646177b88bc810e9c87f",
+      "code_fences": 6,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "24"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "25. B → C analysis: ADR-0002",
+      "level": 1,
+      "heading": "25. B → C analysis: ADR-0002",
+      "start_line": 1048,
+      "end_line": 1085,
+      "sha256": "cb94101a3220124131e44e105083032183f5a2febd9506a5571dae6aa2885cfc",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0002",
+        "25"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "26. ADR-0002 language-routing corpus",
+      "level": 1,
+      "heading": "26. ADR-0002 language-routing corpus",
+      "start_line": 1086,
+      "end_line": 1132,
+      "sha256": "f78bc88880352e992fa66038cf2cc1f5fc79d371b0ea9bb01309430273eabe88",
+      "code_fences": 8,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0002",
+        "26",
+        "47"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "27. ADR-0002 hard invariants",
+      "level": 1,
+      "heading": "27. ADR-0002 hard invariants",
+      "start_line": 1133,
+      "end_line": 1159,
+      "sha256": "a3199db4bc7f65769ef13e9c64bd4dbf470740e3bd6ec7ec488d09f37854f384",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0",
+        "0002",
+        "27",
+        "99.9%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "28. Statistical unit",
+      "level": 1,
+      "heading": "28. Statistical unit",
+      "start_line": 1160,
+      "end_line": 1194,
+      "sha256": "d707b67651cb0f970862a3ae844fe175c41b94b8c127f93aa3f11b5c74881828",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "28",
+        "95%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "29. Do not mix micro and macro summaries",
+      "level": 1,
+      "heading": "29. Do not mix micro and macro summaries",
+      "start_line": 1195,
+      "end_line": 1198,
+      "sha256": "81a1f20a0e15b321d813c24ac958ba576ce92f200cf12fd57cc2d091dd973e8b",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "29"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "29. Do not mix micro and macro summaries / Micro view",
+      "level": 2,
+      "heading": "Micro view",
+      "start_line": 1199,
+      "end_line": 1210,
+      "sha256": "10efb59b055f384bc30278675074e156a2423e764389daca76f304bc41a19f32",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "29. Do not mix micro and macro summaries / Macro view",
+      "level": 2,
+      "heading": "Macro view",
+      "start_line": 1211,
+      "end_line": 1226,
+      "sha256": "34fa15159944390e7905455966bce72016c736dcf89ce2a7415c08dec3d3ffe8",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "30. Predeclare material-worsening thresholds",
+      "level": 1,
+      "heading": "30. Predeclare material-worsening thresholds",
+      "start_line": 1227,
+      "end_line": 1262,
+      "sha256": "c9d86757373df985ca89bcf1cfef87f7b08d3bb3b3e850e1913e9461f8d5a6f2",
+      "code_fences": 6,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0",
+        "30",
+        "95%",
+        "98%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "31. Development tuning loop",
+      "level": 1,
+      "heading": "31. Development tuning loop",
+      "start_line": 1263,
+      "end_line": 1308,
+      "sha256": "17f7e692fad93c060575c6d09ea38a076a5abe7fb5d988522101957f69fca499",
+      "code_fences": 6,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002",
+        "31"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "32. Confirmatory freeze",
+      "level": 1,
+      "heading": "32. Confirmatory freeze",
+      "start_line": 1309,
+      "end_line": 1344,
+      "sha256": "17b6b488184201e1dbe720cb88ce2a59060783d76fb5abeeb633f7249883ccc8",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "32"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "33. Relationship to the existing v17 reservation",
+      "level": 1,
+      "heading": "33. Relationship to the existing v17 reservation",
+      "start_line": 1345,
+      "end_line": 1364,
+      "sha256": "1e10f60a98ae89da2805d64f4481572f0e38d8639c4970a22762fa6b99f48e0d",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "33"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "34. Holdout execution",
+      "level": 1,
+      "heading": "34. Holdout execution",
+      "start_line": 1365,
+      "end_line": 1385,
+      "sha256": "b1536d3401dc9f0e0fe7374c7d174c8f8942401f5e0054d021f4a66cff6e49dc",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "34"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "35. Decision table",
+      "level": 1,
+      "heading": "35. Decision table",
+      "start_line": 1386,
+      "end_line": 1428,
+      "sha256": "d87cc47dfa3c4cefa1b6c891dd61b30d52bf9983f4d464b1ea1f633f02f2a65b",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0",
+        "35",
+        "95%",
+        "98%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "36. Interpretation",
+      "level": 1,
+      "heading": "36. Interpretation",
+      "start_line": 1429,
+      "end_line": 1430,
+      "sha256": "3783faccf4745d6ef4bdc934bba6889034cda041c49f12a51ce220986162958c",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "36"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "36. Interpretation / ADR-0001 succeeds if",
+      "level": 2,
+      "heading": "ADR-0001 succeeds if",
+      "start_line": 1431,
+      "end_line": 1447,
+      "sha256": "977f004fd68233ac214a1c2f82a66dce22631c245c85a0559599ff8abb98de5b",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "36. Interpretation / ADR-0002 succeeds if",
+      "level": 2,
+      "heading": "ADR-0002 succeeds if",
+      "start_line": 1448,
+      "end_line": 1453,
+      "sha256": "19d6bd41f3019f364bc9a1fff5ec34fd24913f1fe8a9edd9abbb6cfcd6651662",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "36. Interpretation / Complete architecture succeeds if",
+      "level": 2,
+      "heading": "Complete architecture succeeds if",
+      "start_line": 1454,
+      "end_line": 1459,
+      "sha256": "cd0b9ad60b8e484b85f453bd1630775f3ae6459e08c831e58bb5372c15aef2f3",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "37. What to do if the holdout fails",
+      "level": 1,
+      "heading": "37. What to do if the holdout fails",
+      "start_line": 1460,
+      "end_line": 1482,
+      "sha256": "b78d56337797d47c3fd91108d1ba3c87ad206dac9bd6acb97b76a0032e32fb28",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "37"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "38. Recommended artifact layout",
+      "level": 1,
+      "heading": "38. Recommended artifact layout",
+      "start_line": 1483,
+      "end_line": 1523,
+      "sha256": "0264b3731b328a3d1bfdcafbfcb4a7b75f3071658e4edcc5099505e6ac0daf67",
+      "code_fences": 4,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "38"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "39. Recommended execution order",
+      "level": 1,
+      "heading": "39. Recommended execution order",
+      "start_line": 1524,
+      "end_line": 1570,
+      "sha256": "820082d23cf857375ae42a74cc76b81df0214641bc3c2bb534a21fba6398aebd",
+      "code_fences": 2,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002",
+        "1",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "2",
+        "3",
+        "39",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "versioned_tokens": []
+    }
+  ]
+}

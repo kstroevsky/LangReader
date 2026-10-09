@@ -1,0 +1,17 @@
+{
+  "weightedDrawSequenceProbabilitySum": "1",
+  "pooledTruth": "3/4",
+  "pooledCorrectedExpectation": "3/4",
+  "languageTruth": {
+    "en": "1/2",
+    "de": "1"
+  },
+  "languageCorrectedExpectation": {
+    "en": "1/2",
+    "de": "1"
+  },
+  "oldConditionalEnglishAverage": "2/3",
+  "correctEqualWorkEnglishAverage": "1/2",
+  "jointCoefficientResidualProjection": "PASS",
+  "limitations": "Independent exact arithmetic of stated sampling/target identities, not implemented route verification."
+}

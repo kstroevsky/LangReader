@@ -1,0 +1,10 @@
+{
+  "binomialCoverageGridCases": 1212,
+  "minimumCoverageOnCheckedGrid": 0.9533292961113599,
+  "weightedDrawExpectation": 0.5,
+  "weightedTruth": 0.5,
+  "sequenceProbabilitySum": 1.0,
+  "rawPointOvershootCases": 4,
+  "zeroOf50UpperBound": 0.07112173646419767,
+  "limitations": "Independent arithmetic checks of plan primitives only; not production analyzer implementation or comprehensive coverage proof."
+}

@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/recheck/base-implementation.md",
+    "sha256": "ffa2c779411b447eef710ec39d0db6e93d03480b75ac25b1df3821be7d4cf398"
+  },
+  "candidate": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/implementation-plan.md",
+    "sha256": "4171ad7f1f0568121b41803a3d99164f8b210867102de46a6e43630d2726621d"
+  },
+  "delta": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/recheck/implementation/delta.json",
+    "feedback_ids": [
+      "RECHECK-implementation-01",
+      "RECHECK-implementation-02",
+      "RECHECK-implementation-03",
+      "RECHECK-implementation-04",
+      "RECHECK-implementation-05",
+      "RECHECK-implementation-06",
+      "RECHECK-implementation-07",
+      "RECHECK-implementation-08",
+      "RECHECK-implementation-09",
+      "RECHECK-implementation-10",
+      "RECHECK-implementation-11",
+      "RECHECK-implementation-12",
+      "RECHECK-implementation-13"
+    ]
+  },
+  "changed_sections": [
+    "Representative-book low-human validation implementation plan",
+    "Representative-book low-human validation implementation plan / 10. Dependency-ordered implementation slices",
+    "Representative-book low-human validation implementation plan / 11. Verification and efficiency discipline",
+    "Representative-book low-human validation implementation plan / 12. Deliverables, remaining decisions and paper traceability",
+    "Representative-book low-human validation implementation plan / 2. Verified starting point and preserved contracts",
+    "Representative-book low-human validation implementation plan / 3. What to implement from the papers",
+    "Representative-book low-human validation implementation plan / 5. Artifact and provenance contracts",
+    "Representative-book low-human validation implementation plan / 6. Local reference adapter and linguistic mappings",
+    "Representative-book low-human validation implementation plan / 7. Human workflow and bounded sampling",
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / First confidence implementation: exact bounds for weighted draws",
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Fixed-frame scope",
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Non-additive and safety boundaries",
+    "Representative-book low-human validation implementation plan / 9. Two freezes, machine reports and release integration"
+  ],
+  "added_sections": [],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Representative-book low-human validation implementation plan",
+    "Representative-book low-human validation implementation plan / 10. Dependency-ordered implementation slices",
+    "Representative-book low-human validation implementation plan / 11. Verification and efficiency discipline",
+    "Representative-book low-human validation implementation plan / 12. Deliverables, remaining decisions and paper traceability",
+    "Representative-book low-human validation implementation plan / 2. Verified starting point and preserved contracts",
+    "Representative-book low-human validation implementation plan / 3. What to implement from the papers",
+    "Representative-book low-human validation implementation plan / 5. Artifact and provenance contracts",
+    "Representative-book low-human validation implementation plan / 6. Local reference adapter and linguistic mappings",
+    "Representative-book low-human validation implementation plan / 7. Human workflow and bounded sampling",
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / First confidence implementation: exact bounds for weighted draws",
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Fixed-frame scope",
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Non-additive and safety boundaries",
+    "Representative-book low-human validation implementation plan / 9. Two freezes, machine reports and release integration"
+  ],
+  "contract_signal_deltas": {
+    "Representative-book low-human validation implementation plan": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 10. Dependency-ordered implementation slices": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 11. Verification and efficiency discipline": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 12. Deliverables, remaining decisions and paper traceability": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 2. Verified starting point and preserved contracts": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 3. What to implement from the papers": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 5. Artifact and provenance contracts": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 6. Local reference adapter and linguistic mappings": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 7. Human workflow and bounded sampling": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "95%"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / First confidence implementation: exact bounds for weighted draws": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Fixed-frame scope": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 2,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 8. Estimands, correction and confidence methods / Non-additive and safety boundaries": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-book low-human validation implementation plan / 9. Two freezes, machine reports and release integration": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "18",
+        "30",
+        "50",
+        "8"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 16,
+    "deferred": 0,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/recheck/implementation/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

@@ -1,0 +1,444 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/original-plan.md",
+    "sha256": "5fa590a38704175d49388a95d5d17bebe6a7903b647bb4185bb36f75ae1664d3"
+  },
+  "candidate": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/improved-plan.md",
+    "sha256": "8b68d2665674e83184b5f8a7e4061ad35beaaf4400adb5fedb0b29d433cfacc1"
+  },
+  "delta": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/delta.json",
+    "feedback_ids": [
+      "DELTA-001",
+      "DELTA-002",
+      "DELTA-003",
+      "DELTA-004",
+      "DELTA-005",
+      "DELTA-006",
+      "DELTA-007",
+      "DELTA-008",
+      "DELTA-009",
+      "DELTA-010",
+      "DELTA-011",
+      "DELTA-012",
+      "DELTA-013",
+      "DELTA-014",
+      "DELTA-015",
+      "DELTA-016",
+      "DELTA-017",
+      "DELTA-018",
+      "DELTA-019",
+      "DELTA-020",
+      "DELTA-021",
+      "DELTA-022",
+      "DELTA-023",
+      "DELTA-024",
+      "DELTA-025",
+      "DELTA-026",
+      "DELTA-027",
+      "DELTA-028",
+      "DELTA-029",
+      "DELTA-030",
+      "DELTA-031",
+      "DELTA-032",
+      "DELTA-033",
+      "DELTA-034",
+      "DELTA-035"
+    ]
+  },
+  "changed_sections": [
+    "10. Double annotation",
+    "15. ADR-0001 primary metrics",
+    "16. Automatic-split hard gate",
+    "17. Risk–coverage analysis",
+    "18. Downstream assessment consequences",
+    "19. Add an end-to-end checkpoint exporter",
+    "2. Experimental checkpoints",
+    "20. End-to-end A/B/C run",
+    "21. Environment freeze",
+    "22. NLP-degradation experiment",
+    "25. B → C analysis: ADR-0002",
+    "26. ADR-0002 language-routing corpus",
+    "27. ADR-0002 hard invariants",
+    "28. Statistical unit",
+    "29. Do not mix micro and macro summaries",
+    "29. Do not mix micro and macro summaries / Macro view",
+    "29. Do not mix micro and macro summaries / Micro view",
+    "30. Predeclare material-worsening thresholds",
+    "32. Confirmatory freeze",
+    "33. Relationship to existing reservations",
+    "33. Relationship to the existing v17 reservation",
+    "34. Holdout execution",
+    "35. Decision table",
+    "36. Interpretation",
+    "36. Interpretation / ADR-0001 succeeds if",
+    "36. Interpretation / ADR-0002 succeeds if",
+    "36. Interpretation / Complete architecture succeeds if",
+    "38. Recommended artifact layout",
+    "39. Recommended execution order",
+    "6. Do not use one sampling scheme for everything",
+    "6. Do not use one sampling scheme for everything / Challenge panel",
+    "6. Do not use one sampling scheme for everything / Representative panel",
+    "7. Existing representative-book tooling",
+    "8. Development candidate generation",
+    "<preamble>"
+  ],
+  "added_sections": [
+    "33. Relationship to existing reservations"
+  ],
+  "removed_sections": [
+    "29. Do not mix micro and macro summaries / Macro view",
+    "29. Do not mix micro and macro summaries / Micro view",
+    "33. Relationship to the existing v17 reservation",
+    "36. Interpretation / ADR-0001 succeeds if",
+    "36. Interpretation / ADR-0002 succeeds if",
+    "36. Interpretation / Complete architecture succeeds if",
+    "6. Do not use one sampling scheme for everything / Challenge panel",
+    "6. Do not use one sampling scheme for everything / Representative panel"
+  ],
+  "allowed_sections": [
+    "10. Double annotation",
+    "15. ADR-0001 primary metrics",
+    "16. Automatic-split hard gate",
+    "17. Risk–coverage analysis",
+    "18. Downstream assessment consequences",
+    "19. Add an end-to-end checkpoint exporter",
+    "2. Experimental checkpoints",
+    "20. End-to-end A/B/C run",
+    "21. Environment freeze",
+    "22. NLP-degradation experiment",
+    "25. B → C analysis: ADR-0002",
+    "26. ADR-0002 language-routing corpus",
+    "27. ADR-0002 hard invariants",
+    "28. Statistical unit",
+    "29. Do not mix micro and macro summaries",
+    "29. Do not mix micro and macro summaries / Macro view",
+    "29. Do not mix micro and macro summaries / Micro view",
+    "30. Predeclare material-worsening thresholds",
+    "32. Confirmatory freeze",
+    "33. Relationship to existing reservations",
+    "33. Relationship to the existing v17 reservation",
+    "34. Holdout execution",
+    "35. Decision table",
+    "36. Interpretation",
+    "36. Interpretation / ADR-0001 succeeds if",
+    "36. Interpretation / ADR-0002 succeeds if",
+    "36. Interpretation / Complete architecture succeeds if",
+    "38. Recommended artifact layout",
+    "39. Recommended execution order",
+    "6. Do not use one sampling scheme for everything",
+    "6. Do not use one sampling scheme for everything / Challenge panel",
+    "6. Do not use one sampling scheme for everything / Representative panel",
+    "7. Existing representative-book tooling",
+    "8. Development candidate generation",
+    "<preamble>"
+  ],
+  "contract_signal_deltas": {
+    "10. Double annotation": {
+      "numeric_removed": [
+        "1",
+        "2"
+      ],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -6,
+      "display_math_delta": 0
+    },
+    "15. ADR-0001 primary metrics": {
+      "numeric_removed": [
+        "95%"
+      ],
+      "numeric_added": [
+        "16"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "16. Automatic-split hard gate": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "17. Risk–coverage analysis": {
+      "numeric_removed": [
+        "0001"
+      ],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -8,
+      "display_math_delta": 0
+    },
+    "18. Downstream assessment consequences": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "19. Add an end-to-end checkpoint exporter": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "16"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "2. Experimental checkpoints": {
+      "numeric_removed": [
+        "12",
+        "13",
+        "40"
+      ],
+      "numeric_added": [
+        "970"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -4,
+      "display_math_delta": 0
+    },
+    "20. End-to-end A/B/C run": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "0001",
+        "0002"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -8,
+      "display_math_delta": 0
+    },
+    "21. Environment freeze": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "22. NLP-degradation experiment": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "25. B → C analysis: ADR-0002": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "20"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -4,
+      "display_math_delta": 0
+    },
+    "26. ADR-0002 language-routing corpus": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "27. ADR-0002 hard invariants": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "28. Statistical unit": {
+      "numeric_removed": [
+        "0001"
+      ],
+      "numeric_added": [
+        "20261002",
+        "24",
+        "25",
+        "26",
+        "50"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -4,
+      "display_math_delta": 0
+    },
+    "29. Do not mix micro and macro summaries": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "30. Predeclare material-worsening thresholds": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "250"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -6,
+      "display_math_delta": 0
+    },
+    "32. Confirmatory freeze": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "34. Holdout execution": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "35. Decision table": {
+      "numeric_removed": [
+        "0",
+        "95%",
+        "98%"
+      ],
+      "numeric_added": [
+        "2",
+        "3",
+        "4",
+        "7",
+        "8"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -2,
+      "display_math_delta": 0
+    },
+    "36. Interpretation": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "0001",
+        "0002"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "38. Recommended artifact layout": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "0001",
+        "0002"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -4,
+      "display_math_delta": 0
+    },
+    "39. Recommended execution order": {
+      "numeric_removed": [
+        "0001",
+        "0002",
+        "1",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9"
+      ],
+      "numeric_added": [
+        "20",
+        "50"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -2,
+      "display_math_delta": 0
+    },
+    "6. Do not use one sampling scheme for everything": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "50"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "7. Existing representative-book tooling": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -10,
+      "display_math_delta": 0
+    },
+    "8. Development candidate generation": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "6"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": -8,
+      "display_math_delta": 0
+    },
+    "<preamble>": {
+      "numeric_removed": [
+        "12",
+        "13"
+      ],
+      "numeric_added": [
+        "02",
+        "10",
+        "18",
+        "20",
+        "2026",
+        "26",
+        "50",
+        "70"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 47,
+    "deferred": 0,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

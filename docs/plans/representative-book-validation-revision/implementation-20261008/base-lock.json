@@ -1,0 +1,8 @@
+{
+  "date": "2026-10-08",
+  "status": "User accepted low-human direction; current protocol and prior detailed draft locked before revision",
+  "sha256": {
+    "base-current-protocol.md": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490",
+    "base-low-human-plan.md": "21de955b5c9737776266b2692b5ccce84f19d7c19ff565460150cea437dbcfb3"
+  }
+}
