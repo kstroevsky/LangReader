@@ -180,6 +180,16 @@ def test_annotation_contract() -> None:
     assert resolved["goldPartOfSpeech"] == "verb"
     assert resolved["agreement"] == "disagreementAdjudicated"
 
+    sharp_s = occurrence()
+    sharp_s["annotationPasses"] = [
+        annotation_pass("rater-a", lemma="Straße"),
+        annotation_pass("rater-b", lemma="Strasse"),
+    ]
+    expect_error(
+        lambda: resolve_occurrence_annotation(sharp_s, require_double_annotation=True),
+        "require adjudication",
+    )
+
 
 def test_gold_freeze_contract() -> None:
     corpus = {

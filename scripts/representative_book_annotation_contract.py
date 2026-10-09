@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+from representative_book_lexical_identity import canonical_lemma
+
 
 VALID_POS = {
     "noun",
@@ -76,7 +78,7 @@ def _same_label(lhs: dict, rhs: dict) -> bool:
     if lhs["reviewStatus"] == "rejected":
         return True
     return (
-        lhs["goldLemma"].casefold() == rhs["goldLemma"].casefold()
+        canonical_lemma(lhs["goldLemma"]) == canonical_lemma(rhs["goldLemma"])
         and lhs["goldPartOfSpeech"] == rhs["goldPartOfSpeech"]
     )
 
@@ -202,7 +204,8 @@ def resolve_occurrence_annotation(
                 or (
                     final["reviewStatus"] == "approved"
                     and (
-                        adjudication["goldLemma"].casefold() != final["goldLemma"].casefold()
+                        canonical_lemma(adjudication["goldLemma"])
+                        != canonical_lemma(final["goldLemma"])
                         or adjudication["goldPartOfSpeech"] != final["goldPartOfSpeech"]
                     )
                 )
@@ -229,7 +232,7 @@ def resolve_occurrence_annotation(
             raise ValueError(
                 "final goldLemma/goldPartOfSpeech must materialize the resolved double annotation before freeze"
             )
-        if legacy_lemma is not None and legacy_lemma.casefold() != final["goldLemma"].casefold():
+        if legacy_lemma is not None and canonical_lemma(legacy_lemma) != canonical_lemma(final["goldLemma"]):
             raise ValueError("legacy goldLemma conflicts with resolved double annotation")
         if legacy_part is not None and legacy_part != final["goldPartOfSpeech"]:
             raise ValueError("legacy goldPartOfSpeech conflicts with resolved double annotation")

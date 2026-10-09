@@ -84,6 +84,7 @@ python3 ./scripts/run_swift_xctest_filter.py --self-test
 python3 ./scripts/run_representative_book_invariant_suite.py --self-test
 python3 ./scripts/validate_representative_book_scenario_registry.py
 python3 ./scripts/test_representative_book_experiment_contracts.py
+python3 ./scripts/test_representative_book_probability_audit.py
 python3 ./scripts/test_representative_book_release_evidence.py
 
 echo "==> Testing vocabulary cross-format fixtures"
@@ -148,6 +149,9 @@ python3 ./scripts/validate_vocabulary_development_confirmation_reservation_v17.p
 
 echo "==> Checking sealed validation-language-identity development-confirmation reservation"
 python3 ./scripts/validate_vocabulary_development_confirmation_reservation_v18.py --self-test
+
+echo "==> Checking sealed current lexical-reconciliation development-confirmation reservation"
+python3 ./scripts/validate_vocabulary_development_confirmation_reservation_v19.py --self-test
 
 echo "==> Checking frozen vocabulary warm-compatibility development reservation"
 python3 ./scripts/validate_vocabulary_longitudinal_compatibility_manifest.py \

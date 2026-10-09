@@ -1,0 +1,933 @@
+#!/usr/bin/env python3
+"""Loopback-only blind review UI for representative-book probability audits."""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import time
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from build_representative_book_probability_audit import (
+    first_pass_roster_seal,
+    validate_design,
+)
+from representative_book_annotation_contract import VALID_POS
+from representative_book_probability_audit_contract import (
+    digest,
+    human_reliability_summary,
+    human_response_key,
+    validate_frame,
+    validate_human_label_log,
+)
+
+
+HTML = """<!doctype html>
+<meta charset="utf-8">
+<title>LeafReader representative-book audit</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.5}
+.token{font-size:28px;font-weight:700}.context{white-space:pre-wrap;padding:16px;background:#f4f4f4;border-radius:8px}
+label{display:block;margin:12px 0}input,select,button{font:inherit;padding:8px}button{margin:8px 8px 0 0}
+#status{margin:16px 0;font-weight:600}.muted{opacity:.7}
+</style>
+<h1>Representative-book blind review</h1>
+<div id="status">Enter reviewer information in the URL: ?reviewer=ID&amp;queue=diagnostic|probability|adjudication&amp;pass=first|second</div>
+<main hidden>
+  <div class="muted" id="meta"></div><div class="muted" id="prior"></div><div class="token" id="surface"></div><div class="context" id="context"></div>
+  <label>Lemma / base form <input id="lemma" autocomplete="off"></label>
+  <label>Coarse POS <select id="pos"></select></label>
+  <label>Reason (required for invalid/cannot judge) <input id="reason" autocomplete="off"></label>
+  <button data-action="approve">Approve lemma/POS</button><button data-action="invalid">Invalid token/source</button>
+  <button data-action="cannotJudge">Cannot judge</button><button id="pause">Pause</button>
+</main>
+<script>
+const qs=new URLSearchParams(location.search), reviewer=qs.get('reviewer'), queue=qs.get('queue')||'probability', passName=qs.get('pass')||'first';
+let item=null; const status=document.querySelector('#status'), main=document.querySelector('main');
+async function api(path, body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j}
+async function load(){if(!reviewer)return; try{await api('/api/session',{reviewerID:reviewer,action:'start'});const path=queue==='adjudication'?`/api/adjudication-next?reviewer=${encodeURIComponent(reviewer)}`:`/api/next?reviewer=${encodeURIComponent(reviewer)}&queue=${queue}&pass=${passName}`;const j=await api(path);status.textContent=j.statusMessage;item=j.item||null;if(!item){main.hidden=true;return}main.hidden=false;document.querySelector('#meta').textContent=`${item.language.toUpperCase()} · ${queue==='adjudication'?'adjudication':passName+' pass'}`;document.querySelector('#prior').textContent=j.firstAnswer?`First: ${JSON.stringify(j.firstAnswer)} · Second: ${JSON.stringify(j.secondAnswer)}`:'';document.querySelector('#surface').textContent=item.surface;document.querySelector('#context').textContent=item.context;const pos=document.querySelector('#pos');pos.innerHTML='<option value="">Select…</option>'+j.allowedPOS.map(x=>`<option>${x}</option>`).join('');}catch(e){status.textContent=e.message;main.hidden=true}}
+async function submit(action){if(!item)return;try{const body={reviewerID:reviewer,itemID:item.itemID,action,lemma:document.querySelector('#lemma').value,pos:document.querySelector('#pos').value,reason:document.querySelector('#reason').value};if(queue==='adjudication'){await api('/api/adjudicate',body)}else{await api('/api/submit',{...body,queue,pass:passName})}document.querySelector('#lemma').value='';document.querySelector('#pos').value='';document.querySelector('#reason').value='';await load()}catch(e){status.textContent=e.message}}
+document.querySelectorAll('button[data-action]').forEach(b=>b.onclick=()=>submit(b.dataset.action));document.querySelector('#pause').onclick=async()=>{await api('/api/session',{reviewerID:reviewer,action:'pause'});status.textContent='Paused';main.hidden=true};document.addEventListener('visibilitychange',()=>{if(!reviewer)return;api('/api/session',{reviewerID:reviewer,action:document.hidden?'pause':'start'}).catch(()=>{})});load();
+</script>"""
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not path.is_file():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rows.append(json.loads(line))
+    return rows
+
+
+def append_jsonl(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n"
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+    try:
+        os.write(fd, payload.encode("utf-8"))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def item_index(frame: dict) -> dict[str, tuple[dict, dict]]:
+    result = {}
+    for doc in frame["documents"]:
+        for item in doc.get("occurrences", []):
+            result[item["itemID"]] = (doc, item)
+    return result
+
+
+def blind_item(frame: dict, item_id: str) -> dict:
+    doc, item = item_index(frame)[item_id]
+    return {
+        "itemID": item["itemID"],
+        "language": doc["language"],
+        "surface": item["surface"],
+        "context": item["context"],
+        "contextFingerprint": item["contextFingerprint"],
+        "sourceUnitNumber": item["sourceUnitNumber"],
+        "sampledUnitIndex": item["sampledUnitIndex"],
+        "utf16Location": item["utf16Location"],
+        "utf16Length": item["utf16Length"],
+    }
+
+
+def register_reviewer(state_dir: Path, reviewer_id: str, languages: list[str], ontology_acknowledged: bool) -> dict:
+    if not reviewer_id.strip() or not set(languages) <= {"en", "de"} or not languages:
+        raise ValueError("reviewer requires an ID and declared EN/DE competence")
+    if ontology_acknowledged is not True:
+        raise ValueError("reviewer must acknowledge the coarse POS ontology")
+    path = state_dir / "reviewers.jsonl"
+    existing = {row["reviewerID"]: row for row in read_jsonl(path)}
+    value = {
+        "reviewerID": reviewer_id,
+        "languages": sorted(set(languages)),
+        "ontologyAcknowledged": True,
+        "registeredAtUTC": utc_now(),
+    }
+    prior = existing.get(reviewer_id)
+    if prior:
+        if prior["languages"] != value["languages"] or prior["ontologyAcknowledged"] is not True:
+            raise ValueError("reviewer registration is immutable; use a new reviewer ID for changed declarations")
+        return prior
+    append_jsonl(path, value)
+    return value
+
+
+def record_reviewer_qualification(
+    frame: dict,
+    design: dict,
+    state_dir: Path,
+    *,
+    reviewer_id: str,
+    language: str,
+    calibration_item_ids: list[str],
+    calibration_result: str,
+    calibration_reference_sha256: str,
+    limitations: list[str],
+) -> dict:
+    reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
+    reviewer = reviewers.get(reviewer_id)
+    if reviewer is None or language not in reviewer.get("languages", []):
+        raise ValueError("qualification requires a registered reviewer and declared language")
+    if calibration_result not in {
+        "passedKnownReferenceCalibration",
+        "didNotPassKnownReferenceCalibration",
+    }:
+        raise ValueError("unsupported calibration result")
+    if not isinstance(calibration_reference_sha256, str) \
+            or len(calibration_reference_sha256) != 64 \
+            or set(calibration_reference_sha256) - set("0123456789abcdef"):
+        raise ValueError("qualification requires the private known-reference SHA-256")
+    if not isinstance(limitations, list) \
+            or any(not isinstance(item, str) or not item.strip() for item in limitations):
+        raise ValueError("qualification limitations must be an explicit string list")
+    calibration_ids = list(dict.fromkeys(calibration_item_ids))
+    if not calibration_ids or len(calibration_ids) != len(calibration_item_ids) \
+            or not set(calibration_ids) <= set(design.get("diagnosticIDs", [])):
+        raise ValueError("qualification calibration items must be unique frozen diagnostics")
+    index = item_index(frame)
+    if any(index[item_id][0]["language"] != language for item_id in calibration_ids):
+        raise ValueError("qualification calibration items target another language")
+    diagnostic_submissions = {
+        row["itemID"]: digest(row)
+        for row in read_jsonl(state_dir / "submissions.jsonl")
+        if row.get("queue") == "diagnostic"
+        and row.get("pass") == "first"
+        and row.get("reviewerID") == reviewer_id
+        and row.get("frameSHA256") == frame["frameSHA256"]
+        and row.get("auditDesignSHA256") == design["auditDesignSHA256"]
+    }
+    if not set(calibration_ids) <= set(diagnostic_submissions):
+        raise ValueError("qualification requires completed diagnostic calibration responses")
+    path = state_dir / "qualifications.jsonl"
+    prior = [
+        row for row in read_jsonl(path)
+        if row.get("reviewerID") == reviewer_id and row.get("language") == language
+    ]
+    if prior:
+        raise ValueError("reviewer qualification is immutable for this reviewer/language")
+    value = {
+        "schemaVersion": 1,
+        "artifactKind": "humanReviewerQualification",
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "frameSHA256": frame["frameSHA256"],
+        "reviewerID": reviewer_id,
+        "language": language,
+        "calibrationItemIDs": calibration_ids,
+        "calibrationSubmissionSHA256ByItemID": {
+            item_id: diagnostic_submissions[item_id] for item_id in calibration_ids
+        },
+        "calibrationResult": calibration_result,
+        "calibrationReferenceSHA256": calibration_reference_sha256,
+        "status": (
+            "qualified"
+            if calibration_result == "passedKnownReferenceCalibration"
+            else "exploratory"
+        ),
+        "limitations": limitations,
+        "recordedAtUTC": utc_now(),
+        "humanProvenance": True,
+    }
+    value["qualificationSHA256"] = digest(value)
+    append_jsonl(path, value)
+    return value
+
+
+def reviewer_is_qualified(
+    state_dir: Path,
+    reviewer_id: str,
+    language: str,
+    *,
+    frame_sha256: str,
+    audit_design_sha256: str,
+) -> bool:
+    diagnostic_submission_hashes = {
+        row["itemID"]: digest(row)
+        for row in read_jsonl(state_dir / "submissions.jsonl")
+        if row.get("queue") == "diagnostic"
+        and row.get("pass") == "first"
+        and row.get("reviewerID") == reviewer_id
+        and row.get("frameSHA256") == frame_sha256
+        and row.get("auditDesignSHA256") == audit_design_sha256
+    }
+    return any(
+        row.get("schemaVersion") == 1
+        and row.get("artifactKind") == "humanReviewerQualification"
+        and row.get("reviewerID") == reviewer_id
+        and row.get("language") == language
+        and row.get("frameSHA256") == frame_sha256
+        and row.get("auditDesignSHA256") == audit_design_sha256
+        and row.get("calibrationResult") == "passedKnownReferenceCalibration"
+        and row.get("status") == "qualified"
+        and row.get("humanProvenance") is True
+        and isinstance(row.get("calibrationItemIDs"), list)
+        and row.get("calibrationSubmissionSHA256ByItemID") == {
+            item_id: diagnostic_submission_hashes.get(item_id)
+            for item_id in row.get("calibrationItemIDs", [])
+        }
+        and all(
+            diagnostic_submission_hashes.get(item_id) is not None
+            for item_id in row.get("calibrationItemIDs", [])
+        )
+        and row.get("qualificationSHA256")
+        == digest({k: v for k, v in row.items() if k != "qualificationSHA256"})
+        for row in read_jsonl(state_dir / "qualifications.jsonl")
+    )
+
+
+def timer_summary(
+    events: list[dict],
+    *,
+    now: float | None = None,
+    session_limit_seconds: float | None = None,
+    person_time_cap_seconds: float | None = None,
+) -> dict:
+    """Replay timer events with hard per-session and combined-person-time limits.
+
+    Person-time is integrated over the set of simultaneously active reviewers,
+    so overlapping sessions are charged independently.  A reviewer session
+    expires automatically at the frozen session limit even if the client never
+    sends a pause event.  Once the combined cap is reached no session remains
+    active and additional wall time cannot increase the recorded budget.
+    """
+    current = time.time() if now is None else float(now)
+    indexed = list(enumerate(events))
+    indexed.sort(key=lambda pair: (float(pair[1]["epochSeconds"]), pair[0]))
+    if indexed:
+        current = max(current, float(indexed[-1][1]["epochSeconds"]))
+
+    active_since: dict[str, float] = {}
+    total = 0.0
+    by_reviewer: dict[str, float] = {}
+    cap_reached = False
+    cursor = float(indexed[0][1]["epochSeconds"]) if indexed else current
+
+    session_limit = (
+        float(session_limit_seconds)
+        if isinstance(session_limit_seconds, (int, float)) and session_limit_seconds > 0
+        else None
+    )
+    person_cap = (
+        float(person_time_cap_seconds)
+        if isinstance(person_time_cap_seconds, (int, float)) and person_time_cap_seconds >= 0
+        else None
+    )
+
+    def accrue_until(target: float) -> None:
+        nonlocal cursor, total, cap_reached
+        target = max(cursor, float(target))
+        while cursor < target and active_since and not cap_reached:
+            boundary = target
+            if session_limit is not None:
+                boundary = min(
+                    boundary,
+                    min(started + session_limit for started in active_since.values()),
+                )
+            delta = max(0.0, boundary - cursor)
+            if delta > 0:
+                if person_cap is not None:
+                    remaining = max(0.0, person_cap - total)
+                    if remaining <= 0:
+                        cap_reached = True
+                        active_since.clear()
+                        cursor = boundary
+                        break
+                    seconds_to_cap = remaining / len(active_since)
+                    if seconds_to_cap <= delta:
+                        for reviewer in active_since:
+                            by_reviewer[reviewer] = by_reviewer.get(reviewer, 0.0) + seconds_to_cap
+                        total = person_cap
+                        cursor += seconds_to_cap
+                        cap_reached = True
+                        active_since.clear()
+                        break
+                for reviewer in active_since:
+                    by_reviewer[reviewer] = by_reviewer.get(reviewer, 0.0) + delta
+                total += delta * len(active_since)
+                cursor = boundary
+            if session_limit is not None:
+                expired = [
+                    reviewer
+                    for reviewer, started in active_since.items()
+                    if started + session_limit <= cursor + 1e-12
+                ]
+                for reviewer in expired:
+                    active_since.pop(reviewer, None)
+            if delta == 0 and boundary >= target:
+                break
+        cursor = max(cursor, target)
+
+    for _, event in indexed:
+        timestamp = float(event["epochSeconds"])
+        accrue_until(timestamp)
+        if cap_reached:
+            continue
+        reviewer = event["reviewerID"]
+        if event["action"] == "start":
+            active_since.setdefault(reviewer, timestamp)
+        elif event["action"] == "pause":
+            active_since.pop(reviewer, None)
+    accrue_until(current)
+
+    return {
+        "personSeconds": total,
+        "byReviewer": by_reviewer,
+        "activeReviewers": sorted(active_since),
+        "sessionLimitSeconds": session_limit,
+        "personTimeCapSeconds": person_cap,
+        "capReached": cap_reached or (person_cap is not None and total >= person_cap),
+        "asOfEpochSeconds": current,
+    }
+
+
+def review_timer_summary(events: list[dict], design: dict, *, now: float | None = None) -> dict:
+    return timer_summary(
+        events,
+        now=now,
+        session_limit_seconds=design.get("sessionLimitSeconds"),
+        person_time_cap_seconds=design.get("timeLimitPersonSeconds"),
+    )
+
+
+def record_timer_event(state_dir: Path, design: dict, reviewer_id: str, action: str,
+                       *, epoch_seconds: float | None = None) -> dict:
+    if action not in {"start", "pause"}:
+        raise ValueError("timer action must be start or pause")
+    reviewers = {row["reviewerID"] for row in read_jsonl(state_dir / "reviewers.jsonl")}
+    if reviewer_id not in reviewers:
+        raise ValueError("reviewer is not registered")
+    now = time.time() if epoch_seconds is None else epoch_seconds
+    events = read_jsonl(state_dir / "timer-events.jsonl")
+    before = review_timer_summary(events, design, now=now)
+    active = reviewer_id in before["activeReviewers"]
+    if (action == "start" and active) or (action == "pause" and not active):
+        return before
+    if action == "start" and before["personSeconds"] >= design["timeLimitPersonSeconds"]:
+        raise ValueError("combined reviewer person-time cap has been reached")
+    event = {"reviewerID": reviewer_id, "action": action, "epochSeconds": now, "recordedAtUTC": utc_now()}
+    append_jsonl(state_dir / "timer-events.jsonl", event)
+    summary = review_timer_summary(events + [event], design, now=now)
+    return summary
+
+
+def _reserve_allows_next(design: dict, completed_unique: int, active_seconds: float) -> bool:
+    budget = design["reviewBudget"]
+    forecast = budget.get("forecastSecondsPerJudgment")
+    if budget.get("status") != "frozen" or not isinstance(forecast, (int, float)):
+        return False
+    after_next = completed_unique + 1
+    second_count = math.ceil(after_next / 5)
+    reserve = second_count * float(forecast) + float(budget.get("adjudicationReserveSeconds") or 0)
+    return active_seconds + float(forecast) + reserve <= design["timeLimitPersonSeconds"]
+
+
+def _reserve_allows_optional_diagnostic(
+    design: dict,
+    completed_unique: int,
+    active_seconds: float,
+) -> bool:
+    """Charge one optional diagnostic without spending the next probability/re-review reserve."""
+    budget = design["reviewBudget"]
+    forecast = budget.get("forecastSecondsPerJudgment")
+    adjudication = budget.get("adjudicationReserveSeconds")
+    if budget.get("status") != "frozen" \
+            or not isinstance(forecast, (int, float)) \
+            or not isinstance(adjudication, (int, float)):
+        return False
+    after_next_probability = completed_unique + 1
+    second_count = math.ceil(after_next_probability / 5)
+    required_after_diagnostic = (
+        float(forecast)
+        + second_count * float(forecast)
+        + float(adjudication)
+    )
+    return (
+        active_seconds
+        + float(forecast)
+        + required_after_diagnostic
+        <= design["timeLimitPersonSeconds"]
+    )
+
+
+def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
+              *, queue: str, review_pass: str) -> tuple[dict | None, str]:
+    reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
+    reviewer = reviewers.get(reviewer_id)
+    if reviewer is None:
+        raise ValueError("register reviewer before starting review")
+    submissions = read_jsonl(state_dir / "submissions.jsonl")
+    timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design)
+    if timer["personSeconds"] >= design["timeLimitPersonSeconds"]:
+        return None, "Person-time cap reached; remaining outcomes stay unknown."
+    if queue == "diagnostic":
+        if review_pass != "first":
+            raise ValueError("diagnostic review has only one human pass")
+        if design["reviewBudget"].get("status") == "frozen":
+            first_done = len({
+                row["itemID"]
+                for row in submissions
+                if row.get("queue", "probability") == "probability"
+                and row["pass"] == "first"
+            })
+            if not _reserve_allows_optional_diagnostic(design, first_done, timer["personSeconds"]):
+                return None, "Diagnostic queue is closed by the frozen probability/re-review time reserve."
+        candidates = design["diagnosticIDs"]
+    elif queue == "probability":
+        if review_pass == "first":
+            first_done = len({
+                row["itemID"]
+                for row in submissions
+                if row.get("queue", "probability") == "probability"
+                and row["pass"] == "first"
+            })
+            if not _reserve_allows_next(design, first_done, timer["personSeconds"]):
+                return None, "Probability queue is closed until/following the frozen time-reserve rule."
+            candidates = design["reviewOrder"]
+        elif review_pass == "second":
+            seal_path = state_dir / "first-pass-roster-seal.json"
+            if not seal_path.is_file():
+                return None, "Second review is blocked until the first-pass roster is sealed."
+            seal = json.loads(seal_path.read_text(encoding="utf-8"))
+            candidates = seal["secondReviewItemIDs"]
+        else:
+            raise ValueError("review pass must be first or second")
+    else:
+        raise ValueError("queue must be diagnostic or probability")
+    index = item_index(frame)
+    for item_id in candidates:
+        if queue == "diagnostic":
+            already_completed = any(
+                row.get("queue") == "diagnostic"
+                and row.get("pass") == "first"
+                and row.get("itemID") == item_id
+                and row.get("reviewerID") == reviewer_id
+                for row in submissions
+            )
+        else:
+            already_completed = any(
+                row.get("queue") == "probability"
+                and row.get("pass") == review_pass
+                and row.get("itemID") == item_id
+                for row in submissions
+            )
+        if already_completed:
+            continue
+        doc, _ = index[item_id]
+        if doc["language"] not in reviewer["languages"]:
+            continue
+        if queue == "probability" and not reviewer_is_qualified(
+            state_dir,
+            reviewer_id,
+            doc["language"],
+            frame_sha256=frame["frameSHA256"],
+            audit_design_sha256=design["auditDesignSHA256"],
+        ):
+            continue
+        if review_pass == "second":
+            first = next((
+                row for row in submissions
+                if row.get("queue", "probability") == "probability"
+                and row["pass"] == "first"
+                and row["itemID"] == item_id
+            ), None)
+            if first is None:
+                raise ValueError("second-review roster contains an item without a first pass")
+            if first["reviewerID"] == reviewer_id:
+                continue
+        return blind_item(frame, item_id), "Blind item ready."
+    return None, "No eligible remaining item for this reviewer/queue."
+
+
+def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict) -> dict:
+    reviewer_id = value.get("reviewerID")
+    item_id = value.get("itemID")
+    queue = value.get("queue")
+    review_pass = value.get("pass")
+    action = value.get("action")
+    if queue not in {"diagnostic", "probability"}:
+        raise ValueError("review queue must be diagnostic or probability")
+    if queue == "diagnostic" and review_pass != "first":
+        raise ValueError("diagnostic review has only one human pass")
+    if review_pass not in {"first", "second"} or action not in {"approve", "invalid", "cannotJudge"}:
+        raise ValueError("invalid review pass/action")
+    index = item_index(frame)
+    allowed_ids = set(design["diagnosticIDs"] if queue == "diagnostic" else design["reviewOrder"])
+    if item_id not in index or item_id not in allowed_ids:
+        raise ValueError("review item is outside the frozen audit design")
+    reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
+    reviewer = reviewers.get(reviewer_id)
+    if reviewer is None or index[item_id][0]["language"] not in reviewer["languages"]:
+        raise ValueError("reviewer is not registered/qualified for the item language")
+    prior = read_jsonl(state_dir / "submissions.jsonl")
+    if any(row.get("queue", "probability") == queue and row["reviewerID"] == reviewer_id and row["pass"] == review_pass and row["itemID"] == item_id for row in prior):
+        raise ValueError("review submission is immutable and already exists")
+    if queue == "probability" and any(row.get("queue", "probability") == queue and row["pass"] == review_pass and row["itemID"] == item_id for row in prior):
+        raise ValueError("review item already has a submission for this pass")
+    if review_pass == "second":
+        if queue != "probability":
+            raise ValueError("second review is defined only for the probability queue")
+        seal_path = state_dir / "first-pass-roster-seal.json"
+        if not seal_path.is_file() or item_id not in json.loads(seal_path.read_text())["secondReviewItemIDs"]:
+            raise ValueError("item is not in the sealed second-review roster")
+        first = next((row for row in prior if row.get("queue", "probability") == "probability" and row["pass"] == "first" and row["itemID"] == item_id), None)
+        if first is None or first["reviewerID"] == reviewer_id:
+            raise ValueError("second pass requires a genuinely distinct first reviewer")
+    active = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design)
+    if reviewer_id not in active["activeReviewers"]:
+        raise ValueError("reviewer session is paused; resume it before submitting")
+    if active["personSeconds"] >= design["timeLimitPersonSeconds"]:
+        raise ValueError("combined reviewer person-time cap has been reached")
+    if queue == "probability" and not reviewer_is_qualified(
+        state_dir,
+        reviewer_id,
+        index[item_id][0]["language"],
+        frame_sha256=frame["frameSHA256"],
+        audit_design_sha256=design["auditDesignSHA256"],
+    ):
+        raise ValueError("probability review requires a recorded passed calibration for this language")
+    expected, _ = next_item(
+        frame,
+        design,
+        state_dir,
+        reviewer_id,
+        queue=queue,
+        review_pass=review_pass,
+    )
+    if expected is None or expected["itemID"] != item_id:
+        raise ValueError("submission is stale or is not the next frozen review item")
+    lemma = str(value.get("lemma") or "").strip()
+    pos = str(value.get("pos") or "").strip()
+    reason = str(value.get("reason") or "").strip()
+    if action == "approve" and (not lemma or pos not in VALID_POS):
+        raise ValueError("approve requires a nonempty lemma and allowed coarse POS")
+    if action in {"invalid", "cannotJudge"} and not reason:
+        raise ValueError("invalid/cannot-judge submissions require a reason")
+    return {
+        "schemaVersion": 1,
+        "artifactKind": "humanAuditSubmission",
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "frameSHA256": frame["frameSHA256"],
+        "reviewerID": reviewer_id,
+        "queue": queue,
+        "pass": review_pass,
+        "itemID": item_id,
+        "action": action,
+        "lemma": lemma if action == "approve" else None,
+        "pos": pos if action == "approve" else None,
+        "reason": reason or None,
+        "submittedAtUTC": utc_now(),
+        "humanProvenance": True,
+    }
+
+
+def _answer_projection(entry: dict) -> dict:
+    return {
+        "action": entry["action"],
+        "lemma": entry.get("lemma"),
+        "pos": entry.get("pos"),
+        "reason": entry.get("reason"),
+    }
+
+
+def next_adjudication_item(
+    frame: dict,
+    design: dict,
+    state_dir: Path,
+    reviewer_id: str,
+) -> tuple[dict | None, dict | None, dict | None, str]:
+    reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
+    reviewer = reviewers.get(reviewer_id)
+    if reviewer is None:
+        raise ValueError("register reviewer before starting adjudication")
+    if not any(
+        reviewer_is_qualified(
+            state_dir,
+            reviewer_id,
+            language,
+            frame_sha256=frame["frameSHA256"],
+            audit_design_sha256=design["auditDesignSHA256"],
+        )
+        for language in reviewer.get("languages", [])
+    ):
+        return None, None, None, "Adjudication requires a recorded passed calibration."
+    timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design)
+    if timer["personSeconds"] >= design["timeLimitPersonSeconds"]:
+        return None, None, None, "Person-time cap reached; unresolved disagreements stay unknown."
+    seal_path = state_dir / "first-pass-roster-seal.json"
+    if not seal_path.is_file():
+        return None, None, None, "Adjudication is blocked until the first-pass roster is sealed."
+    roster = json.loads(seal_path.read_text(encoding="utf-8"))
+    submissions = read_jsonl(state_dir / "submissions.jsonl")
+    adjudicated = {row["itemID"] for row in read_jsonl(state_dir / "adjudications.jsonl")}
+    first = {
+        row["itemID"]: row
+        for row in submissions
+        if row.get("queue") == "probability" and row.get("pass") == "first"
+    }
+    second = {
+        row["itemID"]: row
+        for row in submissions
+        if row.get("queue") == "probability" and row.get("pass") == "second"
+    }
+    index = item_index(frame)
+    for item_id in roster.get("secondReviewItemIDs", []):
+        if item_id in adjudicated or item_id not in first or item_id not in second:
+            continue
+        if human_response_key(first[item_id]) == human_response_key(second[item_id]):
+            continue
+        doc, _ = index[item_id]
+        if doc["language"] not in reviewer["languages"]:
+            continue
+        if not reviewer_is_qualified(
+            state_dir,
+            reviewer_id,
+            doc["language"],
+            frame_sha256=frame["frameSHA256"],
+            audit_design_sha256=design["auditDesignSHA256"],
+        ):
+            continue
+        return (
+            blind_item(frame, item_id),
+            _answer_projection(first[item_id]),
+            _answer_projection(second[item_id]),
+            "Independent disagreement ready for reasoned adjudication.",
+        )
+    return None, None, None, "No eligible unresolved disagreement for this reviewer."
+
+
+def validate_adjudication(frame: dict, design: dict, state_dir: Path, value: dict) -> dict:
+    reviewer_id = value.get("reviewerID")
+    item_id = value.get("itemID")
+    action = value.get("action")
+    index = item_index(frame)
+    reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
+    reviewer = reviewers.get(reviewer_id)
+    if reviewer is None or item_id not in index \
+            or index[item_id][0]["language"] not in reviewer.get("languages", []):
+        raise ValueError("adjudicator is not registered/qualified for the item language")
+    active = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design)
+    if reviewer_id not in active["activeReviewers"]:
+        raise ValueError("reviewer session is paused; resume it before adjudicating")
+    if active["personSeconds"] >= design["timeLimitPersonSeconds"]:
+        raise ValueError("combined reviewer person-time cap has been reached")
+    expected, _, _, _ = next_adjudication_item(frame, design, state_dir, reviewer_id)
+    if expected is None or expected["itemID"] != item_id:
+        raise ValueError("adjudication is stale or is not the next unresolved disagreement")
+    prior_adjudications = read_jsonl(state_dir / "adjudications.jsonl")
+    if any(row.get("itemID") == item_id for row in prior_adjudications):
+        raise ValueError("adjudication is immutable and already exists")
+    submissions = read_jsonl(state_dir / "submissions.jsonl")
+    first = next(
+        row for row in submissions
+        if row.get("queue") == "probability" and row.get("pass") == "first" and row["itemID"] == item_id
+    )
+    second = next(
+        row for row in submissions
+        if row.get("queue") == "probability" and row.get("pass") == "second" and row["itemID"] == item_id
+    )
+    lemma = str(value.get("lemma") or "").strip()
+    pos = str(value.get("pos") or "").strip()
+    reason = str(value.get("reason") or "").strip()
+    if action == "approve" and (not lemma or pos not in VALID_POS):
+        raise ValueError("approved adjudication requires a nonempty lemma and allowed coarse POS")
+    if action not in {"approve", "invalid", "cannotJudge"}:
+        raise ValueError("invalid adjudication action")
+    if not reason:
+        raise ValueError("adjudication requires a reason")
+    return {
+        "schemaVersion": 1,
+        "artifactKind": "humanAuditAdjudication",
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "frameSHA256": frame["frameSHA256"],
+        "reviewerID": reviewer_id,
+        "itemID": item_id,
+        "action": action,
+        "lemma": lemma if action == "approve" else None,
+        "pos": pos if action == "approve" else None,
+        "reason": reason,
+        "firstSubmissionSHA256": digest(first),
+        "secondSubmissionSHA256": digest(second),
+        "submittedAtUTC": utc_now(),
+        "humanProvenance": True,
+    }
+
+
+def seal_first_pass(design: dict, state_dir: Path) -> dict:
+    submissions = read_jsonl(state_dir / "submissions.jsonl")
+    ids = sorted({
+        row["itemID"]
+        for row in submissions
+        if row.get("queue", "probability") == "probability"
+        and row["pass"] == "first"
+        and row["itemID"] in design["reviewOrder"]
+    })
+    seal = first_pass_roster_seal(design, ids)
+    path = state_dir / "first-pass-roster-seal.json"
+    if path.exists():
+        existing = json.loads(path.read_text(encoding="utf-8"))
+        if existing != seal:
+            raise ValueError("first-pass roster is already sealed with different contents")
+        return existing
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(seal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(path, 0o600)
+    return seal
+
+
+def export_human_label_log(frame: dict, design: dict, state_dir: Path, output: Path) -> dict:
+    roster_path = state_dir / "first-pass-roster-seal.json"
+    roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
+    timer_events = read_jsonl(state_dir / "timer-events.jsonl")
+    value = {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "artifactKind": "humanLabelLog",
+        "frameSHA256": frame["frameSHA256"],
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "entries": read_jsonl(state_dir / "submissions.jsonl"),
+        "adjudications": read_jsonl(state_dir / "adjudications.jsonl"),
+        "reviewers": read_jsonl(state_dir / "reviewers.jsonl"),
+        "qualifications": read_jsonl(state_dir / "qualifications.jsonl"),
+        "timerEvents": timer_events,
+        "timerSummary": review_timer_summary(timer_events, design),
+        "firstPassRosterSeal": roster,
+    }
+    value["reliability"] = human_reliability_summary(value)
+    value["humanLabelLogSHA256"] = digest(value)
+    validate_human_label_log(value, frame, design)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.chmod(output, 0o600)
+    return value
+
+
+class ReviewHandler(BaseHTTPRequestHandler):
+    frame: dict
+    design: dict
+    state_dir: Path
+
+    def _json(self, status: int, value: dict) -> None:
+        payload = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def do_GET(self) -> None:  # noqa: N802
+        try:
+            parsed = urlparse(self.path)
+            if parsed.path == "/":
+                payload = HTML.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers(); self.wfile.write(payload); return
+            if parsed.path == "/api/next":
+                query = parse_qs(parsed.query)
+                reviewer = query.get("reviewer", [""])[0]
+                queue = query.get("queue", ["probability"])[0]
+                review_pass = query.get("pass", ["first"])[0]
+                item, message = next_item(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
+                self._json(200, {"item": item, "statusMessage": message, "allowedPOS": sorted(VALID_POS)}); return
+            if parsed.path == "/api/adjudication-next":
+                query = parse_qs(parsed.query)
+                reviewer = query.get("reviewer", [""])[0]
+                item, first, second, message = next_adjudication_item(
+                    self.frame, self.design, self.state_dir, reviewer
+                )
+                self._json(200, {
+                    "item": item,
+                    "firstAnswer": first,
+                    "secondAnswer": second,
+                    "statusMessage": message,
+                    "allowedPOS": sorted(VALID_POS),
+                }); return
+            self._json(404, {"error": "not found"})
+        except Exception as error:
+            self._json(400, {"error": str(error)})
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            value = self._body()
+            if self.path == "/api/reviewer":
+                result = register_reviewer(self.state_dir, value.get("reviewerID", ""), value.get("languages", []), value.get("ontologyAcknowledged")); self._json(200, result); return
+            if self.path == "/api/qualification":
+                result = record_reviewer_qualification(
+                    self.frame,
+                    self.design,
+                    self.state_dir,
+                    reviewer_id=value.get("reviewerID", ""),
+                    language=value.get("language", ""),
+                    calibration_item_ids=value.get("calibrationItemIDs", []),
+                    calibration_result=value.get("calibrationResult", ""),
+                    calibration_reference_sha256=value.get("calibrationReferenceSHA256", ""),
+                    limitations=value.get("limitations", []),
+                ); self._json(200, result); return
+            if self.path == "/api/session":
+                result = record_timer_event(self.state_dir, self.design, value.get("reviewerID", ""), value.get("action", "")); self._json(200, result); return
+            if self.path == "/api/submit":
+                result = validate_submission(self.frame, self.design, self.state_dir, value)
+                append_jsonl(self.state_dir / "submissions.jsonl", result)
+                self._json(200, {"accepted": True, "submissionSHA256": digest(result)}); return
+            if self.path == "/api/adjudicate":
+                result = validate_adjudication(self.frame, self.design, self.state_dir, value)
+                append_jsonl(self.state_dir / "adjudications.jsonl", result)
+                self._json(200, {"accepted": True, "adjudicationSHA256": digest(result)}); return
+            self._json(404, {"error": "not found"})
+        except Exception as error:
+            self._json(400, {"error": str(error)})
+
+    def log_message(self, format: str, *args) -> None:
+        return
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--frame", type=Path, required=True)
+    parser.add_argument("--design", type=Path, required=True)
+    parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--register-reviewer")
+    parser.add_argument("--languages")
+    parser.add_argument("--qualify-reviewer")
+    parser.add_argument("--qualification-language", choices=["en", "de"])
+    parser.add_argument("--calibration-item", action="append")
+    parser.add_argument(
+        "--calibration-result",
+        choices=["passedKnownReferenceCalibration", "didNotPassKnownReferenceCalibration"],
+    )
+    parser.add_argument("--calibration-reference-sha256")
+    parser.add_argument("--qualification-limitation", action="append")
+    parser.add_argument("--seal-first-pass", action="store_true")
+    parser.add_argument("--export-human-log", type=Path)
+    args = parser.parse_args()
+    if args.host not in {"127.0.0.1", "::1", "localhost"}:
+        raise ValueError("review interface may bind only to loopback")
+    frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)
+    design = json.loads(args.design.read_text(encoding="utf-8")); validate_design(frame, design)
+    if args.register_reviewer:
+        languages = [value.strip() for value in (args.languages or "").split(",") if value.strip()]
+        register_reviewer(args.state_dir, args.register_reviewer, languages, True)
+        print(f"registered reviewer {args.register_reviewer}")
+        return 0
+    if args.qualify_reviewer:
+        if not args.qualification_language or not args.calibration_item \
+                or not args.calibration_result or not args.calibration_reference_sha256:
+            parser.error(
+                "--qualify-reviewer requires --qualification-language, --calibration-item, "
+                "--calibration-result and --calibration-reference-sha256"
+            )
+        value = record_reviewer_qualification(
+            frame,
+            design,
+            args.state_dir,
+            reviewer_id=args.qualify_reviewer,
+            language=args.qualification_language,
+            calibration_item_ids=args.calibration_item,
+            calibration_result=args.calibration_result,
+            calibration_reference_sha256=args.calibration_reference_sha256,
+            limitations=args.qualification_limitation or [],
+        )
+        print(f"recorded reviewer qualification: {value['status']}")
+        return 0
+    if args.seal_first_pass:
+        seal = seal_first_pass(design, args.state_dir)
+        print(f"sealed first-pass roster: {seal['rosterSealSHA256']}")
+        return 0
+    if args.export_human_log:
+        value = export_human_label_log(frame, design, args.state_dir, args.export_human_log)
+        print(f"wrote private human-label log: {value['humanLabelLogSHA256']}")
+        return 0
+    ReviewHandler.frame = frame; ReviewHandler.design = design; ReviewHandler.state_dir = args.state_dir
+    server = ThreadingHTTPServer((args.host, args.port), ReviewHandler)
+    print(f"blind representative-book review UI: http://{args.host}:{args.port}/")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

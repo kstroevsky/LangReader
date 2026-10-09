@@ -29,9 +29,9 @@
         "sha256": "88d1c74f4c30859faa2e7f1900825fc3c4613faecc41f7c02fc3bd0e909768a7"
       },
       "checkpointExportHarnessSHA256": {
-        "A": "bbe76b919f3c6537fbd66b19d1121daa71c112e63f4cdae45b4661509af8ebcb",
-        "B": "d9920792e8f812190a3086fa03dcebc14ddb9f1fb04a407de2c7cd83270e8851",
-        "C": "d9920792e8f812190a3086fa03dcebc14ddb9f1fb04a407de2c7cd83270e8851"
+        "A": "bd5c8536256c75c589f7a125b70258c54e51e42849d068413dfff4ddc3f120dd",
+        "B": "1c48d82f589d78befaf4366ff3d6e64be24a1de1d6003486439dfa519aa96242",
+        "C": "1c48d82f589d78befaf4366ff3d6e64be24a1de1d6003486439dfa519aa96242"
       }
     },
     "requiredMeasurements": [

@@ -1,0 +1,751 @@
+#!/usr/bin/env python3
+"""Versioned, private representative-book fixed-frame audit contracts.
+
+This route deliberately cannot satisfy the historical exhaustive-gold release gates.
+Only reviewed metadata (without text, tokens or labels) may be committed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+from representative_book_annotation_contract import VALID_POS
+from representative_book_lexical_identity import canonical_lemma
+
+SCHEMA = 1
+ROUTES = {"exhaustiveGold", "probabilityAudit"}
+PHASES = {"preOutput", "labelOutputSeal"}
+ROLES = {"development", "confirmatory"}
+PANELS = {"ordinaryOccurrence", "representative", "challenge"}
+DISPOSITIONS = {"validOutput", "undetermined", "modelFailure", "extractionFailure", "infrastructureFailure"}
+MODES = ("A-requested", "B-requested", "C-requested", "C-automatic")
+AUDIT_ACTIONS = {"machineReference", "checkpointExports", "humanProbabilityReview", "analysis"}
+SHA_HEX = set("0123456789abcdef")
+AUDIT_HARNESS_FILES = (
+    "scripts/representative_book_lexical_identity.py",
+    "scripts/representative_book_probability_audit_contract.py",
+    "scripts/build_representative_book_probability_audit.py",
+    "scripts/build_representative_book_reference.py",
+    "scripts/serve_representative_book_probability_audit.py",
+    "scripts/analyze_representative_book_probability_audit.py",
+    "scripts/build_representative_book_development_automated_report.py",
+    "scripts/run_representative_book_checkpoint_exports.py",
+    "scripts/freeze_representative_book_experiment.py",
+    "scripts/aggregate_representative_book_release_evidence.py",
+)
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def digest(value: object) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def probability_audit_harness_sha256(repo_root: Path) -> str:
+    hashes = {}
+    for relative in AUDIT_HARNESS_FILES:
+        path = repo_root / relative
+        if not path.is_file():
+            raise ValueError(f"probability-audit harness file is missing: {relative}")
+        hashes[relative] = sha(path)
+    return digest(hashes)
+
+
+def require_hash(value: object, name: str) -> str:
+    if not isinstance(value, str) or len(value) != 64 or set(value) - SHA_HEX:
+        raise ValueError(f"{name} must be a lowercase SHA-256")
+    return value
+
+
+def require_route(value: dict) -> str:
+    route = value.get("evidenceRoute", "exhaustiveGold")
+    if route not in ROUTES:
+        raise ValueError(f"unsupported evidenceRoute: {route!r}")
+    return route
+
+
+def identity(occ: dict, doc: dict) -> str:
+    fields = (doc["documentID"], doc["sourceSHA256"], doc["sampledTextSHA256"],
+              occ["sourceUnitNumber"], occ["sampledUnitIndex"],
+              occ["utf16Location"], occ["utf16Length"])
+    return digest(fields)
+
+
+def frame_from_templates(corpus: dict, annotations: dict[str, dict], *, role: str,
+                         panel: str = "ordinaryOccurrence") -> dict:
+    if role not in ROLES or panel not in PANELS:
+        raise ValueError("unsupported role or panel")
+    documents = []
+    seen = set()
+    for doc in corpus["documents"]:
+        if doc["dataRole"] != role:
+            continue
+        key = doc["documentID"]
+        row = {"documentID": key, "workFamilyID": doc["workFamilyID"],
+               "language": doc["language"], "dataRole": role, "panel": panel,
+               "sourceSHA256": require_hash(doc["sourceSHA256"], "sourceSHA256"),
+               "sourceFormat": doc["documentFormat"]}
+        if key not in annotations:
+            row.update(disposition="extractionFailure", occurrenceCount=0, occurrences=[],
+                       failureReason="no verified frame template supplied")
+        else:
+            a = annotations[key]
+            src = a["source"]
+            if a.get("panel") != panel or src.get("sourceSHA256") != doc["sourceSHA256"] or src.get("dataRole") != role:
+                raise ValueError(f"frame source/panel/role mismatch: {key}")
+            occ = []
+            for anchor in a["anchors"]:
+                for item in anchor["occurrences"]:
+                    unit = {k: item[k] for k in ("sourceUnitNumber", "sampledUnitIndex", "utf16Location", "utf16Length", "surface", "context", "contextFingerprint")}
+                    unit["itemID"] = identity(item, {"documentID": key, "sourceSHA256": doc["sourceSHA256"], "sampledTextSHA256": a["sampledTextSHA256"]})
+                    if unit["itemID"] in seen:
+                        raise ValueError("duplicate physical occurrence in frame")
+                    seen.add(unit["itemID"])
+                    occ.append(unit)
+            row.update(disposition="eligible" if occ else "noEligibleTokens", occurrenceCount=len(occ), occurrences=occ,
+                       sampledTextSHA256=require_hash(a["sampledTextSHA256"], "sampledTextSHA256"),
+                       candidateSelectionPolicyVersion=a["candidateSelectionPolicyVersion"],
+                       sourceUnitCount=src["sourceUnitCount"],
+                       sampledUnitNumbers=src["sampledUnitNumbers"])
+        documents.append(row)
+    if len(documents) != sum(d["dataRole"] == role for d in corpus["documents"]):
+        raise ValueError("scheduled source disposition count mismatch")
+    result = {"schemaVersion": SCHEMA, "evidenceRoute": "probabilityAudit", "artifactKind": "sourceFrame",
+              "role": role, "panel": panel, "sourceManifestSHA256": digest(corpus), "documents": documents,
+              "processingScope": "sampledTextAndIndex", "languageProbeScope": "sampledTextDiagnostic",
+              "identityPolicy": "lowercase-lemma-coarse-pos-v1"}
+    result["frameSHA256"] = digest(result)
+    return result
+
+
+def validate_frame(frame: dict) -> None:
+    if frame.get("schemaVersion") != SCHEMA or require_route(frame) != "probabilityAudit" or frame.get("artifactKind") != "sourceFrame":
+        raise ValueError("unsupported audit frame contract")
+    require_hash(frame.get("frameSHA256"), "frameSHA256")
+    if digest({k: v for k, v in frame.items() if k != "frameSHA256"}) != frame["frameSHA256"]:
+        raise ValueError("frame modified after identity was assigned")
+    seen_docs, seen_items = set(), set()
+    for doc in frame["documents"]:
+        if doc["documentID"] in seen_docs:
+            raise ValueError("duplicate document")
+        seen_docs.add(doc["documentID"])
+        if doc["disposition"] not in {"eligible", "noEligibleTokens", "extractionFailure"}:
+            raise ValueError("unknown source disposition")
+        if doc["occurrenceCount"] != len(doc["occurrences"]):
+            raise ValueError("occurrence count mismatch")
+        if doc["disposition"] != "eligible" and doc["occurrences"]:
+            raise ValueError("failed source contains a fabricated population")
+        for o in doc["occurrences"]:
+            if o["itemID"] in seen_items or o["itemID"] != identity(o, doc):
+                raise ValueError("duplicate or tampered physical occurrence")
+            seen_items.add(o["itemID"])
+
+
+def validate_reference_output(value: dict, frame: dict) -> None:
+    validate_frame(frame)
+    if value.get("schemaVersion") != SCHEMA \
+            or value.get("evidenceRoute") != "probabilityAudit" \
+            or value.get("artifactKind") != "machineReference" \
+            or value.get("referenceIsHumanGold") is not False:
+        raise ValueError("unsupported machine-reference artifact")
+    if value.get("frameSHA256") != frame["frameSHA256"]:
+        raise ValueError("machine reference belongs to another frame")
+    expected_hash = value.get("referenceOutputSHA256")
+    require_hash(expected_hash, "referenceOutputSHA256")
+    if digest({k: v for k, v in value.items() if k != "referenceOutputSHA256"}) != expected_hash:
+        raise ValueError("machine reference modified after identity was assigned")
+    documents = {row["documentID"]: row for row in value.get("documents", [])}
+    if set(documents) != {row["documentID"] for row in frame["documents"]}:
+        raise ValueError("machine reference must account for every frame document")
+    for doc in frame["documents"]:
+        output = documents[doc["documentID"]]
+        if output.get("sourceSHA256") != doc["sourceSHA256"] \
+                or output.get("disposition") != doc["disposition"]:
+            raise ValueError("machine-reference source disposition differs from frame")
+        items = output.get("items", [])
+        if doc["disposition"] != "eligible":
+            if items:
+                raise ValueError("failed/no-token source has fabricated machine-reference items")
+            continue
+        expected_ids = {item["itemID"] for item in doc["occurrences"]}
+        actual_ids = [item.get("itemID") for item in items]
+        if len(actual_ids) != len(expected_ids) or set(actual_ids) != expected_ids:
+            raise ValueError("machine reference does not cover the complete eligible frame")
+        for item in items:
+            if item.get("referenceIsHumanGold") is not False:
+                raise ValueError("machine reference may not populate human-gold provenance")
+            if item.get("alignment") not in {
+                "exactUnique", "multipleAnalyses", "boundaryMismatch", "noReference", "unavailableMapping"
+            }:
+                raise ValueError("machine reference has an unsupported alignment disposition")
+            if item["alignment"] == "exactUnique":
+                if not isinstance(item.get("mappedLemma"), str) or not item["mappedLemma"].strip() \
+                        or item.get("mappedPOS") not in VALID_POS:
+                    raise ValueError("exact machine reference requires a mapped lemma/coarse POS")
+
+
+def human_response_key(entry: dict) -> tuple[str, ...]:
+    action = entry.get("action")
+    if action == "approve":
+        return ("approve", canonical_lemma(entry.get("lemma", "")), str(entry.get("pos") or ""))
+    if action in {"invalid", "cannotJudge"}:
+        return (action,)
+    raise ValueError("human response has invalid action")
+
+
+def replay_timer_summary(
+    events: list[dict],
+    *,
+    now: float | None = None,
+    session_limit_seconds: float | None = None,
+    person_time_cap_seconds: float | None = None,
+) -> dict:
+    """Replay reviewer timer events under the frozen session and person-time caps."""
+    current = time.time() if now is None else float(now)
+    indexed = list(enumerate(events))
+    indexed.sort(key=lambda pair: (float(pair[1]["epochSeconds"]), pair[0]))
+    if indexed:
+        current = max(current, float(indexed[-1][1]["epochSeconds"]))
+
+    active_since: dict[str, float] = {}
+    total = 0.0
+    by_reviewer: dict[str, float] = {}
+    cap_reached = False
+    cursor = float(indexed[0][1]["epochSeconds"]) if indexed else current
+
+    session_limit = (
+        float(session_limit_seconds)
+        if isinstance(session_limit_seconds, (int, float)) and session_limit_seconds > 0
+        else None
+    )
+    person_cap = (
+        float(person_time_cap_seconds)
+        if isinstance(person_time_cap_seconds, (int, float)) and person_time_cap_seconds >= 0
+        else None
+    )
+
+    def accrue_until(target: float) -> None:
+        nonlocal cursor, total, cap_reached
+        target = max(cursor, float(target))
+        while cursor < target and active_since and not cap_reached:
+            boundary = target
+            if session_limit is not None:
+                boundary = min(
+                    boundary,
+                    min(started + session_limit for started in active_since.values()),
+                )
+            delta = max(0.0, boundary - cursor)
+            if delta > 0:
+                if person_cap is not None:
+                    remaining = max(0.0, person_cap - total)
+                    if remaining <= 0:
+                        cap_reached = True
+                        active_since.clear()
+                        cursor = boundary
+                        break
+                    seconds_to_cap = remaining / len(active_since)
+                    if seconds_to_cap <= delta:
+                        for reviewer in active_since:
+                            by_reviewer[reviewer] = by_reviewer.get(reviewer, 0.0) + seconds_to_cap
+                        total = person_cap
+                        cursor += seconds_to_cap
+                        cap_reached = True
+                        active_since.clear()
+                        break
+                for reviewer in active_since:
+                    by_reviewer[reviewer] = by_reviewer.get(reviewer, 0.0) + delta
+                total += delta * len(active_since)
+                cursor = boundary
+            if session_limit is not None:
+                expired = [
+                    reviewer
+                    for reviewer, started in active_since.items()
+                    if started + session_limit <= cursor + 1e-12
+                ]
+                for reviewer in expired:
+                    active_since.pop(reviewer, None)
+            if delta == 0 and boundary >= target:
+                break
+        cursor = max(cursor, target)
+
+    for _, event in indexed:
+        timestamp = float(event["epochSeconds"])
+        accrue_until(timestamp)
+        if cap_reached:
+            continue
+        reviewer = event["reviewerID"]
+        if event["action"] == "start":
+            active_since.setdefault(reviewer, timestamp)
+        elif event["action"] == "pause":
+            active_since.pop(reviewer, None)
+    accrue_until(current)
+
+    return {
+        "personSeconds": total,
+        "byReviewer": by_reviewer,
+        "activeReviewers": sorted(active_since),
+        "sessionLimitSeconds": session_limit,
+        "personTimeCapSeconds": person_cap,
+        "capReached": cap_reached or (person_cap is not None and total >= person_cap),
+        "asOfEpochSeconds": current,
+    }
+
+
+def human_reliability_summary(value: dict) -> dict:
+    entries = value.get("entries", [])
+    first = {
+        entry["itemID"]: entry
+        for entry in entries
+        if entry.get("queue") == "probability" and entry.get("pass") == "first"
+    }
+    second = {
+        entry["itemID"]: entry
+        for entry in entries
+        if entry.get("queue") == "probability" and entry.get("pass") == "second"
+    }
+    adjudications = {entry["itemID"]: entry for entry in value.get("adjudications", [])}
+    roster = value.get("firstPassRosterSeal")
+    planned_second = set(roster.get("secondReviewItemIDs", [])) if isinstance(roster, dict) else set()
+    completed_second = planned_second & set(second)
+    disagreements = {
+        item_id
+        for item_id in completed_second
+        if item_id in first and human_response_key(first[item_id]) != human_response_key(second[item_id])
+    }
+    agreements = completed_second - disagreements
+    missing_second = planned_second - set(second)
+    missing_adjudication = disagreements - set(adjudications)
+    if not isinstance(roster, dict) or not planned_second:
+        status = "unverified"
+    elif missing_second:
+        status = "incomplete"
+    elif missing_adjudication:
+        status = "unresolvedDisagreements"
+    else:
+        status = "measured"
+    timer = value.get("timerSummary", {})
+    return {
+        "status": status,
+        "plannedSecondReviewCount": len(planned_second),
+        "completedSecondReviewCount": len(completed_second),
+        "missingSecondReviewItemIDs": sorted(missing_second),
+        "agreementCount": len(agreements),
+        "disagreementCount": len(disagreements),
+        "agreementRate": (
+            len(agreements) / len(completed_second) if completed_second else None
+        ),
+        "disagreementItemIDs": sorted(disagreements),
+        "adjudicatedDisagreementCount": len(disagreements & set(adjudications)),
+        "missingAdjudicationItemIDs": sorted(missing_adjudication),
+        "timeCapReached": timer.get("capReached") is True,
+    }
+
+
+def resolved_human_labels(value: dict, design: dict) -> dict[str, dict | None]:
+    """Resolve accepted labels while leaving incomplete reliability work explicitly unknown."""
+    entries = value.get("entries", [])
+    first = {
+        entry["itemID"]: entry
+        for entry in entries
+        if entry.get("queue") == "probability" and entry.get("pass") == "first"
+    }
+    second = {
+        entry["itemID"]: entry
+        for entry in entries
+        if entry.get("queue") == "probability" and entry.get("pass") == "second"
+    }
+    adjudications = {entry["itemID"]: entry for entry in value.get("adjudications", [])}
+    roster = value.get("firstPassRosterSeal") or {}
+    planned_second = set(roster.get("secondReviewItemIDs", []))
+    labels: dict[str, dict | None] = {}
+    for item_id in design.get("reviewOrder", []):
+        primary = first.get(item_id)
+        if primary is None:
+            labels[item_id] = None
+            continue
+        if item_id not in planned_second:
+            labels[item_id] = primary
+            continue
+        independent = second.get(item_id)
+        if independent is None:
+            labels[item_id] = None
+            continue
+        if human_response_key(primary) == human_response_key(independent):
+            labels[item_id] = primary
+            continue
+        labels[item_id] = adjudications.get(item_id)
+    return labels
+
+
+def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
+    validate_frame(frame)
+    if value.get("schemaVersion") != SCHEMA \
+            or value.get("evidenceRoute") != "probabilityAudit" \
+            or value.get("artifactKind") != "humanLabelLog":
+        raise ValueError("unsupported human-label log")
+    if value.get("frameSHA256") != frame["frameSHA256"] \
+            or value.get("auditDesignSHA256") != design.get("auditDesignSHA256"):
+        raise ValueError("human-label log belongs to another frame/design")
+    expected = value.get("humanLabelLogSHA256")
+    require_hash(expected, "humanLabelLogSHA256")
+    if digest({k: v for k, v in value.items() if k != "humanLabelLogSHA256"}) != expected:
+        raise ValueError("human-label log modified after identity was assigned")
+    frame_ids = {
+        item["itemID"]
+        for doc in frame["documents"]
+        for item in doc.get("occurrences", [])
+    }
+    probability_ids = set(design.get("reviewOrder", []))
+    diagnostic_ids = set(design.get("diagnosticIDs", []))
+    seen: set[tuple[str, ...]] = set()
+    first_entries: dict[str, dict] = {}
+    second_entries: dict[str, dict] = {}
+    reviewers = {row.get("reviewerID"): row for row in value.get("reviewers", [])}
+    item_languages = {
+        item["itemID"]: doc["language"]
+        for doc in frame["documents"]
+        for item in doc.get("occurrences", [])
+    }
+    qualifications = value.get("qualifications")
+    if not isinstance(qualifications, list):
+        raise ValueError("human-label log must preserve reviewer qualifications")
+    qualification_by_reviewer_language: dict[tuple[str, str], dict] = {}
+    for qualification in qualifications:
+        if qualification.get("schemaVersion") != 1 \
+                or qualification.get("artifactKind") != "humanReviewerQualification" \
+                or qualification.get("humanProvenance") is not True:
+            raise ValueError("reviewer qualification lacks immutable human provenance")
+        if qualification.get("frameSHA256") != frame["frameSHA256"] \
+                or qualification.get("auditDesignSHA256") != design.get("auditDesignSHA256"):
+            raise ValueError("reviewer qualification belongs to another frame/design")
+        reviewer = qualification.get("reviewerID")
+        language = qualification.get("language")
+        registration = reviewers.get(reviewer)
+        if not isinstance(reviewer, str) or not reviewer.strip() \
+                or language not in {"en", "de"} \
+                or not isinstance(registration, dict) \
+                or registration.get("ontologyAcknowledged") is not True \
+                or language not in registration.get("languages", []):
+            raise ValueError("reviewer qualification lacks matching registration/language competence")
+        calibration_ids = qualification.get("calibrationItemIDs")
+        if not isinstance(calibration_ids, list) or not calibration_ids \
+                or len(calibration_ids) != len(set(calibration_ids)) \
+                or not set(calibration_ids) <= diagnostic_ids \
+                or any(item_languages.get(item_id) != language for item_id in calibration_ids):
+            raise ValueError("reviewer qualification has invalid frozen calibration items")
+        calibration_submission_hashes = qualification.get(
+            "calibrationSubmissionSHA256ByItemID"
+        )
+        if not isinstance(calibration_submission_hashes, dict) \
+                or set(calibration_submission_hashes) != set(calibration_ids):
+            raise ValueError("reviewer qualification lacks exact calibration-submission bindings")
+        for item_id, submission_hash in calibration_submission_hashes.items():
+            require_hash(
+                submission_hash,
+                f"reviewer qualification calibration submission {item_id}",
+            )
+        result = qualification.get("calibrationResult")
+        if result not in {
+            "passedKnownReferenceCalibration",
+            "didNotPassKnownReferenceCalibration",
+        }:
+            raise ValueError("reviewer qualification has invalid calibration result")
+        expected_status = (
+            "qualified" if result == "passedKnownReferenceCalibration" else "exploratory"
+        )
+        if qualification.get("status") != expected_status:
+            raise ValueError("reviewer qualification status disagrees with calibration result")
+        require_hash(
+            qualification.get("calibrationReferenceSHA256"),
+            "reviewer qualification calibrationReferenceSHA256",
+        )
+        limitations = qualification.get("limitations")
+        if not isinstance(limitations, list) \
+                or any(not isinstance(item, str) or not item.strip() for item in limitations):
+            raise ValueError("reviewer qualification limitations are invalid")
+        if not isinstance(qualification.get("recordedAtUTC"), str) \
+                or not qualification["recordedAtUTC"].strip():
+            raise ValueError("reviewer qualification lacks a recorded timestamp")
+        qualification_hash = qualification.get("qualificationSHA256")
+        require_hash(qualification_hash, "reviewer qualification qualificationSHA256")
+        if digest({
+            key: item
+            for key, item in qualification.items()
+            if key != "qualificationSHA256"
+        }) != qualification_hash:
+            raise ValueError("reviewer qualification was modified after identity was assigned")
+        qualification_key = (reviewer, language)
+        if qualification_key in qualification_by_reviewer_language:
+            raise ValueError("reviewer qualification is duplicated for one reviewer/language")
+        qualification_by_reviewer_language[qualification_key] = qualification
+    for entry in value.get("entries", []):
+        queue = entry.get("queue")
+        review_pass = entry.get("pass")
+        item_id = entry.get("itemID")
+        if entry.get("humanProvenance") is not True:
+            raise ValueError("human-label entry lacks human provenance")
+        if entry.get("frameSHA256") != frame["frameSHA256"] \
+                or entry.get("auditDesignSHA256") != design.get("auditDesignSHA256"):
+            raise ValueError("human-label entry belongs to another frame/design")
+        if queue not in {"probability", "diagnostic"} or review_pass not in {"first", "second"}:
+            raise ValueError("human-label entry has invalid queue/pass")
+        if queue == "diagnostic" and review_pass != "first":
+            raise ValueError("diagnostic queue cannot masquerade as independent second review")
+        allowed = probability_ids if queue == "probability" else diagnostic_ids
+        if item_id not in frame_ids or item_id not in allowed:
+            raise ValueError("human-label entry is outside its frozen review queue")
+        reviewer = entry.get("reviewerID")
+        key = (
+            (queue, review_pass, item_id)
+            if queue == "probability"
+            else (queue, review_pass, item_id, str(reviewer))
+        )
+        if key in seen:
+            raise ValueError("duplicate human-label response for one queue/pass/item")
+        seen.add(key)
+        if not isinstance(reviewer, str) or not reviewer.strip():
+            raise ValueError("human-label entry has no reviewer identity")
+        registration = reviewers.get(reviewer)
+        if not isinstance(registration, dict) \
+                or registration.get("ontologyAcknowledged") is not True \
+                or item_languages.get(item_id) not in registration.get("languages", []):
+            raise ValueError("human-label entry reviewer lacks recorded language/ontology qualification")
+        if queue == "probability":
+            qualification = qualification_by_reviewer_language.get(
+                (reviewer, item_languages[item_id])
+            )
+            if not isinstance(qualification, dict) \
+                    or qualification.get("status") != "qualified" \
+                    or qualification.get("calibrationResult") != "passedKnownReferenceCalibration":
+                raise ValueError(
+                    "probability human-label entry lacks recorded passed calibration"
+                )
+        action = entry.get("action")
+        if action not in {"approve", "invalid", "cannotJudge"}:
+            raise ValueError("human-label entry has invalid action")
+        if action == "approve":
+            if not isinstance(entry.get("lemma"), str) or not entry["lemma"].strip() \
+                    or entry.get("pos") not in VALID_POS:
+                raise ValueError("approved human label requires lemma and allowed coarse POS")
+        elif not isinstance(entry.get("reason"), str) or not entry["reason"].strip():
+            raise ValueError("invalid/cannot-judge human response requires a reason")
+        forbidden = {
+            "referenceLabel", "machineLabel", "checkpoint", "checkpointIdentity",
+            "confidence", "splitDecision", "firstPassAnswer",
+        }
+        if any(field in entry for field in forbidden):
+            raise ValueError("blind human-label payload contains forbidden machine/earlier-answer fields")
+        if queue == "probability" and review_pass == "first":
+            first_entries[item_id] = entry
+        elif queue == "probability" and review_pass == "second":
+            second_entries[item_id] = entry
+    diagnostic_submissions = {
+        (entry.get("reviewerID"), entry.get("itemID")): digest(entry)
+        for entry in value.get("entries", [])
+        if entry.get("queue") == "diagnostic" and entry.get("pass") == "first"
+    }
+    for qualification in qualifications:
+        reviewer = qualification["reviewerID"]
+        for item_id in qualification["calibrationItemIDs"]:
+            actual_hash = diagnostic_submissions.get((reviewer, item_id))
+            expected_hash = qualification["calibrationSubmissionSHA256ByItemID"][item_id]
+            if actual_hash is None:
+                raise ValueError(
+                    "reviewer qualification lacks completed diagnostic calibration responses"
+                )
+            if actual_hash != expected_hash:
+                raise ValueError(
+                    "reviewer qualification calibration-submission binding changed"
+                )
+    for item_id, second in second_entries.items():
+        first = first_entries.get(item_id)
+        if first is None:
+            raise ValueError("second-review response has no first-pass response")
+        if first["reviewerID"] == second["reviewerID"]:
+            raise ValueError("independent second review must use a distinct reviewer")
+    roster = value.get("firstPassRosterSeal")
+    if roster is not None:
+        if roster.get("auditDesignSHA256") != design.get("auditDesignSHA256"):
+            raise ValueError("first-pass roster seal belongs to another audit design")
+        if digest({k: v for k, v in roster.items() if k != "rosterSealSHA256"}) != roster.get("rosterSealSHA256"):
+            raise ValueError("first-pass roster seal was modified")
+        actual_first = sorted(first_entries)
+        if roster.get("firstPassItemIDs") != actual_first:
+            raise ValueError("first-pass roster seal does not match submitted probability labels")
+        allowed_second = set(roster.get("secondReviewItemIDs", []))
+        actual_second = {
+            entry["itemID"]
+            for entry in value.get("entries", [])
+            if entry.get("queue") == "probability" and entry.get("pass") == "second"
+        }
+        if not actual_second <= allowed_second:
+            raise ValueError("second-review response lies outside the frozen randomized roster")
+    seen_adjudications: set[str] = set()
+    for adjudication in value.get("adjudications", []):
+        item_id = adjudication.get("itemID")
+        if item_id in seen_adjudications:
+            raise ValueError("duplicate adjudication for one probability item")
+        seen_adjudications.add(item_id)
+        if adjudication.get("artifactKind") != "humanAuditAdjudication" \
+                or adjudication.get("humanProvenance") is not True:
+            raise ValueError("adjudication lacks human provenance")
+        if adjudication.get("frameSHA256") != frame["frameSHA256"] \
+                or adjudication.get("auditDesignSHA256") != design.get("auditDesignSHA256"):
+            raise ValueError("adjudication belongs to another frame/design")
+        first = first_entries.get(item_id)
+        second = second_entries.get(item_id)
+        if first is None or second is None \
+                or human_response_key(first) == human_response_key(second):
+            raise ValueError("adjudication requires a completed independent disagreement")
+        reviewer = adjudication.get("reviewerID")
+        registration = reviewers.get(reviewer)
+        if not isinstance(reviewer, str) or not reviewer.strip() \
+                or not isinstance(registration, dict) \
+                or registration.get("ontologyAcknowledged") is not True \
+                or item_languages.get(item_id) not in registration.get("languages", []):
+            raise ValueError("adjudicator lacks recorded language/ontology qualification")
+        qualification = qualification_by_reviewer_language.get(
+            (reviewer, item_languages[item_id])
+        )
+        if not isinstance(qualification, dict) \
+                or qualification.get("status") != "qualified" \
+                or qualification.get("calibrationResult") != "passedKnownReferenceCalibration":
+            raise ValueError("adjudicator lacks recorded passed calibration")
+        if adjudication.get("firstSubmissionSHA256") != digest(first) \
+                or adjudication.get("secondSubmissionSHA256") != digest(second):
+            raise ValueError("adjudication does not bind the original independent submissions")
+        action = adjudication.get("action")
+        if action == "approve":
+            if not isinstance(adjudication.get("lemma"), str) or not adjudication["lemma"].strip() \
+                    or adjudication.get("pos") not in VALID_POS:
+                raise ValueError("approved adjudication requires lemma and allowed coarse POS")
+        elif action not in {"invalid", "cannotJudge"}:
+            raise ValueError("adjudication has invalid action")
+        if not isinstance(adjudication.get("reason"), str) or not adjudication["reason"].strip():
+            raise ValueError("adjudication requires a reason")
+    timer_events = value.get("timerEvents")
+    recorded_timer_summary = value.get("timerSummary")
+    if not isinstance(timer_events, list) or not isinstance(recorded_timer_summary, dict) \
+            or not isinstance(recorded_timer_summary.get("personSeconds"), (int, float)) \
+            or not isinstance(recorded_timer_summary.get("capReached"), bool) \
+            or not isinstance(recorded_timer_summary.get("asOfEpochSeconds"), (int, float)):
+        raise ValueError("human-label log must preserve timer events and a valid timer summary")
+    for event in timer_events:
+        if event.get("action") not in {"start", "pause"} \
+                or event.get("reviewerID") not in reviewers \
+                or not isinstance(event.get("epochSeconds"), (int, float)):
+            raise ValueError("human-label log contains an invalid timer event")
+    expected_timer_summary = replay_timer_summary(
+        timer_events,
+        now=float(recorded_timer_summary["asOfEpochSeconds"]),
+        session_limit_seconds=design.get("sessionLimitSeconds"),
+        person_time_cap_seconds=design.get("timeLimitPersonSeconds"),
+    )
+    if recorded_timer_summary != expected_timer_summary:
+        raise ValueError("human-label timer summary does not replay from immutable timer events")
+    expected_reliability = human_reliability_summary(value)
+    if value.get("reliability") != expected_reliability:
+        raise ValueError("human-label reliability summary does not match immutable review records")
+
+
+def certificate_identity(value: dict) -> str:
+    return value.get("certificateSHA256") or digest(value)
+
+
+def validate_certificate(value: dict, *, phase: str, parent: dict | None = None) -> None:
+    if value.get("schemaVersion") != SCHEMA or value.get("evidenceRoute") != "probabilityAudit" or value.get("phase") != phase or phase not in PHASES:
+        raise ValueError("unsupported audit certificate/phase")
+    if value.get("role") not in ROLES or value.get("purpose") not in {"developmentLimitedAudit", "confirmatoryReleaseEvaluation"}:
+        raise ValueError("unsupported audit certificate purpose/role")
+    if value["purpose"] == "developmentLimitedAudit" and value["role"] != "development":
+        raise ValueError("development certificate cannot authorize holdout")
+    for field in ("frameSHA256", "auditDesignSHA256", "referenceConfigurationSHA256", "harnessSHA256", "rulesSHA256", "reservationInventorySHA256"):
+        require_hash(value.get(field), field)
+    certificate_hash = value.get("certificateSHA256")
+    if certificate_hash is not None:
+        require_hash(certificate_hash, "certificateSHA256")
+        if digest({k: v for k, v in value.items() if k != "certificateSHA256"}) != certificate_hash:
+            raise ValueError("audit certificate modified after identity was assigned")
+    if phase == "preOutput":
+        if parent is not None:
+            raise ValueError("pre-output certificate cannot have a parent")
+        actions = value.get("actionAuthorization")
+        if value.get("status") != "frozen" or not isinstance(actions, list) or not actions:
+            raise ValueError("pre-output actions must be explicitly frozen and authorized")
+        if len(set(actions)) != len(actions) or not set(actions) <= AUDIT_ACTIONS:
+            raise ValueError("pre-output certificate has invalid/duplicate action authorization")
+        if value["purpose"] == "confirmatoryReleaseEvaluation":
+            if value.get("role") != "confirmatory" \
+                    or value.get("legacyReleasePrerequisitesVerified") is not True:
+                raise ValueError("confirmation requires every original release prerequisite")
+            bindings = value.get("releasePrerequisiteBindings")
+            required_bindings = {
+                "corpusManifestSHA256",
+                "holdoutManifestSHA256",
+                "endpointRegistrySHA256",
+                "samplingAmendmentSHA256",
+                "executionPrerequisitesSHA256",
+                "analysisCodeSHA256",
+                "releaseAggregatorCodeSHA256",
+                "scenarioSuiteRegistrySHA256",
+            }
+            if not isinstance(bindings, dict) or not required_bindings <= set(bindings):
+                raise ValueError("confirmation is missing frozen release-prerequisite bindings")
+            for name, bound_hash in bindings.items():
+                if name.endswith("SHA256"):
+                    require_hash(bound_hash, f"releasePrerequisiteBindings.{name}")
+        elif value.get("releasePrerequisiteBindings") is not None:
+            raise ValueError("development certificate cannot claim confirmatory prerequisite bindings")
+    else:
+        if not parent:
+            raise ValueError("label seal requires pre-output certificate")
+        validate_certificate(parent, phase="preOutput")
+        if value.get("status") != "sealed":
+            raise ValueError("label/output certificate must be sealed")
+        if value.get("preOutputSHA256") != certificate_identity(parent):
+            raise ValueError("label seal parent mismatch")
+        for field in ("frameSHA256", "auditDesignSHA256", "referenceConfigurationSHA256", "harnessSHA256", "rulesSHA256", "reservationInventorySHA256", "role", "purpose"):
+            if value.get(field) != parent.get(field):
+                raise ValueError(f"label seal changed frozen {field}")
+        for field in ("scheduledRunManifestSHA256", "humanLabelLogSHA256", "referenceOutputSHA256", "archiveManifestSHA256"):
+            require_hash(value.get(field), field)
+        reliability = value.get("humanReliability")
+        if not isinstance(reliability, dict) or reliability.get("status") not in {
+            "unverified", "incomplete", "unresolvedDisagreements", "measured"
+        }:
+            raise ValueError("label/output certificate is missing a valid human-reliability disposition")
+        missing_first = value.get("missingFirstReviewItemIDs")
+        if not isinstance(missing_first, list) \
+                or any(not isinstance(item_id, str) or not item_id for item_id in missing_first):
+            raise ValueError("label/output certificate has invalid missing-first-review identities")
+
+
+def validate_run_dispositions(value: dict, source_documents: list[dict]) -> None:
+    if value.get("schemaVersion") != SCHEMA or value.get("evidenceRoute") != "probabilityAudit":
+        raise ValueError("unsupported run-disposition record")
+    manifest_hash = value.get("scheduledRunManifestSHA256")
+    if manifest_hash is not None:
+        require_hash(manifest_hash, "scheduledRunManifestSHA256")
+        if digest({k: v for k, v in value.items() if k != "scheduledRunManifestSHA256"}) != manifest_hash:
+            raise ValueError("scheduled-run manifest modified after identity was assigned")
+    expected = {(d["documentID"], mode) for d in source_documents for mode in MODES}
+    actual = [(d.get("documentID"), d.get("mode")) for d in value.get("runs", [])]
+    if len(actual) != len(expected) or set(actual) != expected:
+        raise ValueError("every scheduled document/mode needs exactly one disposition")
+    for row in value["runs"]:
+        if row.get("status") not in DISPOSITIONS:
+            raise ValueError("invalid scheduled output disposition")
+        require_hash(row.get("sourceSHA256"), "run sourceSHA256")
+        matching = next(d for d in source_documents if d["documentID"] == row["documentID"])
+        if row["sourceSHA256"] != matching["sourceSHA256"]:
+            raise ValueError("run source differs from frame")
+        if row["status"] in {"validOutput", "undetermined"}:
+            require_hash(row.get("outputSHA256"), "outputSHA256")
+            if row["status"] == "undetermined" and not row.get("reason"):
+                raise ValueError("undetermined run requires a reason")
+        elif not row.get("reason"):
+            raise ValueError("failed run requires a reason")

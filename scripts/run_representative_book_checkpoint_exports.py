@@ -10,6 +10,15 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
+from representative_book_probability_audit_contract import (
+    MODES as AUDIT_MODES,
+    digest as audit_digest,
+    probability_audit_harness_sha256,
+    validate_certificate as validate_audit_certificate,
+    validate_frame as validate_audit_frame,
+    validate_run_dispositions,
+)
+
 
 CHECKPOINTS = {
     "A": "d74a198551f437814b6f305342c235523ecf8df3",
@@ -21,6 +30,191 @@ RUN_MODES = {
     "B": ("requested",),
     "C": ("requested", "automatic"),
 }
+AUDIT_MODE_BINDINGS = {
+    "A-requested": ("A", "requested"),
+    "B-requested": ("B", "requested"),
+    "C-requested": ("C", "requested"),
+    "C-automatic": ("C", "automatic"),
+}
+
+CONFIRMATORY_RELEASE_BINDING_FILES = {
+    "corpusManifestSHA256": "docs/plans/vocabulary-validation-evidence/representative-book-corpus-manifest-v1.json",
+    "holdoutManifestSHA256": "docs/plans/vocabulary-validation-evidence/representative-book-holdout-manifest-v1.json",
+    "endpointRegistrySHA256": "docs/plans/vocabulary-validation-evidence/representative-book-endpoint-registry-v1.json",
+    "samplingAmendmentSHA256": "docs/plans/vocabulary-validation-evidence/representative-book-sampling-amendment-v1.json",
+    "executionPrerequisitesSHA256": "docs/plans/vocabulary-validation-evidence/representative-book-execution-prerequisites-v1.json",
+    "analysisCodeSHA256": "scripts/analyze_representative_book_checkpoints.py",
+    "releaseAggregatorCodeSHA256": "scripts/aggregate_representative_book_release_evidence.py",
+}
+CONFIRMATORY_ANALYSIS_RULES = (
+    "docs/plans/vocabulary-validation-evidence/representative-book-analysis-rules-v1.json"
+)
+CONFIRMATORY_RESERVATION_INVENTORY = (
+    "docs/plans/vocabulary-validation-evidence/development-confirmation-reservation-v19.json"
+)
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _resolve_repo_artifact(repo: Path, raw_path: object, label: str) -> Path:
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError(f"{label} is missing a frozen path")
+    path = Path(raw_path)
+    resolved = (path if path.is_absolute() else repo / path).resolve()
+    try:
+        resolved.relative_to(repo.resolve())
+    except ValueError as error:
+        raise ValueError(f"{label} escapes the repository") from error
+    if not resolved.is_file():
+        raise ValueError(f"{label} is missing: {resolved}")
+    return resolved
+
+
+def _validate_declared_artifact(repo: Path, value: object, label: str) -> tuple[Path, str]:
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} is missing its frozen artifact record")
+    expected = value.get("sha256")
+    if not isinstance(expected, str) or len(expected) != 64:
+        raise ValueError(f"{label} is missing a frozen SHA-256")
+    path = _resolve_repo_artifact(repo, value.get("path"), label)
+    actual = file_sha256(path)
+    if actual != expected:
+        raise ValueError(f"{label} differs from its frozen SHA-256")
+    return path, actual
+
+
+def validate_probability_audit_release_prerequisite_bindings(
+    certificate: dict,
+    repo: Path,
+) -> None:
+    """Recompute every confirmatory prerequisite that can authorize holdout execution."""
+    # Import lazily because the freeze module imports harness_sha256 from this
+    # module.  By execution time this module is fully initialized, so reusing
+    # the canonical freeze validators here does not create an import-time cycle.
+    from freeze_representative_book_experiment import (
+        validate_confirmatory_release_prerequisites,
+        validate_probability_audit_reservation_inventory,
+    )
+
+    bindings = certificate.get("releasePrerequisiteBindings")
+    if not isinstance(bindings, dict):
+        raise ValueError("probability-audit confirmation is missing release-prerequisite bindings")
+
+    expected_hashes: dict[str, str] = {}
+    for binding, relative in CONFIRMATORY_RELEASE_BINDING_FILES.items():
+        path = repo / relative
+        if not path.is_file():
+            raise ValueError(f"confirmatory release prerequisite is missing: {relative}")
+        expected_hashes[binding] = file_sha256(path)
+    for binding, expected in expected_hashes.items():
+        if bindings.get(binding) != expected:
+            raise ValueError(
+                f"confirmatory release-prerequisite binding {binding} differs from the actual frozen artifact"
+            )
+
+    rules_path = repo / CONFIRMATORY_ANALYSIS_RULES
+    if not rules_path.is_file() or certificate.get("rulesSHA256") != file_sha256(rules_path):
+        raise ValueError("confirmatory analysis rules differ from the pre-output certificate")
+    reservation_path = repo / CONFIRMATORY_RESERVATION_INVENTORY
+    if not reservation_path.is_file() \
+            or certificate.get("reservationInventorySHA256") != file_sha256(reservation_path):
+        raise ValueError("confirmatory reservation inventory differs from the pre-output certificate")
+
+    corpus = json.loads(
+        (repo / CONFIRMATORY_RELEASE_BINDING_FILES["corpusManifestSHA256"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    holdout = json.loads(
+        (repo / CONFIRMATORY_RELEASE_BINDING_FILES["holdoutManifestSHA256"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    rules = json.loads(rules_path.read_text(encoding="utf-8"))
+    endpoint_registry = json.loads(
+        (repo / CONFIRMATORY_RELEASE_BINDING_FILES["endpointRegistrySHA256"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    sampling_amendment = json.loads(
+        (repo / CONFIRMATORY_RELEASE_BINDING_FILES["samplingAmendmentSHA256"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    execution_prerequisites = json.loads(
+        (repo / CONFIRMATORY_RELEASE_BINDING_FILES["executionPrerequisitesSHA256"]).read_text(
+            encoding="utf-8"
+        )
+    )
+    validated = validate_confirmatory_release_prerequisites(
+        repo_root=repo,
+        corpus=corpus,
+        holdout=holdout,
+        rules=rules,
+        endpoint_registry=endpoint_registry,
+        sampling_amendment=sampling_amendment,
+        execution_prerequisites=execution_prerequisites,
+    )
+
+    reservation = json.loads(reservation_path.read_text(encoding="utf-8"))
+    validate_probability_audit_reservation_inventory(reservation_path, reservation)
+    if certificate.get("reservationID") != reservation.get("reservationID") \
+            or certificate.get("reservationExecutionStatus") != reservation.get("executionStatus") \
+            or certificate.get("reservationOutcomesInspected") \
+            != reservation.get("freezeAndConsumption", {}).get("outcomesInspected"):
+        raise ValueError("confirmatory reservation identity/state differs from the pre-output certificate")
+
+    expected_bindings: dict[str, object] = {
+        **expected_hashes,
+        **validated["prerequisiteHashes"],
+    }
+    if set(bindings) != set(expected_bindings):
+        raise ValueError("confirmatory release-prerequisite binding set differs from the frozen contract")
+    for binding, expected in expected_bindings.items():
+        if bindings.get(binding) != expected:
+            raise ValueError(
+                f"confirmatory release-prerequisite binding {binding} differs from the actual frozen artifact"
+            )
+
+
+def validate_probability_audit_execution_certificate(
+    path: Path | None,
+    frame: dict,
+    repo: Path,
+) -> dict:
+    if path is None:
+        raise ValueError("probability-audit checkpoint execution requires a pre-output certificate")
+    certificate = json.loads(path.read_text(encoding="utf-8"))
+    validate_audit_certificate(certificate, phase="preOutput")
+    expected_purpose = (
+        "developmentLimitedAudit" if frame.get("role") == "development"
+        else "confirmatoryReleaseEvaluation"
+    )
+    if certificate.get("role") != frame.get("role") \
+            or certificate.get("purpose") != expected_purpose \
+            or certificate.get("frameSHA256") != frame.get("frameSHA256"):
+        raise ValueError("probability-audit certificate belongs to another role/frame/purpose")
+    if "checkpointExports" not in certificate.get("actionAuthorization", []):
+        raise ValueError("probability-audit certificate did not authorize checkpoint exports")
+    if certificate.get("harnessSHA256") != probability_audit_harness_sha256(repo):
+        raise ValueError("probability-audit harness changed after pre-output freeze")
+    expected_harnesses = {
+        checkpoint: harness_sha256(repo, checkpoint) for checkpoint in CHECKPOINTS
+    }
+    if certificate.get("checkpointExportHarnessSHA256") != expected_harnesses:
+        raise ValueError("checkpoint export harness changed after probability-audit freeze")
+    if frame.get("role") == "confirmatory" \
+            and certificate.get("legacyReleasePrerequisitesVerified") is not True:
+        raise ValueError("probability-audit confirmation lacks frozen legacy release prerequisites")
+    if frame.get("role") == "confirmatory":
+        validate_probability_audit_release_prerequisite_bindings(certificate, repo)
+    return certificate
 
 
 def harness_sha256(repo: Path, checkpoint: str) -> str:
@@ -248,6 +442,42 @@ def validate_confirmatory_freeze(path: Path | None, bundle: dict, repo: Path) ->
             "confirmatory checkpoint execution requires --confirmatory-freeze after human gold and analysis rules are frozen"
         )
     freeze = json.loads(path.read_text(encoding="utf-8"))
+    if freeze.get("evidenceRoute") == "probabilityAudit":
+        validate_audit_certificate(freeze, phase="preOutput")
+        if freeze.get("purpose") != "confirmatoryReleaseEvaluation" \
+                or freeze.get("role") != "confirmatory":
+            raise ValueError("probability-audit certificate cannot authorize confirmatory checkpoint execution")
+        if "checkpointExports" not in freeze.get("actionAuthorization", []):
+            raise ValueError("probability-audit certificate did not authorize checkpoint exports")
+        if freeze.get("legacyReleasePrerequisitesVerified") is not True:
+            raise ValueError("probability-audit confirmation lacks frozen legacy release prerequisites")
+        validate_probability_audit_release_prerequisite_bindings(freeze, repo)
+        if freeze.get("harnessSHA256") != probability_audit_harness_sha256(repo):
+            raise ValueError("probability-audit harness changed after pre-output freeze")
+        if bundle.get("evidenceRoute") != "probabilityAudit" \
+                or bundle.get("frameSHA256") != freeze.get("frameSHA256"):
+            raise ValueError("confirmatory sample bundle is not bound to the probability-audit frame")
+        document_id = bundle.get("documentID")
+        if not isinstance(document_id, str) or not document_id:
+            raise ValueError("probability-audit sample bundle requires a frozen documentID")
+        expected = {
+            "documentID": document_id,
+            "sourceSHA256": bundle.get("sourceSHA256"),
+            "sampledTextSHA256": bundle.get("sampledTextSHA256"),
+            "candidateSelectionPolicyVersion": bundle.get("candidateSelectionPolicyVersion"),
+            "panel": bundle.get("panel"),
+        }
+        if not any(
+            all(row.get(key) == value for key, value in expected.items())
+            for row in freeze.get("frameDocuments", [])
+        ):
+            raise ValueError("confirmatory sample bundle differs from the frozen probability-audit frame")
+        expected_harnesses = {
+            checkpoint: harness_sha256(repo, checkpoint) for checkpoint in CHECKPOINTS
+        }
+        if freeze.get("checkpointExportHarnessSHA256") != expected_harnesses:
+            raise ValueError("checkpoint export harness changed after probability-audit freeze")
+        return
     if freeze.get("status") != "frozen":
         raise ValueError("confirmatory freeze record is not frozen")
     if freeze.get("checkpoints") != CHECKPOINTS:
@@ -391,6 +621,173 @@ def export_bundle(
     )
 
 
+def export_probability_audit_schedule(
+    repo: Path,
+    frame: dict,
+    bundle_index: dict[str, str],
+    output_dir: Path,
+    manifest_output: Path,
+    execution_certificate: Path | None = None,
+) -> dict:
+    """Execute/account for every frozen document × mode in a probability audit.
+
+    Source/extraction failures remain explicit scheduled rows. Build failures are
+    infrastructure failures. A deterministic exporter failure/invalid output on
+    a valid source is a model failure. C-automatic unresolved language retains
+    its validated output artifact but is typed `undetermined`.
+    """
+    validate_audit_frame(frame)
+    validate_probability_audit_execution_certificate(execution_certificate, frame, repo)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    compile_errors: dict[str, str] = {}
+    rows: list[dict] = []
+    with ExitStack() as stack:
+        executables: dict[str, Path] = {}
+        for checkpoint in CHECKPOINTS:
+            raw_temp = stack.enter_context(
+                tempfile.TemporaryDirectory(prefix=f"leafreader-audit-{checkpoint.lower()}-")
+            )
+            try:
+                executables[checkpoint] = compile_exporter(
+                    repo,
+                    checkpoint,
+                    CHECKPOINTS[checkpoint],
+                    Path(raw_temp),
+                )
+            except (subprocess.CalledProcessError, OSError, ValueError) as error:
+                compile_errors[checkpoint] = f"checkpoint exporter unavailable: {error}"
+
+        for document in frame["documents"]:
+            document_id = document["documentID"]
+            if document["disposition"] == "extractionFailure":
+                for mode in AUDIT_MODES:
+                    rows.append({
+                        "documentID": document_id,
+                        "mode": mode,
+                        "status": "extractionFailure",
+                        "sourceSHA256": document["sourceSHA256"],
+                        "reason": document.get("failureReason") or "source frame extraction failed",
+                    })
+                continue
+
+            bundle_path_raw = bundle_index.get(document_id)
+            if not bundle_path_raw:
+                for mode in AUDIT_MODES:
+                    rows.append({
+                        "documentID": document_id,
+                        "mode": mode,
+                        "status": "infrastructureFailure",
+                        "sourceSHA256": document["sourceSHA256"],
+                        "reason": "no sample bundle supplied for scheduled readable source",
+                    })
+                continue
+            source_bundle = json.loads(Path(bundle_path_raw).read_text(encoding="utf-8"))
+            expected = {
+                "sourceSHA256": document["sourceSHA256"],
+                "sampledTextSHA256": document.get("sampledTextSHA256"),
+                "candidateSelectionPolicyVersion": document.get("candidateSelectionPolicyVersion"),
+            }
+            if any(source_bundle.get(field) != value for field, value in expected.items()):
+                raise ValueError(
+                    f"{document_id}: sample bundle identity differs from frozen source frame"
+                )
+            bound_bundle = dict(source_bundle)
+            bound_bundle.update({
+                "documentID": document_id,
+                "evidenceRoute": "probabilityAudit",
+                "frameSHA256": frame["frameSHA256"],
+                "panel": frame["panel"],
+                "dataRole": frame["role"],
+            })
+            bound_path = output_dir / document_id / "bound-sample-bundle.json"
+            bound_path.parent.mkdir(parents=True, exist_ok=True)
+            bound_path.write_text(
+                json.dumps(bound_bundle, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            if frame["role"] == "confirmatory":
+                validate_confirmatory_freeze(execution_certificate, bound_bundle, repo)
+
+            for mode in AUDIT_MODES:
+                checkpoint, language_mode = AUDIT_MODE_BINDINGS[mode]
+                base_row = {
+                    "documentID": document_id,
+                    "mode": mode,
+                    "sourceSHA256": document["sourceSHA256"],
+                }
+                if checkpoint in compile_errors:
+                    rows.append({
+                        **base_row,
+                        "status": "infrastructureFailure",
+                        "reason": compile_errors[checkpoint],
+                    })
+                    continue
+                output = bound_path.parent / f"checkpoint-{checkpoint.lower()}-{language_mode}.json"
+                harness_sha = harness_sha256(repo, checkpoint)
+                try:
+                    run(
+                        [
+                            str(executables[checkpoint]),
+                            str(bound_path),
+                            str(output),
+                            checkpoint,
+                            CHECKPOINTS[checkpoint],
+                            harness_sha,
+                            language_mode,
+                        ],
+                        cwd=repo,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                    )
+                    validate_export(output, checkpoint, language_mode, bound_bundle, harness_sha)
+                    exported = json.loads(output.read_text(encoding="utf-8"))
+                    output_hash = hashlib.sha256(output.read_bytes()).hexdigest()
+                    if exported.get("executionStatus") == "completedWithUndeterminedLanguage":
+                        rows.append({
+                            **base_row,
+                            "status": "undetermined",
+                            "reason": "C-automatic language detection was undetermined",
+                            "outputSHA256": output_hash,
+                            "outputPath": str(output),
+                        })
+                    else:
+                        rows.append({
+                            **base_row,
+                            "status": "validOutput",
+                            "outputSHA256": output_hash,
+                            "outputPath": str(output),
+                        })
+                except subprocess.CalledProcessError as error:
+                    reason = (error.stderr or "").strip()
+                    rows.append({
+                        **base_row,
+                        "status": "modelFailure",
+                        "reason": reason[-2000:] or f"exporter exited with status {error.returncode}",
+                    })
+                except (OSError, ValueError, json.JSONDecodeError) as error:
+                    rows.append({
+                        **base_row,
+                        "status": "modelFailure",
+                        "reason": f"invalid scheduled model output: {error}",
+                    })
+    manifest = {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "artifactKind": "scheduledRunManifest",
+        "frameSHA256": frame["frameSHA256"],
+        "role": frame["role"],
+        "runs": rows,
+    }
+    manifest["scheduledRunManifestSHA256"] = audit_digest(manifest)
+    validate_run_dispositions(manifest, frame["documents"])
+    manifest_output.parent.mkdir(parents=True, exist_ok=True)
+    manifest_output.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
 def write_self_test_bundle(path: Path) -> None:
     texts = [
         "They record the record every day. The record can record another event.",
@@ -422,8 +819,14 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--checkpoint", choices=["A", "B", "C", "all"], default="all")
     parser.add_argument("--confirmatory-freeze", type=Path)
+    parser.add_argument("--execution-certificate", type=Path)
+    parser.add_argument("--audit-frame", type=Path)
+    parser.add_argument("--audit-bundle-index", type=Path)
+    parser.add_argument("--audit-run-manifest", type=Path)
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
+    if args.confirmatory_freeze and args.execution_certificate:
+        parser.error("use only one of --confirmatory-freeze or --execution-certificate")
     repo = Path(__file__).resolve().parents[1]
     checkpoints = list(CHECKPOINTS) if args.checkpoint == "all" else [args.checkpoint]
 
@@ -436,14 +839,35 @@ def main() -> int:
         print("representative-book checkpoint exporter self-test passed")
         return 0
 
+    if args.audit_frame or args.audit_bundle_index or args.audit_run_manifest:
+        if args.checkpoint != "all":
+            parser.error("probability-audit execution always schedules all A/B/C run modes")
+        if not args.audit_frame or not args.audit_bundle_index or not args.audit_run_manifest or not args.output_dir:
+            parser.error(
+                "probability-audit execution requires --audit-frame, --audit-bundle-index, "
+                "--audit-run-manifest, and --output-dir"
+            )
+        certificate = args.execution_certificate or args.confirmatory_freeze
+        export_probability_audit_schedule(
+            repo,
+            json.loads(args.audit_frame.read_text(encoding="utf-8")),
+            json.loads(args.audit_bundle_index.read_text(encoding="utf-8")),
+            args.output_dir.resolve(),
+            args.audit_run_manifest.resolve(),
+            certificate.resolve() if certificate else None,
+        )
+        print(f"wrote probability-audit scheduled run manifest: {args.audit_run_manifest}")
+        return 0
+
     if not args.bundle or not args.output_dir:
         parser.error("--bundle and --output-dir are required")
+    certificate = args.execution_certificate or args.confirmatory_freeze
     export_bundles(
         repo,
         [path.resolve() for path in args.bundle],
         args.output_dir.resolve(),
         checkpoints,
-        args.confirmatory_freeze.resolve() if args.confirmatory_freeze else None,
+        certificate.resolve() if certificate else None,
     )
     return 0
 

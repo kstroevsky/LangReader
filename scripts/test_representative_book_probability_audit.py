@@ -1,0 +1,1050 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import copy
+import itertools
+import json
+import math
+import tempfile
+from fractions import Fraction
+from pathlib import Path
+
+from aggregate_representative_book_release_evidence import aggregate_probability_audit
+from analyze_representative_book_probability_audit import (
+    _deterministic_difference,
+    binomial_cdf,
+    cp_bounds,
+    joint_region,
+    precision_preflight,
+)
+from build_representative_book_probability_audit import (
+    make_design,
+    select_second_review,
+    validate_design,
+)
+from build_representative_book_development_automated_report import build_report as build_automated_report
+from build_representative_book_reference import (
+    REFERENCE_ALIGNMENT_POLICY,
+    REFERENCE_CONTEXT_POLICY,
+    REFERENCE_NORMALIZATION_POLICY,
+    REFERENCE_PIPELINE_VERSION,
+    UPOS,
+    align,
+    cached_tokens,
+    stanza_config,
+)
+from freeze_representative_book_experiment import (
+    build_probability_audit_label_output_seal,
+    build_probability_audit_preoutput_certificate,
+)
+from representative_book_lexical_identity import canonical_lemma, lexical_key
+from representative_book_probability_audit_contract import (
+    MODES,
+    certificate_identity,
+    digest,
+    resolved_human_labels,
+    identity,
+    validate_certificate,
+    validate_frame,
+    validate_human_label_log,
+    validate_reference_output,
+    validate_run_dispositions,
+)
+import run_representative_book_checkpoint_exports as checkpoint_exports
+from run_representative_book_checkpoint_exports import (
+    file_sha256,
+    validate_probability_audit_execution_certificate,
+)
+from serve_representative_book_probability_audit import (
+    _reserve_allows_optional_diagnostic,
+    append_jsonl,
+    blind_item,
+    export_human_label_log,
+    next_item,
+    record_reviewer_qualification,
+    record_timer_event,
+    register_reviewer,
+    seal_first_pass,
+    timer_summary,
+    validate_adjudication,
+    validate_submission,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def expect_error(fn, contains: str) -> None:
+    try:
+        fn()
+    except (ValueError, TypeError) as error:
+        if contains not in str(error):
+            raise AssertionError(f"expected {contains!r}, got {error!r}") from error
+        return
+    raise AssertionError(f"expected error containing {contains!r}")
+
+
+def make_frame() -> dict:
+    specs = [
+        ("en-trans", "translated", "en", "1"),
+        ("de-trans", "translated", "de", "2"),
+        ("en-only", "english-only", "en", "3"),
+        ("de-only", "german-only", "de", "4"),
+    ]
+    documents = []
+    for doc_id, work, language, digit in specs:
+        document = {
+            "documentID": doc_id,
+            "workFamilyID": work,
+            "language": language,
+            "dataRole": "development",
+            "panel": "ordinaryOccurrence",
+            "sourceSHA256": digit * 64,
+            "sourceFormat": "pdf" if language == "en" else "epub",
+            "sampledTextSHA256": (str((int(digit) + 4) % 10)) * 64,
+            "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v2",
+            "sourceUnitCount": 1,
+            "sampledUnitNumbers": [1],
+            "disposition": "eligible",
+            "occurrenceCount": 2,
+            "occurrences": [],
+        }
+        for ordinal in range(2):
+            occurrence = {
+                "sourceUnitNumber": 1,
+                "sampledUnitIndex": 0,
+                "utf16Location": ordinal * 10,
+                "utf16Length": 5,
+                "surface": f"word{ordinal}",
+                "context": f"context word{ordinal}",
+                "contextFingerprint": digest([doc_id, ordinal]),
+            }
+            occurrence["itemID"] = identity(occurrence, document)
+            document["occurrences"].append(occurrence)
+        documents.append(document)
+    frame = {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "artifactKind": "sourceFrame",
+        "role": "development",
+        "panel": "ordinaryOccurrence",
+        "sourceManifestSHA256": "a" * 64,
+        "documents": documents,
+        "processingScope": "sampledTextAndIndex",
+        "languageProbeScope": "sampledTextDiagnostic",
+        "identityPolicy": "lowercase-lemma-coarse-pos-v1",
+    }
+    frame["frameSHA256"] = digest(frame)
+    validate_frame(frame)
+    return frame
+
+
+def make_reference(frame: dict) -> dict:
+    value = {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "artifactKind": "machineReference",
+        "frameSHA256": frame["frameSHA256"],
+        "referenceIsHumanGold": False,
+        "configurations": {},
+        "documents": [],
+    }
+    for doc in frame["documents"]:
+        value["documents"].append({
+            "documentID": doc["documentID"],
+            "sourceSHA256": doc["sourceSHA256"],
+            "disposition": doc["disposition"],
+            "items": [
+                {
+                    "itemID": item["itemID"],
+                    "alignment": "noReference",
+                    "mappedLemma": None,
+                    "mappedPOS": None,
+                    "rawReference": None,
+                    "referenceIsHumanGold": False,
+                }
+                for item in doc["occurrences"]
+            ],
+        })
+    value["referenceOutputSHA256"] = digest(value)
+    validate_reference_output(value, frame)
+    return value
+
+
+def test_identity_and_frame() -> None:
+    assert canonical_lemma(" Straße ") == "straße"
+    assert canonical_lemma("Straße") != canonical_lemma("Strasse")
+    assert lexical_key("de", "Straße", "noun") != lexical_key("de", "Strasse", "noun")
+    frame = make_frame()
+    tampered = copy.deepcopy(frame)
+    tampered["documents"][0]["occurrences"][0]["surface"] = "changed"
+    expect_error(lambda: validate_frame(tampered), "modified")
+
+
+def test_equal_work_design() -> None:
+    frame = make_frame()
+    diagnostic = frame["documents"][0]["occurrences"][0]["itemID"]
+    design = make_design(
+        frame,
+        seed="unit-test",
+        quotas={"en": 20, "de": 20},
+        diagnostic_ids=[diagnostic],
+        forecast_seconds_per_judgment=12,
+        adjudication_reserve_seconds=120,
+    )
+    validate_design(frame, design)
+    assert design["familywiseAlpha"] == 0.05
+    assert math.isclose(
+        design["cellAlpha"],
+        design["familywiseAlpha"] / len(design["simultaneousFamily"]),
+        rel_tol=0,
+        abs_tol=1e-15,
+    )
+    assert {row["residual"] for row in design["simultaneousFamily"]} == {-1, 0, 1}
+    assert len({draw["drawID"] for draw in design["draws"]}) == 40
+    assert sum(Fraction(row["w"]) for row in design["population"]) == 1
+    for language in ("en", "de"):
+        rows = [row for row in design["population"] if row["language"] == language]
+        assert sum(Fraction(row["q"]) for row in rows) == 1
+        by_work = {}
+        for row in rows:
+            by_work.setdefault(row["workFamilyID"], Fraction())
+            by_work[row["workFamilyID"]] += Fraction(row["q"])
+        assert set(by_work.values()) == {Fraction(1, 2)}
+    en = [row for row in design["population"] if row["language"] == "en"]
+    pooled_en_by_work = {}
+    for row in en:
+        pooled_en_by_work.setdefault(row["workFamilyID"], Fraction())
+        pooled_en_by_work[row["workFamilyID"]] += Fraction(row["w"])
+    assert pooled_en_by_work["translated"] == Fraction(1, 6)
+    assert pooled_en_by_work["english-only"] == Fraction(1, 3)
+    roster = list(dict.fromkeys(row["itemID"] for row in design["draws"]))
+    selected = select_second_review(design, roster)
+    assert len(selected) == math.ceil(len(roster) / 5)
+
+    preflight = precision_preflight(frame, design)
+    assert preflight["scenario"] == "perfect-zero-residual-on-every-planned-draw"
+    assert preflight["inferenceFamilyCellCount"] == len(design["simultaneousFamily"])
+    assert preflight["contrasts"]["A-requested->B-requested"]["languages"]["en"][
+        "perfectResidualLanguageWidth"
+    ] > 0
+
+    budget_pending = make_design(
+        frame,
+        seed="budget-pending",
+        quotas={"en": 1, "de": 1},
+        forecast_seconds_per_judgment=12,
+    )
+    assert budget_pending["reviewBudget"]["status"] == "calibrationRequired"
+    assert _reserve_allows_optional_diagnostic(budget_pending, 0, 0) is False
+
+    confirmatory = copy.deepcopy(frame)
+    confirmatory["role"] = "confirmatory"
+    confirmatory["frameSHA256"] = digest({k: v for k, v in confirmatory.items() if k != "frameSHA256"})
+    expect_error(
+        lambda: make_design(confirmatory, seed="x", quotas={"en": 1, "de": 1}),
+        "person-time ceiling",
+    )
+
+
+def test_reference_alignment_and_cache() -> None:
+    text = "A😀e\u0301 Straße"
+    occurrences = [
+        {"itemID": "emoji", "utf16Location": 1, "utf16Length": 2, "surface": "😀"},
+        {"itemID": "combining", "utf16Location": 3, "utf16Length": 2, "surface": "e\u0301"},
+        {"itemID": "partial", "utf16Location": 6, "utf16Length": 3, "surface": "Str"},
+        {"itemID": "none", "utf16Location": 0, "utf16Length": 1, "surface": "A"},
+    ]
+    tokens = [
+        {"startChar": 1, "endChar": 2, "text": "😀", "words": [{"lemma": "😀", "upos": "X"}]},
+        {"startChar": 2, "endChar": 4, "text": "e\u0301", "words": [{"lemma": "é", "upos": "NOUN"}]},
+        {"startChar": 5, "endChar": 11, "text": "Straße", "words": [{"lemma": "Straße", "upos": "NOUN"}]},
+    ]
+    aligned = {row["itemID"]: row for row in align(text, occurrences, tokens)}
+    assert aligned["emoji"]["alignment"] == "exactUnique"
+    assert aligned["combining"]["alignment"] == "exactUnique"
+    assert aligned["partial"]["alignment"] == "boundaryMismatch"
+    assert aligned["none"]["alignment"] == "noReference"
+    mwt = align(
+        "can't",
+        [{"itemID": "mwt", "utf16Location": 0, "utf16Length": 5, "surface": "can't"}],
+        [{"startChar": 0, "endChar": 5, "text": "can't", "words": [
+            {"lemma": "can", "upos": "AUX"}, {"lemma": "not", "upos": "PART"},
+        ]}],
+    )
+    assert mwt[0]["alignment"] == "multipleAnalyses"
+
+    config = {"language": "en", "package": "x", "stanzaVersion": "x"}
+    with tempfile.TemporaryDirectory() as raw:
+        cache = Path(raw)
+        expected = [{"startChar": 0, "endChar": 1, "text": "A", "words": []}]
+        assert cached_tokens(cache, text="A", language="en", config=config, producer=lambda: expected) == expected
+        path = next(cache.glob("*.json"))
+        payload = json.loads(path.read_text())
+        payload["language"] = "de"
+        path.write_text(json.dumps(payload))
+        expect_error(
+            lambda: cached_tokens(cache, text="A", language="en", config=config, producer=lambda: []),
+            "stale or cross-language",
+        )
+
+        model_dir = cache / "models"
+        model_dir.mkdir()
+        frozen = {
+            "schemaVersion": 1,
+            "language": "en",
+            "pipeline": ["tokenize", "mwt", "pos", "lemma"],
+            "pipelineVersion": REFERENCE_PIPELINE_VERSION,
+            "contextPolicy": REFERENCE_CONTEXT_POLICY,
+            "normalizationPolicy": REFERENCE_NORMALIZATION_POLICY,
+            "alignmentPolicy": REFERENCE_ALIGNMENT_POLICY,
+            "device": "cpu",
+            "downloadMethod": "none",
+            "resourcesSHA256": "1" * 64,
+            "modelFilesSHA256": "2" * 64,
+            "mappingPolicySHA256": digest(UPOS),
+            "modelDirectory": str(model_dir),
+            "package": "ewt",
+            "stanzaVersion": "test",
+            "assetProvenance": {
+                "license": "documented",
+                "trainingTreebanks": ["UD_English-EWT"],
+                "publicGoldOverlapStatus": "notUsedForBookClaims",
+            },
+        }
+        assert stanza_config(frozen) == frozen
+        bad = copy.deepcopy(frozen)
+        bad["assetProvenance"]["publicGoldOverlapStatus"] = "unknown"
+        expect_error(lambda: stanza_config(bad), "overlap status")
+
+
+def test_exact_binomial_bounds() -> None:
+    lower, upper = cp_bounds(0, 10, .05)
+    assert lower == 0
+    assert abs(upper - (1 - (.05 / 2) ** (1 / 10))) < 1e-12
+    lower, upper = cp_bounds(10, 10, .05)
+    assert upper == 1
+    assert abs(lower - (.05 / 2) ** (1 / 10)) < 1e-12
+    for probability in (.05, .2, .5, .8, .95):
+        coverage = 0.0
+        n = 6
+        for k in range(n + 1):
+            lo, hi = cp_bounds(k, n, .05)
+            if lo <= probability <= hi:
+                mass = math.comb(n, k) * probability ** k * (1 - probability) ** (n - k)
+                coverage += mass
+        assert coverage >= .95 - 1e-12
+
+
+def test_weighted_region_and_deterministic_outcomes() -> None:
+    population = [
+        {"itemID": "a", "q": "1/2", "w": "1/4", "kappa": "1/2"},
+        {"itemID": "b", "q": "1/2", "w": "3/4", "kappa": "3/2"},
+    ]
+    draws = [{"itemID": "a"}, {"itemID": "b"}]
+    region = joint_region(population, draws, {"a": -1, "b": 1}, .01)
+    assert region["censusLanguageResidual"] == 0.0
+    assert region["censusPooledResidual"] == 0.5
+    same = {"status": "unique", "key": "en|x|noun|"}
+    assert _deterministic_difference(same, same) == 0
+    assert _deterministic_difference({"status": "absent", "key": None}, {"status": "conflict", "key": None}) == 0
+    assert _deterministic_difference(same, {"status": "absent", "key": None}) is None
+    assert _deterministic_difference({"status": "unavailable", "key": None}, {"status": "absent", "key": None}) is None
+    assert _deterministic_difference({"status": "unavailable", "key": None}, {"status": "unavailable", "key": None}) is None
+
+    unknown_region = joint_region(
+        population,
+        draws,
+        {"a": None, "b": None},
+        .05 / 6,
+        (-1, 0, 1),
+    )
+    assert unknown_region["unknownDrawSlots"] == 2
+    assert unknown_region["languageResidualPointSet"] == (-1.0, 1.0)
+
+    truth = {"a": -1, "b": 1}
+    target_language = 0.0
+    target_pooled = 0.5
+    coverage_probability = 0.0
+    n = 4
+    for sequence in itertools.product(("a", "b"), repeat=n):
+        sequence_draws = [{"itemID": item} for item in sequence]
+        observed_ids = set(sequence)
+        observed = {item: (truth[item] if item in observed_ids else None) for item in truth}
+        region = joint_region(population, sequence_draws, observed, .05 / 6, (-1, 0, 1))
+        language_ok = region["languageResidualBounds"][0] <= target_language <= region["languageResidualBounds"][1]
+        pooled_ok = region["pooledResidualBounds"][0] <= target_pooled <= region["pooledResidualBounds"][1]
+        if language_ok and pooled_ok:
+            coverage_probability += (0.5 ** n)
+    assert coverage_probability >= .95
+
+    lambda_one_design = make_design(
+        make_frame(),
+        seed="lambda-one",
+        quotas={"en": 1, "de": 1},
+        lambdas={
+            "A-requested->B-requested": {"en": 1, "de": 1},
+            "B-requested->C-automatic": {"en": 1, "de": 1},
+        },
+    )
+    assert {row["residual"] for row in lambda_one_design["simultaneousFamily"]} == {-2, -1, 0, 1, 2}
+
+
+def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
+    frame = make_frame()
+    diagnostic_ids = [
+        next(
+            item["itemID"]
+            for doc in frame["documents"]
+            if doc["language"] == language
+            for item in doc["occurrences"]
+        )
+        for language in ("en", "de")
+    ]
+    item_languages = {
+        item["itemID"]: doc["language"]
+        for doc in frame["documents"]
+        for item in doc["occurrences"]
+    }
+    calibration_design = make_design(
+        frame, seed="review", quotas={"en": 2, "de": 2}, diagnostic_ids=diagnostic_ids
+    )
+    frozen_design = make_design(
+        frame,
+        seed="review",
+        quotas={"en": 2, "de": 2},
+        diagnostic_ids=diagnostic_ids,
+        forecast_seconds_per_judgment=5,
+        adjudication_reserve_seconds=10,
+    )
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw) / "calibration-state"
+        register_reviewer(state, "r1", ["en", "de"], True)
+        diagnostic_item, _ = next_item(
+            frame,
+            calibration_design,
+            state,
+            "r1",
+            queue="diagnostic",
+            review_pass="first",
+        )
+        assert diagnostic_item is not None
+        blocked, message = next_item(
+            frame,
+            calibration_design,
+            state,
+            "r1",
+            queue="probability",
+            review_pass="first",
+        )
+        assert blocked is None and "closed" in message
+
+    blind = blind_item(frame, diagnostic_ids[0])
+    for forbidden in ("machineLabel", "referenceLabel", "checkpoint", "confidence", "firstPassAnswer"):
+        assert forbidden not in blind
+
+    def complete_calibration(state: Path, reviewer_id: str) -> None:
+        for language, diagnostic_id in zip(("en", "de"), diagnostic_ids):
+            diagnostic_item, _ = next_item(
+                frame,
+                frozen_design,
+                state,
+                reviewer_id,
+                queue="diagnostic",
+                review_pass="first",
+            )
+            assert diagnostic_item is not None and diagnostic_item["itemID"] == diagnostic_id
+            submission = validate_submission(frame, frozen_design, state, {
+                "reviewerID": reviewer_id,
+                "queue": "diagnostic",
+                "pass": "first",
+                "itemID": diagnostic_id,
+                "action": "approve",
+                "lemma": "calibration-word",
+                "pos": "noun",
+                "reason": "",
+            })
+            append_jsonl(state / "submissions.jsonl", submission)
+            qualification = record_reviewer_qualification(
+                frame,
+                frozen_design,
+                state,
+                reviewer_id=reviewer_id,
+                language=language,
+                calibration_item_ids=[diagnostic_id],
+                calibration_result="passedKnownReferenceCalibration",
+                calibration_reference_sha256=digest({
+                    "fixture": "known-reference-calibration",
+                    "language": language,
+                }),
+                limitations=[],
+            )
+            assert qualification["status"] == "qualified"
+            assert qualification["calibrationSubmissionSHA256ByItemID"] == {
+                diagnostic_id: digest(submission)
+            }
+            assert qualification["qualificationSHA256"] == digest({
+                key: value
+                for key, value in qualification.items()
+                if key != "qualificationSHA256"
+            })
+
+    with tempfile.TemporaryDirectory() as raw:
+        failed_state = Path(raw) / "failed-calibration-state"
+        register_reviewer(failed_state, "failed", ["en"], True)
+        record_timer_event(failed_state, frozen_design, "failed", "start")
+        diagnostic_item, _ = next_item(
+            frame,
+            frozen_design,
+            failed_state,
+            "failed",
+            queue="diagnostic",
+            review_pass="first",
+        )
+        assert diagnostic_item is not None and diagnostic_item["itemID"] == diagnostic_ids[0]
+        append_jsonl(
+            failed_state / "submissions.jsonl",
+            validate_submission(frame, frozen_design, failed_state, {
+                "reviewerID": "failed",
+                "queue": "diagnostic",
+                "pass": "first",
+                "itemID": diagnostic_ids[0],
+                "action": "cannotJudge",
+                "lemma": "",
+                "pos": "",
+                "reason": "calibration uncertainty",
+            }),
+        )
+        failed_qualification = record_reviewer_qualification(
+            frame,
+            frozen_design,
+            failed_state,
+            reviewer_id="failed",
+            language="en",
+            calibration_item_ids=[diagnostic_ids[0]],
+            calibration_result="didNotPassKnownReferenceCalibration",
+            calibration_reference_sha256=digest({"fixture": "failed-calibration"}),
+            limitations=["exploratory only"],
+        )
+        assert failed_qualification["status"] == "exploratory"
+        english_probability_id = next(
+            item_id
+            for item_id in frozen_design["reviewOrder"]
+            if item_languages[item_id] == "en"
+        )
+        expect_error(
+            lambda: validate_submission(frame, frozen_design, failed_state, {
+                "reviewerID": "failed",
+                "queue": "probability",
+                "pass": "first",
+                "itemID": english_probability_id,
+                "action": "approve",
+                "lemma": "word",
+                "pos": "noun",
+                "reason": "",
+            }),
+            "recorded passed calibration",
+        )
+        blocked, _ = next_item(
+            frame,
+            frozen_design,
+            failed_state,
+            "failed",
+            queue="probability",
+            review_pass="first",
+        )
+        assert blocked is None
+
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw) / "state"
+        register_reviewer(state, "r1", ["en", "de"], True)
+        record_timer_event(state, frozen_design, "r1", "start")
+        unqualified_probability_id = frozen_design["reviewOrder"][0]
+        expect_error(
+            lambda: validate_submission(frame, frozen_design, state, {
+                "reviewerID": "r1",
+                "queue": "probability",
+                "pass": "first",
+                "itemID": unqualified_probability_id,
+                "action": "approve",
+                "lemma": "word",
+                "pos": "noun",
+                "reason": "",
+            }),
+            "recorded passed calibration",
+        )
+        complete_calibration(state, "r1")
+        first, _ = next_item(frame, frozen_design, state, "r1", queue="probability", review_pass="first")
+        assert first is not None
+        submission = validate_submission(frame, frozen_design, state, {
+            "reviewerID": "r1", "queue": "probability", "pass": "first",
+            "itemID": first["itemID"], "action": "approve", "lemma": "word", "pos": "noun", "reason": "",
+        })
+        append_jsonl(state / "submissions.jsonl", submission)
+        expect_error(
+            lambda: validate_submission(frame, frozen_design, state, {
+                "reviewerID": "r1", "queue": "probability", "pass": "first",
+                "itemID": first["itemID"], "action": "approve", "lemma": "word", "pos": "noun", "reason": "",
+            }),
+            "already",
+        )
+        seal_first_pass(frozen_design, state)
+        register_reviewer(state, "r2", ["en", "de"], True)
+        record_timer_event(state, frozen_design, "r2", "start")
+        complete_calibration(state, "r2")
+        second, _ = next_item(frame, frozen_design, state, "r2", queue="probability", review_pass="second")
+        assert second is not None and second["itemID"] == first["itemID"]
+        second_submission = validate_submission(frame, frozen_design, state, {
+            "reviewerID": "r2", "queue": "probability", "pass": "second",
+            "itemID": second["itemID"], "action": "cannotJudge", "lemma": "", "pos": "", "reason": "ambiguous",
+        })
+        append_jsonl(state / "submissions.jsonl", second_submission)
+        adjudication = validate_adjudication(frame, frozen_design, state, {
+            "reviewerID": "r2",
+            "itemID": second["itemID"],
+            "action": "cannotJudge",
+            "lemma": "",
+            "pos": "",
+            "reason": "independent passes disagree and the ambiguity remains unresolved",
+        })
+        append_jsonl(state / "adjudications.jsonl", adjudication)
+        expect_error(
+            lambda: validate_adjudication(frame, frozen_design, state, {
+                "reviewerID": "r2",
+                "itemID": second["itemID"],
+                "action": "cannotJudge",
+                "reason": "duplicate",
+            }),
+            "stale",
+        )
+        log_path = Path(raw) / "human.json"
+        human_log = export_human_label_log(frame, frozen_design, state, log_path)
+        validate_human_label_log(human_log, frame, frozen_design)
+        assert human_log["reliability"]["status"] == "measured"
+        assert human_log["reliability"]["disagreementCount"] == 1
+        assert human_log["reliability"]["adjudicatedDisagreementCount"] == 1
+        assert len(human_log["qualifications"]) == 4
+        assert all(row["status"] == "qualified" for row in human_log["qualifications"])
+        assert resolved_human_labels(human_log, frozen_design)[first["itemID"]]["action"] == "cannotJudge"
+        tampered_qualification = copy.deepcopy(human_log)
+        tampered_qualification["qualifications"][0]["limitations"] = ["tampered"]
+        tampered_qualification["humanLabelLogSHA256"] = digest({
+            key: value
+            for key, value in tampered_qualification.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(tampered_qualification, frame, frozen_design),
+            "qualification was modified",
+        )
+        tampered_calibration = copy.deepcopy(human_log)
+        diagnostic_entry = next(
+            row
+            for row in tampered_calibration["entries"]
+            if row["reviewerID"] == "r1"
+            and row["queue"] == "diagnostic"
+            and row["itemID"] == diagnostic_ids[0]
+        )
+        diagnostic_entry["reason"] = "post-qualification edit"
+        tampered_calibration["humanLabelLogSHA256"] = digest({
+            key: value
+            for key, value in tampered_calibration.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(tampered_calibration, frame, frozen_design),
+            "calibration-submission binding changed",
+        )
+        missing_qualification = copy.deepcopy(human_log)
+        first_language = item_languages[first["itemID"]]
+        missing_qualification["qualifications"] = [
+            row
+            for row in missing_qualification["qualifications"]
+            if not (row["reviewerID"] == "r1" and row["language"] == first_language)
+        ]
+        missing_qualification["humanLabelLogSHA256"] = digest({
+            key: value
+            for key, value in missing_qualification.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(missing_qualification, frame, frozen_design),
+            "lacks recorded passed calibration",
+        )
+        forged_timer = copy.deepcopy(human_log)
+        forged_timer["timerSummary"]["capReached"] = True
+        forged_timer["humanLabelLogSHA256"] = digest({
+            key: value
+            for key, value in forged_timer.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(forged_timer, frame, frozen_design),
+            "timer summary does not replay",
+        )
+        summary = timer_summary([
+            {"reviewerID": "a", "action": "start", "epochSeconds": 0},
+            {"reviewerID": "b", "action": "start", "epochSeconds": 1},
+            {"reviewerID": "a", "action": "pause", "epochSeconds": 5},
+            {"reviewerID": "b", "action": "pause", "epochSeconds": 6},
+        ], now=6)
+        assert summary["personSeconds"] == 10
+        session_limited = timer_summary([
+            {"reviewerID": "a", "action": "start", "epochSeconds": 0},
+        ], now=700, session_limit_seconds=600, person_time_cap_seconds=5400)
+        assert session_limited["personSeconds"] == 600
+        assert session_limited["activeReviewers"] == []
+        capped = timer_summary([
+            {"reviewerID": "a", "action": "start", "epochSeconds": 0},
+            {"reviewerID": "b", "action": "start", "epochSeconds": 0},
+        ], now=400, session_limit_seconds=600, person_time_cap_seconds=600)
+        assert capped["personSeconds"] == 600
+        assert capped["activeReviewers"] == []
+        assert capped["capReached"] is True
+        return frame, frozen_design, human_log, make_reference(frame)
+
+
+def test_certificates_and_release_isolation() -> None:
+    frame, design, human_log, reference = test_blind_review_and_seals()
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        reference_config = directory / "reference-config.json"
+        reference_config.write_text("{}\n")
+        rules = directory / "rules.json"
+        rules.write_text("{}\n")
+        reservation = ROOT / "docs/plans/vocabulary-validation-evidence/development-confirmation-reservation-v19.json"
+        pre = build_probability_audit_preoutput_certificate(
+            repo_root=ROOT,
+            frame=frame,
+            design=design,
+            reference_configuration_path=reference_config,
+            rules_path=rules,
+            reservation_inventory_path=reservation,
+            purpose="developmentLimitedAudit",
+            actions=["machineReference", "checkpointExports", "humanProbabilityReview", "analysis"],
+        )
+        validate_certificate(pre, phase="preOutput")
+        pre_path = directory / "pre-output.json"
+        pre_path.write_text(json.dumps(pre))
+        validated_execution = validate_probability_audit_execution_certificate(pre_path, frame, ROOT)
+        assert validated_execution["certificateSHA256"] == pre["certificateSHA256"]
+        expect_error(
+            lambda: validate_probability_audit_execution_certificate(None, frame, ROOT),
+            "requires a pre-output certificate",
+        )
+        substitute_reservation = directory / "reservation.json"
+        substitute_reservation.write_text(reservation.read_text(encoding="utf-8"), encoding="utf-8")
+        expect_error(
+            lambda: build_probability_audit_preoutput_certificate(
+                repo_root=ROOT,
+                frame=frame,
+                design=design,
+                reference_configuration_path=reference_config,
+                rules_path=rules,
+                reservation_inventory_path=substitute_reservation,
+                purpose="developmentLimitedAudit",
+                actions=["checkpointExports"],
+            ),
+            "current v19 reservation inventory",
+        )
+        tampered = copy.deepcopy(pre)
+        tampered["actionAuthorization"].append("not-real")
+        expect_error(lambda: validate_certificate(tampered, phase="preOutput"), "modified")
+        expect_error(
+            lambda: build_probability_audit_preoutput_certificate(
+                repo_root=ROOT,
+                frame=frame,
+                design=design,
+                reference_configuration_path=reference_config,
+                rules_path=rules,
+                reservation_inventory_path=reservation,
+                purpose="confirmatoryReleaseEvaluation",
+                actions=["checkpointExports"],
+            ),
+            "original release prerequisites",
+        )
+        weak_confirmation = copy.deepcopy(pre)
+        weak_confirmation["purpose"] = "confirmatoryReleaseEvaluation"
+        weak_confirmation["role"] = "confirmatory"
+        weak_confirmation["legacyReleasePrerequisitesVerified"] = True
+        weak_confirmation["releasePrerequisiteBindings"] = None
+        weak_confirmation["certificateSHA256"] = digest({
+            key: value
+            for key, value in weak_confirmation.items()
+            if key != "certificateSHA256"
+        })
+        expect_error(
+            lambda: validate_certificate(weak_confirmation, phase="preOutput"),
+            "release-prerequisite bindings",
+        )
+        forged_confirmation = copy.deepcopy(pre)
+        forged_frame = copy.deepcopy(frame)
+        forged_frame["role"] = "confirmatory"
+        for document in forged_frame["documents"]:
+            document["dataRole"] = "confirmatory"
+        forged_frame["frameSHA256"] = digest({
+            key: value
+            for key, value in forged_frame.items()
+            if key != "frameSHA256"
+        })
+        forged_confirmation["purpose"] = "confirmatoryReleaseEvaluation"
+        forged_confirmation["role"] = "confirmatory"
+        forged_confirmation["frameSHA256"] = forged_frame["frameSHA256"]
+        forged_confirmation["rulesSHA256"] = file_sha256(
+            ROOT
+            / "docs/plans/vocabulary-validation-evidence/representative-book-analysis-rules-v1.json"
+        )
+        forged_confirmation["legacyReleasePrerequisitesVerified"] = True
+        forged_confirmation["releasePrerequisiteBindings"] = {
+            key: "0" * 64
+            for key in {
+                "corpusManifestSHA256",
+                "holdoutManifestSHA256",
+                "endpointRegistrySHA256",
+                "samplingAmendmentSHA256",
+                "executionPrerequisitesSHA256",
+                "analysisCodeSHA256",
+                "releaseAggregatorCodeSHA256",
+                "scenarioSuiteRegistrySHA256",
+                "assessmentEvidenceProducerSHA256",
+                "assessmentResponsePolicySHA256",
+                "assessmentSwiftEvaluatorWrapperSHA256",
+                "assessmentSwiftEvaluatorSHA256",
+                "assessmentValidationImplementationSHA256",
+                "performanceEvidenceProducerSHA256",
+                "performanceCaptureRunnerSHA256",
+                "performanceValidatorSHA256",
+                "performanceBenchmarkRunnerSHA256",
+                "performanceBenchmarkSourceSHA256",
+            }
+        }
+        forged_confirmation["releasePrerequisiteBindings"].update({
+            "scenarioSuiteRegistryPath": "forged",
+            "assessmentResponsePolicyVersion": "forged",
+            "assessmentPrimaryInstabilityEndpointID": "forged",
+        })
+        forged_confirmation["certificateSHA256"] = digest({
+            key: value
+            for key, value in forged_confirmation.items()
+            if key != "certificateSHA256"
+        })
+        forged_path = directory / "forged-confirmatory.json"
+        forged_path.write_text(json.dumps(forged_confirmation))
+        validate_certificate(forged_confirmation, phase="preOutput")
+        expect_error(
+            lambda: validate_probability_audit_execution_certificate(
+                forged_path,
+                forged_frame,
+                ROOT,
+            ),
+            "differs from the actual frozen artifact",
+        )
+
+        corpus_path = (
+            ROOT
+            / checkpoint_exports.CONFIRMATORY_RELEASE_BINDING_FILES[
+                "corpusManifestSHA256"
+            ]
+        )
+        execution_path = (
+            ROOT
+            / checkpoint_exports.CONFIRMATORY_RELEASE_BINDING_FILES[
+                "executionPrerequisitesSHA256"
+            ]
+        )
+        corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+        execution = json.loads(execution_path.read_text(encoding="utf-8"))
+        scenario_reference = execution["scenarioSuiteRegistry"]
+        scenario_path = ROOT / scenario_reference["path"]
+        scenario_registry = json.loads(scenario_path.read_text(encoding="utf-8"))
+        suites = {
+            suite["evidenceKind"]: suite for suite in scenario_registry["suites"]
+        }
+        assessment = suites["assessmentConsequences"]
+        assessment_contract = assessment["assessmentContract"]
+        response_policy_path = ROOT / assessment_contract["responsePolicy"]["path"]
+        response_policy = json.loads(response_policy_path.read_text(encoding="utf-8"))
+        performance = suites["performance"]
+        performance_contract = performance["performanceContract"]
+        semantic_bindings = {
+            "scenarioSuiteRegistrySHA256": file_sha256(scenario_path),
+            "scenarioSuiteRegistryPath": scenario_reference["path"],
+            "assessmentEvidenceProducerSHA256": file_sha256(
+                ROOT / assessment["producer"]["path"]
+            ),
+            "assessmentResponsePolicySHA256": file_sha256(response_policy_path),
+            "assessmentResponsePolicyVersion": response_policy["policyVersion"],
+            "assessmentSwiftEvaluatorWrapperSHA256": file_sha256(
+                ROOT / assessment_contract["swiftEvaluatorWrapper"]["path"]
+            ),
+            "assessmentSwiftEvaluatorSHA256": file_sha256(
+                ROOT / assessment_contract["swiftEvaluator"]["path"]
+            ),
+            "assessmentValidationImplementationSHA256": file_sha256(
+                ROOT / assessment_contract["validationImplementation"]["path"]
+            ),
+            "assessmentPrimaryInstabilityEndpointID": assessment_contract[
+                "primaryEndpointID"
+            ],
+            "performanceEvidenceProducerSHA256": file_sha256(
+                ROOT / performance["producer"]["path"]
+            ),
+            "performanceCaptureRunnerSHA256": file_sha256(
+                ROOT / performance_contract["captureRunner"]["path"]
+            ),
+            "performanceValidatorSHA256": file_sha256(
+                ROOT / performance_contract["validator"]["path"]
+            ),
+            "performanceBenchmarkRunnerSHA256": file_sha256(
+                ROOT / performance_contract["benchmarkRunner"]["path"]
+            ),
+            "performanceBenchmarkSourceSHA256": file_sha256(
+                ROOT / performance_contract["benchmarkSource"]["path"]
+            ),
+        }
+        semantically_forged = copy.deepcopy(forged_confirmation)
+        semantically_forged["releasePrerequisiteBindings"] = {
+            binding: file_sha256(ROOT / relative)
+            for binding, relative in checkpoint_exports.CONFIRMATORY_RELEASE_BINDING_FILES.items()
+        }
+        semantically_forged["releasePrerequisiteBindings"].update(semantic_bindings)
+        invalid_rules = directory / "invalid-analysis-rules.json"
+        invalid_rules_value = json.loads(rules.read_text(encoding="utf-8"))
+        invalid_rules_value["analysisStatus"] = "test-invalid-unfrozen"
+        invalid_rules.write_text(json.dumps(invalid_rules_value), encoding="utf-8")
+        previous_rules_path = checkpoint_exports.CONFIRMATORY_ANALYSIS_RULES
+        checkpoint_exports.CONFIRMATORY_ANALYSIS_RULES = str(invalid_rules)
+        try:
+            semantically_forged["rulesSHA256"] = file_sha256(invalid_rules)
+            semantically_forged["certificateSHA256"] = digest({
+                key: value
+                for key, value in semantically_forged.items()
+                if key != "certificateSHA256"
+            })
+            semantic_forged_path = directory / "semantically-forged-confirmatory.json"
+            semantic_forged_path.write_text(json.dumps(semantically_forged))
+            validate_certificate(semantically_forged, phase="preOutput")
+            expect_error(
+                lambda: validate_probability_audit_execution_certificate(
+                    semantic_forged_path,
+                    forged_frame,
+                    ROOT,
+                ),
+                "analysis rules are not frozen",
+            )
+        finally:
+            checkpoint_exports.CONFIRMATORY_ANALYSIS_RULES = previous_rules_path
+
+        run_rows = []
+        for doc in frame["documents"]:
+            for mode in MODES:
+                output = directory / f"{doc['documentID']}-{mode}.json"
+                output.write_text(json.dumps({
+                    "sourceSHA256": doc["sourceSHA256"],
+                    "sampledTextSHA256": doc["sampledTextSHA256"],
+                    "records": [],
+                    "splitEvents": [],
+                }))
+                import hashlib
+                run_rows.append({
+                    "documentID": doc["documentID"],
+                    "mode": mode,
+                    "status": "validOutput",
+                    "sourceSHA256": doc["sourceSHA256"],
+                    "outputSHA256": hashlib.sha256(output.read_bytes()).hexdigest(),
+                    "outputPath": str(output),
+                })
+        runs = {
+            "schemaVersion": 1,
+            "evidenceRoute": "probabilityAudit",
+            "artifactKind": "scheduledRunManifest",
+            "frameSHA256": frame["frameSHA256"],
+            "role": "development",
+            "runs": run_rows,
+        }
+        runs["scheduledRunManifestSHA256"] = digest(runs)
+        validate_run_dispositions(runs, frame["documents"])
+        costs = {
+            "schemaVersion": 1,
+            "scope": "development-machine-only-probability-audit",
+            "measurements": {"sourceFrameGenerationWallSeconds": 1.25},
+            "notes": ["Local tooling wall time only."],
+        }
+        automated = build_automated_report(frame, design, reference, runs, pre, costs)
+        assert automated["status"] == "provisionalMachineOnly"
+        assert automated["releaseEvidenceAuthorized"] is False
+        assert automated["humanGoldUsed"] is False
+        assert automated["resourceCostsSHA256"] == digest(costs)
+        assert automated["sourceCoverage"]["eligibleOccurrenceCount"] == 8
+        assert automated["predictionCoverage"]["A-requested"]["statusCounts"] == {"absent": 8}
+        assert automated["changedOutcomeMass"]["A-requested->B-requested"]["occurrenceCounts"] == {"same": 8}
+        assert automated["machineReferenceProxyDiagnostics"]["A-requested"][
+            "exactUniqueReferenceOccurrenceCount"
+        ] == 0
+        bad_costs = copy.deepcopy(costs)
+        bad_costs["measurements"]["sourceFrameGenerationWallSeconds"] = -1
+        expect_error(
+            lambda: build_automated_report(frame, design, reference, runs, pre, bad_costs),
+            "invalid resource-cost measurement",
+        )
+
+        proxy_reference = copy.deepcopy(reference)
+        first_reference = proxy_reference["documents"][0]["items"][0]
+        first_reference.update(
+            alignment="exactUnique",
+            mappedLemma="word0",
+            mappedPOS="noun",
+        )
+        proxy_reference["referenceOutputSHA256"] = digest({
+            key: value for key, value in proxy_reference.items() if key != "referenceOutputSHA256"
+        })
+        validate_reference_output(proxy_reference, frame)
+        proxy_report = build_automated_report(frame, design, proxy_reference, runs, pre)
+        assert proxy_report["machineReferenceProxyDiagnostics"]["A-requested"]["proxyOutcomeCounts"] == {
+            "absent": 1
+        }
+        archive = directory / "archive.json"
+        archive.write_text("{}\n")
+        seal = build_probability_audit_label_output_seal(
+            parent=pre,
+            frame=frame,
+            design=design,
+            run_manifest=runs,
+            human_log=human_log,
+            reference_output=reference,
+            archive_manifest_path=archive,
+        )
+        validate_certificate(seal, phase="labelOutputSeal", parent=pre)
+        evidence = {
+            "schemaVersion": 1,
+            "evidenceRoute": "probabilityAudit",
+            "estimand": "fixedFrameEqualWorkYieldDelta",
+            "method": "bonferroni-joint-coefficient-residual-cp-v1",
+            "status": "inconclusive",
+            "frameSHA256": frame["frameSHA256"],
+            "auditDesignSHA256": design["auditDesignSHA256"],
+            "referenceOutputSHA256": reference["referenceOutputSHA256"],
+            "labelOutputSealSHA256": certificate_identity(seal),
+            "requiredLegacyReleaseGates": "notMeasured",
+            "releaseDecision": "inconclusive",
+        }
+        report = aggregate_probability_audit(pre, seal, [evidence])
+        assert report["status"] == "inconclusive"
+        bad = copy.deepcopy(evidence)
+        bad["method"] = "wishful-thinking"
+        assert aggregate_probability_audit(pre, seal, [bad])["status"] == "invalid"
+
+
+def main() -> int:
+    test_identity_and_frame()
+    test_equal_work_design()
+    test_reference_alignment_and_cache()
+    test_exact_binomial_bounds()
+    test_weighted_region_and_deterministic_outcomes()
+    test_certificates_and_release_isolation()
+    print("representative-book probability-audit tests passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

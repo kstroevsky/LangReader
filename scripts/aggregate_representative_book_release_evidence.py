@@ -6,6 +6,10 @@ import hashlib
 import json
 from pathlib import Path
 
+from representative_book_probability_audit_contract import (
+    certificate_identity,
+    validate_certificate as validate_audit_certificate,
+)
 
 VALID_STATUSES = {"pass", "fail", "inconclusive", "notMeasured", "invalid"}
 SCORING_PANEL_EVIDENCE = {
@@ -324,6 +328,68 @@ def combine_statuses(statuses: list[str]) -> str:
     return "inconclusive"
 
 
+def aggregate_probability_audit(
+    pre_output: dict,
+    seal: dict,
+    evidence_values: list[dict],
+) -> dict:
+    validate_audit_certificate(pre_output, phase="preOutput")
+    validate_audit_certificate(seal, phase="labelOutputSeal", parent=pre_output)
+    invalid: list[str] = []
+    rows: list[dict] = []
+    if len(evidence_values) != 1:
+        invalid.append("probability-audit aggregation requires exactly one scalar evidence artifact")
+    else:
+        value = evidence_values[0]
+        try:
+            if value.get("schemaVersion") != 1 \
+                    or value.get("evidenceRoute") != "probabilityAudit":
+                raise ValueError("unsupported probability-audit evidence schema/route")
+            if value.get("frameSHA256") != seal.get("frameSHA256") \
+                    or value.get("auditDesignSHA256") != seal.get("auditDesignSHA256"):
+                raise ValueError("probability-audit evidence belongs to another frame/design")
+            if value.get("referenceOutputSHA256") != seal.get("referenceOutputSHA256"):
+                raise ValueError("probability-audit evidence uses a different machine reference")
+            if value.get("labelOutputSealSHA256") != certificate_identity(seal):
+                raise ValueError("probability-audit evidence is not bound to this label/output seal")
+            if value.get("method") != "bonferroni-joint-coefficient-residual-cp-v1" \
+                    or value.get("estimand") != "fixedFrameEqualWorkYieldDelta":
+                raise ValueError("probability-audit evidence changed its frozen estimand/method")
+            if value.get("status") not in VALID_STATUSES:
+                raise ValueError("probability-audit evidence has invalid status")
+            if value.get("releaseDecision") != "inconclusive" \
+                    or value.get("requiredLegacyReleaseGates") != "notMeasured":
+                raise ValueError("probability-audit scalar evidence attempted to satisfy legacy release gates")
+            rows.append({
+                "evidenceKind": "probabilityAuditFixedFrameScalars",
+                "panel": "ordinaryOccurrence",
+                "status": value["status"],
+                "reason": "Audit-specific fixed-frame scalar evidence; legacy split/partition/assessment gates remain separate.",
+            })
+        except ValueError as error:
+            invalid.append(str(error))
+    rows.append({
+        "evidenceKind": "legacyReleaseGates",
+        "panel": None,
+        "status": "notMeasured",
+        "reason": "The first probability-audit route does not replace complete-gold split, partition, or assessment evidence.",
+    })
+    overall = "invalid" if invalid else "inconclusive"
+    return {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "preOutputSHA256": certificate_identity(pre_output),
+        "labelOutputSealSHA256": certificate_identity(seal),
+        "status": overall,
+        "requiredEvidence": rows,
+        "invalidEvidence": invalid,
+        "decisionRule": (
+            "Probability-audit scalar evidence can inform development and registered fixed-frame scalar claims. "
+            "Overall release remains inconclusive until every preserved legacy release gate is supplied by its compatible evidence route."
+        ),
+    }
+
+
 def aggregate(freeze: dict, freeze_sha256: str, evidence_values: list[dict]) -> dict:
     required = requirement_keys(freeze)
     by_key: dict[tuple[str, str | None], dict] = {}
@@ -379,18 +445,31 @@ def aggregate(freeze: dict, freeze_sha256: str, evidence_values: list[dict]) -> 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", type=Path, required=True)
+    parser.add_argument("--pre-output-certificate", type=Path)
     parser.add_argument("--evidence", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
     freeze = json.loads(args.freeze.read_text(encoding="utf-8"))
+    evidence_values = [
+        json.loads(path.read_text(encoding="utf-8")) for path in args.evidence
+    ]
+    if freeze.get("evidenceRoute") == "probabilityAudit":
+        if args.pre_output_certificate is None:
+            raise ValueError("probability-audit aggregation requires --pre-output-certificate")
+        pre_output = json.loads(args.pre_output_certificate.read_text(encoding="utf-8"))
+        report = aggregate_probability_audit(pre_output, freeze, evidence_values)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(
+            json.dumps(report, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        print(f"wrote representative-book probability-audit evidence report: {args.output}")
+        return 0
     if freeze.get("status") != "frozen":
         raise ValueError("release aggregation requires a frozen execution certificate")
     if freeze.get("releaseAggregatorCodeSHA256") != sha256_file(Path(__file__).resolve()):
         raise ValueError("release evidence aggregator changed after the execution freeze")
-    evidence_values = [
-        json.loads(path.read_text(encoding="utf-8")) for path in args.evidence
-    ]
     report = aggregate(freeze, sha256_file(args.freeze), evidence_values)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(

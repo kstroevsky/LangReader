@@ -8,7 +8,20 @@ import math
 from datetime import datetime, timezone
 from pathlib import Path
 
+from build_representative_book_probability_audit import validate_design
+from representative_book_probability_audit_contract import (
+    AUDIT_ACTIONS,
+    certificate_identity,
+    digest as audit_digest,
+    probability_audit_harness_sha256,
+    validate_certificate as validate_audit_certificate,
+    validate_frame as validate_audit_frame,
+    validate_human_label_log,
+    validate_reference_output,
+    validate_run_dispositions,
+)
 from run_representative_book_checkpoint_exports import harness_sha256
+import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 
 
 REQUIRED_CONFIRMATORY_CHECKS = {
@@ -282,13 +295,318 @@ AUTOMATIC_QUALITY_LEXICAL_METRICS = {
     "collisionAffectedOccurrenceRate",
 }
 
-
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _safe_frame_documents(frame: dict) -> list[dict]:
+    rows = []
+    for doc in frame["documents"]:
+        row = {
+            "documentID": doc["documentID"],
+            "sourceSHA256": doc["sourceSHA256"],
+            "disposition": doc["disposition"],
+            "occurrenceCount": doc["occurrenceCount"],
+            "language": doc["language"],
+            "panel": doc["panel"],
+            "candidateSelectionPolicyVersion": doc.get("candidateSelectionPolicyVersion"),
+            "sampledTextSHA256": doc.get("sampledTextSHA256"),
+        }
+        rows.append(row)
+    return rows
+
+
+def validate_probability_audit_reservation_inventory(path: Path, reservation: dict) -> None:
+    """Require the current reviewed, unconsumed reservation inventory."""
+    if path.resolve() != reservation_v19.MANIFEST.resolve():
+        raise ValueError("probability-audit certificate requires the current v19 reservation inventory")
+    if sha256_file(path) != reservation_v19.RESERVATION_SHA256:
+        raise ValueError("current v19 reservation inventory differs from its sealed checksum")
+    reservation_v19.validate(reservation)
+    if reservation.get("executionStatus") != "reservedNotExecuted" \
+            or reservation.get("freezeAndConsumption", {}).get("outcomesInspected") is not False:
+        raise ValueError("reservation inventory no longer proves the required unconsumed boundary")
+
+
+def validate_confirmatory_release_prerequisites(
+    *,
+    repo_root: Path,
+    corpus: dict,
+    holdout: dict,
+    rules: dict,
+    endpoint_registry: dict,
+    sampling_amendment: dict,
+    execution_prerequisites: dict,
+) -> dict:
+    """Validate the original non-gold release prerequisites for either evidence route."""
+    require_frozen_rules(rules)
+    require_frozen_endpoint_registry(endpoint_registry)
+    protocol_version = corpus.get("protocolVersion")
+    if endpoint_registry.get("protocolVersion") != protocol_version:
+        raise ValueError("endpoint registry targets a different protocol")
+    if sampling_amendment.get("status") != "frozen":
+        raise ValueError("sampling/protocol amendment is not frozen")
+    if sampling_amendment.get("confirmatoryExecutionAuthorized") is not True:
+        raise ValueError("sampling/protocol amendment does not authorize confirmatory execution")
+    if sampling_amendment.get("protocolVersion") != protocol_version:
+        raise ValueError("sampling/protocol amendment targets a different protocol")
+    prerequisite_hashes = require_frozen_execution_prerequisites(
+        execution_prerequisites,
+        repo_root,
+        protocol_version,
+    )
+    if holdout.get("checkpoints") != corpus.get("checkpoints"):
+        raise ValueError("holdout checkpoint provenance differs from corpus")
+    required_panels = {"ordinaryOccurrence", "representative"}
+    expected_sampling_policies = {
+        panel: corpus.get("samplingPolicies", {}).get(panel)
+        for panel in sorted(required_panels)
+    }
+    if any(not isinstance(value, str) or not value for value in expected_sampling_policies.values()):
+        raise ValueError("corpus manifest is missing one or more confirmatory sampling policies")
+    if holdout.get("samplingPolicies") != expected_sampling_policies:
+        raise ValueError("holdout sampling policies differ from the frozen corpus policies")
+    amended_policies = {
+        panel: sampling_amendment.get("panels", {}).get(panel, {}).get("policyVersion")
+        for panel in required_panels
+    }
+    if amended_policies != expected_sampling_policies:
+        raise ValueError("sampling/protocol amendment policies differ from the corpus policies")
+    corpus_confirmatory = {
+        row["documentID"]: row["sourceSHA256"]
+        for row in corpus.get("documents", [])
+        if row.get("dataRole") == "confirmatory"
+    }
+    holdout_documents = {
+        row["documentID"]: row["sourceSHA256"] for row in holdout.get("documents", [])
+    }
+    if holdout_documents != corpus_confirmatory:
+        raise ValueError("holdout document set differs from the frozen confirmatory corpus")
+    confirmatory_rows = [
+        row for row in corpus.get("documents", []) if row.get("dataRole") == "confirmatory"
+    ]
+    if any(
+        not isinstance(row.get("dependencyGroupID"), str)
+        or not row["dependencyGroupID"].strip()
+        for row in confirmatory_rows
+    ):
+        raise ValueError("confirmatory corpus has documents without dependencyGroupID")
+    return {
+        "protocolVersion": protocol_version,
+        "requiredPanels": required_panels,
+        "expectedSamplingPolicies": expected_sampling_policies,
+        "corpusConfirmatory": corpus_confirmatory,
+        "prerequisiteHashes": prerequisite_hashes,
+    }
+
+
+def build_probability_audit_preoutput_certificate(
+    *,
+    repo_root: Path,
+    frame: dict,
+    design: dict,
+    reference_configuration_path: Path,
+    rules_path: Path,
+    reservation_inventory_path: Path,
+    purpose: str,
+    actions: list[str],
+    corpus_manifest_path: Path | None = None,
+    holdout_manifest_path: Path | None = None,
+    endpoint_registry_path: Path | None = None,
+    sampling_amendment_path: Path | None = None,
+    execution_prerequisites_path: Path | None = None,
+    analysis_code_path: Path | None = None,
+    release_aggregator_code_path: Path | None = None,
+) -> dict:
+    validate_audit_frame(frame)
+    validate_design(frame, design)
+    if purpose not in {"developmentLimitedAudit", "confirmatoryReleaseEvaluation"}:
+        raise ValueError("unsupported probability-audit certificate purpose")
+    role = frame["role"]
+    if purpose == "developmentLimitedAudit" and role != "development":
+        raise ValueError("development-limited certificate cannot authorize confirmatory sources")
+    if len(set(actions)) != len(actions) or not actions or not set(actions) <= AUDIT_ACTIONS:
+        raise ValueError("probability-audit certificate requires unique known action authorizations")
+    if "humanProbabilityReview" in actions and design.get("reviewBudget", {}).get("status") != "frozen":
+        raise ValueError("human probability review requires a frozen correctness-independent time reserve")
+    reservation = json.loads(reservation_inventory_path.read_text(encoding="utf-8"))
+    validate_probability_audit_reservation_inventory(reservation_inventory_path, reservation)
+    legacy_verified = False
+    release_prerequisite_bindings = None
+    if purpose == "confirmatoryReleaseEvaluation":
+        required_paths = {
+            "corpus manifest": corpus_manifest_path,
+            "holdout manifest": holdout_manifest_path,
+            "endpoint registry": endpoint_registry_path,
+            "sampling amendment": sampling_amendment_path,
+            "execution prerequisites": execution_prerequisites_path,
+            "analysis code": analysis_code_path,
+            "release aggregator code": release_aggregator_code_path,
+        }
+        missing_paths = [name for name, path in required_paths.items() if path is None]
+        if missing_paths:
+            raise ValueError(
+                "confirmatory probability audit requires original release prerequisites: "
+                + ", ".join(missing_paths)
+            )
+        corpus = json.loads(corpus_manifest_path.read_text(encoding="utf-8"))
+        holdout = json.loads(holdout_manifest_path.read_text(encoding="utf-8"))
+        rules = json.loads(rules_path.read_text(encoding="utf-8"))
+        endpoint_registry = json.loads(endpoint_registry_path.read_text(encoding="utf-8"))
+        sampling_amendment = json.loads(sampling_amendment_path.read_text(encoding="utf-8"))
+        execution_prerequisites = json.loads(
+            execution_prerequisites_path.read_text(encoding="utf-8")
+        )
+        validated = validate_confirmatory_release_prerequisites(
+            repo_root=repo_root,
+            corpus=corpus,
+            holdout=holdout,
+            rules=rules,
+            endpoint_registry=endpoint_registry,
+            sampling_amendment=sampling_amendment,
+            execution_prerequisites=execution_prerequisites,
+        )
+        if corpus.get("checkpoints") != {
+            "A": "d74a198551f437814b6f305342c235523ecf8df3",
+            "B": "ac321721cdd52d966cc859040106feb544a67735",
+            "C": "970b049d7aa3a0770c6b9dfa84e6b40e6e327da9",
+        }:
+            raise ValueError("confirmatory corpus has different checkpoint ancestry")
+        frame_sources = {
+            row["documentID"]: row["sourceSHA256"] for row in frame["documents"]
+        }
+        if role != "confirmatory" or frame_sources != validated["corpusConfirmatory"]:
+            raise ValueError("confirmatory probability-audit frame differs from the frozen holdout")
+        release_prerequisite_bindings = {
+            "corpusManifestSHA256": sha256_file(corpus_manifest_path),
+            "holdoutManifestSHA256": sha256_file(holdout_manifest_path),
+            "endpointRegistrySHA256": sha256_file(endpoint_registry_path),
+            "samplingAmendmentSHA256": sha256_file(sampling_amendment_path),
+            "executionPrerequisitesSHA256": sha256_file(execution_prerequisites_path),
+            "analysisCodeSHA256": sha256_file(analysis_code_path),
+            "releaseAggregatorCodeSHA256": sha256_file(release_aggregator_code_path),
+            **validated["prerequisiteHashes"],
+        }
+        legacy_verified = True
+    certificate = {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "phase": "preOutput",
+        "status": "frozen",
+        "purpose": purpose,
+        "role": role,
+        "frameSHA256": frame["frameSHA256"],
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "referenceConfigurationSHA256": sha256_file(reference_configuration_path),
+        "harnessSHA256": probability_audit_harness_sha256(repo_root),
+        "rulesSHA256": sha256_file(rules_path),
+        "reservationInventorySHA256": sha256_file(reservation_inventory_path),
+        "reservationID": reservation.get("reservationID"),
+        "reservationExecutionStatus": reservation.get("executionStatus"),
+        "reservationOutcomesInspected": reservation.get("freezeAndConsumption", {}).get("outcomesInspected"),
+        "actionAuthorization": actions,
+        "frameDocuments": _safe_frame_documents(frame),
+        "processingScope": frame.get("processingScope"),
+        "languageProbeScope": frame.get("languageProbeScope"),
+        "checkpointExportHarnessSHA256": {
+            checkpoint: harness_sha256(repo_root, checkpoint)
+            for checkpoint in ("A", "B", "C")
+        },
+        "legacyReleasePrerequisitesVerified": legacy_verified,
+        "releasePrerequisiteBindings": release_prerequisite_bindings,
+        "releaseBoundary": (
+            "development evidence only; holdout and overall release pass are unauthorized"
+            if purpose == "developmentLimitedAudit"
+            else "confirmatory execution is bound to the validated original release prerequisites and remains subject to every release gate"
+        ),
+    }
+    certificate["certificateSHA256"] = audit_digest(certificate)
+    validate_audit_certificate(certificate, phase="preOutput")
+    return certificate
+
+
+def build_probability_audit_label_output_seal(
+    *,
+    parent: dict,
+    frame: dict,
+    design: dict,
+    run_manifest: dict,
+    human_log: dict,
+    reference_output: dict,
+    archive_manifest_path: Path,
+) -> dict:
+    validate_audit_certificate(parent, phase="preOutput")
+    validate_audit_frame(frame)
+    validate_design(frame, design)
+    if parent["frameSHA256"] != frame["frameSHA256"] \
+            or parent["auditDesignSHA256"] != design["auditDesignSHA256"]:
+        raise ValueError("seal inputs do not match their pre-output certificate")
+    validate_run_dispositions(run_manifest, frame["documents"])
+    validate_human_label_log(human_log, frame, design)
+    validate_reference_output(reference_output, frame)
+    actions = set(parent.get("actionAuthorization", []))
+    if "checkpointExports" not in actions or "machineReference" not in actions:
+        raise ValueError("label/output seal requires pre-output authorization for exports and machine reference")
+    if (human_log.get("entries") or human_log.get("adjudications")) \
+            and "humanProbabilityReview" not in actions:
+        raise ValueError("human review records were produced without pre-output human-review authorization")
+    roster = human_log.get("firstPassRosterSeal")
+    reliability = human_log["reliability"]
+    if roster is not None:
+        required_second = set(roster.get("secondReviewItemIDs", []))
+        actual_second = {
+            row["itemID"]
+            for row in human_log.get("entries", [])
+            if row.get("queue") == "probability" and row.get("pass") == "second"
+        }
+        if actual_second != required_second \
+                and human_log.get("timerSummary", {}).get("capReached") is not True:
+            raise ValueError("missing independent second review requires an exhausted frozen person-time cap")
+        if reliability.get("missingAdjudicationItemIDs") \
+                and human_log.get("timerSummary", {}).get("capReached") is not True:
+            raise ValueError("unresolved disagreement requires an exhausted frozen person-time cap")
+    missing_first: list[str] = []
+    if parent["purpose"] == "confirmatoryReleaseEvaluation":
+        planned = set(design["reviewOrder"])
+        first = {
+            row["itemID"]
+            for row in human_log.get("entries", [])
+            if row.get("queue") == "probability" and row.get("pass") == "first"
+        }
+        missing_first = sorted(planned - first)
+        if missing_first and human_log.get("timerSummary", {}).get("capReached") is not True:
+            raise ValueError("missing confirmatory first-pass review requires an exhausted frozen person-time cap")
+        if roster is None:
+            raise ValueError("confirmatory label/output seal requires a sealed realized first-pass roster")
+    value = {
+        "schemaVersion": 1,
+        "evidenceRoute": "probabilityAudit",
+        "phase": "labelOutputSeal",
+        "status": "sealed",
+        "purpose": parent["purpose"],
+        "role": parent["role"],
+        "frameSHA256": parent["frameSHA256"],
+        "auditDesignSHA256": parent["auditDesignSHA256"],
+        "referenceConfigurationSHA256": parent["referenceConfigurationSHA256"],
+        "harnessSHA256": parent["harnessSHA256"],
+        "rulesSHA256": parent["rulesSHA256"],
+        "reservationInventorySHA256": parent["reservationInventorySHA256"],
+        "preOutputSHA256": certificate_identity(parent),
+        "scheduledRunManifestSHA256": run_manifest.get("scheduledRunManifestSHA256") or audit_digest(run_manifest),
+        "humanLabelLogSHA256": human_log["humanLabelLogSHA256"],
+        "referenceOutputSHA256": reference_output["referenceOutputSHA256"],
+        "archiveManifestSHA256": sha256_file(archive_manifest_path),
+        "humanReliability": reliability,
+        "missingFirstReviewItemIDs": missing_first,
+        "releaseBoundary": parent["releaseBoundary"],
+    }
+    value["certificateSHA256"] = audit_digest(value)
+    validate_audit_certificate(value, phase="labelOutputSeal", parent=parent)
+    return value
 
 
 def is_number(value: object) -> bool:
@@ -848,13 +1166,34 @@ def require_frozen_endpoint_registry(registry: dict) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--corpus-manifest", type=Path, required=True)
-    parser.add_argument("--holdout-manifest", type=Path, required=True)
-    parser.add_argument("--gold-manifest", type=Path, action="append", required=True)
-    parser.add_argument("--analysis-rules", type=Path, required=True)
-    parser.add_argument("--endpoint-registry", type=Path, required=True)
-    parser.add_argument("--sampling-amendment", type=Path, required=True)
-    parser.add_argument("--execution-prerequisites", type=Path, required=True)
+    parser.add_argument(
+        "--evidence-route",
+        choices=["exhaustiveGold", "probabilityAudit"],
+        default="exhaustiveGold",
+    )
+    parser.add_argument("--corpus-manifest", type=Path)
+    parser.add_argument("--holdout-manifest", type=Path)
+    parser.add_argument("--gold-manifest", type=Path, action="append")
+    parser.add_argument("--analysis-rules", type=Path)
+    parser.add_argument("--endpoint-registry", type=Path)
+    parser.add_argument("--sampling-amendment", type=Path)
+    parser.add_argument("--execution-prerequisites", type=Path)
+    parser.add_argument("--phase", choices=["preOutput", "labelOutputSeal"], default="preOutput")
+    parser.add_argument(
+        "--purpose",
+        choices=["developmentLimitedAudit", "confirmatoryReleaseEvaluation"],
+        default="developmentLimitedAudit",
+    )
+    parser.add_argument("--frame", type=Path)
+    parser.add_argument("--audit-design", type=Path)
+    parser.add_argument("--reference-configuration", type=Path)
+    parser.add_argument("--reservation-inventory", type=Path)
+    parser.add_argument("--authorized-action", action="append", choices=sorted(AUDIT_ACTIONS))
+    parser.add_argument("--pre-output-certificate", type=Path)
+    parser.add_argument("--scheduled-run-manifest", type=Path)
+    parser.add_argument("--human-label-log", type=Path)
+    parser.add_argument("--reference-output", type=Path)
+    parser.add_argument("--archive-manifest", type=Path)
     parser.add_argument(
         "--analysis-code",
         type=Path,
@@ -870,6 +1209,95 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
 
+    repo_root = Path(__file__).resolve().parents[1]
+    if args.evidence_route == "probabilityAudit":
+        required_common = {
+            "--frame": args.frame,
+            "--audit-design": args.audit_design,
+        }
+        missing = [name for name, value in required_common.items() if value is None]
+        if missing:
+            parser.error("probabilityAudit requires " + ", ".join(missing))
+        frame = json.loads(args.frame.read_text(encoding="utf-8"))
+        design = json.loads(args.audit_design.read_text(encoding="utf-8"))
+        if args.phase == "preOutput":
+            required = {
+                "--reference-configuration": args.reference_configuration,
+                "--analysis-rules": args.analysis_rules,
+                "--reservation-inventory": args.reservation_inventory,
+            }
+            if args.purpose == "confirmatoryReleaseEvaluation":
+                required.update({
+                    "--corpus-manifest": args.corpus_manifest,
+                    "--holdout-manifest": args.holdout_manifest,
+                    "--endpoint-registry": args.endpoint_registry,
+                    "--sampling-amendment": args.sampling_amendment,
+                    "--execution-prerequisites": args.execution_prerequisites,
+                    "--analysis-code": args.analysis_code,
+                    "--release-aggregator-code": args.release_aggregator_code,
+                })
+            missing = [name for name, value in required.items() if value is None]
+            if missing or not args.authorized_action:
+                parser.error(
+                    "probabilityAudit preOutput requires "
+                    + ", ".join(missing + (["--authorized-action"] if not args.authorized_action else []))
+                )
+            output = build_probability_audit_preoutput_certificate(
+                repo_root=repo_root,
+                frame=frame,
+                design=design,
+                reference_configuration_path=args.reference_configuration,
+                rules_path=args.analysis_rules,
+                reservation_inventory_path=args.reservation_inventory,
+                purpose=args.purpose,
+                actions=args.authorized_action,
+                corpus_manifest_path=args.corpus_manifest,
+                holdout_manifest_path=args.holdout_manifest,
+                endpoint_registry_path=args.endpoint_registry,
+                sampling_amendment_path=args.sampling_amendment,
+                execution_prerequisites_path=args.execution_prerequisites,
+                analysis_code_path=args.analysis_code,
+                release_aggregator_code_path=args.release_aggregator_code,
+            )
+        else:
+            required = {
+                "--pre-output-certificate": args.pre_output_certificate,
+                "--scheduled-run-manifest": args.scheduled_run_manifest,
+                "--human-label-log": args.human_label_log,
+                "--reference-output": args.reference_output,
+                "--archive-manifest": args.archive_manifest,
+            }
+            missing = [name for name, value in required.items() if value is None]
+            if missing:
+                parser.error("probabilityAudit labelOutputSeal requires " + ", ".join(missing))
+            parent = json.loads(args.pre_output_certificate.read_text(encoding="utf-8"))
+            output = build_probability_audit_label_output_seal(
+                parent=parent,
+                frame=frame,
+                design=design,
+                run_manifest=json.loads(args.scheduled_run_manifest.read_text(encoding="utf-8")),
+                human_log=json.loads(args.human_label_log.read_text(encoding="utf-8")),
+                reference_output=json.loads(args.reference_output.read_text(encoding="utf-8")),
+                archive_manifest_path=args.archive_manifest,
+            )
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"wrote probability-audit {args.phase} certificate: {args.output}")
+        return 0
+
+    legacy_required = {
+        "--corpus-manifest": args.corpus_manifest,
+        "--holdout-manifest": args.holdout_manifest,
+        "--gold-manifest": args.gold_manifest,
+        "--analysis-rules": args.analysis_rules,
+        "--endpoint-registry": args.endpoint_registry,
+        "--sampling-amendment": args.sampling_amendment,
+        "--execution-prerequisites": args.execution_prerequisites,
+    }
+    missing = [name for name, value in legacy_required.items() if not value]
+    if missing:
+        parser.error("exhaustiveGold requires " + ", ".join(missing))
+
     corpus = json.loads(args.corpus_manifest.read_text(encoding="utf-8"))
     holdout = json.loads(args.holdout_manifest.read_text(encoding="utf-8"))
     gold_entries = [
@@ -882,22 +1310,16 @@ def main() -> int:
     execution_prerequisites = json.loads(
         args.execution_prerequisites.read_text(encoding="utf-8")
     )
-    repo_root = Path(__file__).resolve().parents[1]
-    require_frozen_rules(rules)
-    require_frozen_endpoint_registry(endpoint_registry)
-    if endpoint_registry.get("protocolVersion") != corpus.get("protocolVersion"):
-        raise ValueError("endpoint registry targets a different protocol")
-    if sampling_amendment.get("status") != "frozen":
-        raise ValueError("sampling/protocol amendment is not frozen")
-    if sampling_amendment.get("confirmatoryExecutionAuthorized") is not True:
-        raise ValueError("sampling/protocol amendment does not authorize confirmatory execution")
-    if sampling_amendment.get("protocolVersion") != corpus.get("protocolVersion"):
-        raise ValueError("sampling/protocol amendment targets a different protocol")
-    prerequisite_hashes = require_frozen_execution_prerequisites(
-        execution_prerequisites,
-        repo_root,
-        corpus.get("protocolVersion"),
+    validated_release = validate_confirmatory_release_prerequisites(
+        repo_root=repo_root,
+        corpus=corpus,
+        holdout=holdout,
+        rules=rules,
+        endpoint_registry=endpoint_registry,
+        sampling_amendment=sampling_amendment,
+        execution_prerequisites=execution_prerequisites,
     )
+    prerequisite_hashes = validated_release["prerequisiteHashes"]
 
     gold_by_panel: dict[str, tuple[Path, dict]] = {}
     for path, gold in gold_entries:
@@ -913,47 +1335,13 @@ def main() -> int:
         if gold.get("annotationProtocolVersion") != "independent-double-annotation-v1":
             raise ValueError(f"{path}: confirmatory gold is missing the frozen double-annotation protocol")
         gold_by_panel[panel] = (path, gold)
-    required_panels = {"ordinaryOccurrence", "representative"}
+    required_panels = validated_release["requiredPanels"]
     if set(gold_by_panel) != required_panels:
         missing = ", ".join(sorted(required_panels - set(gold_by_panel)))
         raise ValueError(f"confirmatory freeze requires both scoring panels; missing: {missing}")
 
-    if holdout.get("checkpoints") != corpus.get("checkpoints"):
-        raise ValueError("holdout checkpoint provenance differs from corpus")
-    expected_sampling_policies = {
-        panel: corpus.get("samplingPolicies", {}).get(panel)
-        for panel in sorted(required_panels)
-    }
-    if any(not isinstance(value, str) or not value for value in expected_sampling_policies.values()):
-        raise ValueError("corpus manifest is missing one or more confirmatory sampling policies")
-    if holdout.get("samplingPolicies") != expected_sampling_policies:
-        raise ValueError("holdout sampling policies differ from the frozen corpus policies")
-    amended_policies = {
-        panel: sampling_amendment.get("panels", {}).get(panel, {}).get("policyVersion")
-        for panel in required_panels
-    }
-    if amended_policies != expected_sampling_policies:
-        raise ValueError("sampling/protocol amendment policies differ from the corpus policies")
-
-    corpus_confirmatory = {
-        row["documentID"]: row["sourceSHA256"]
-        for row in corpus.get("documents", [])
-        if row.get("dataRole") == "confirmatory"
-    }
-    holdout_documents = {
-        row["documentID"]: row["sourceSHA256"] for row in holdout.get("documents", [])
-    }
-    if holdout_documents != corpus_confirmatory:
-        raise ValueError("holdout document set differs from the frozen confirmatory corpus")
-    confirmatory_rows = [
-        row for row in corpus.get("documents", []) if row.get("dataRole") == "confirmatory"
-    ]
-    if any(
-        not isinstance(row.get("dependencyGroupID"), str)
-        or not row["dependencyGroupID"].strip()
-        for row in confirmatory_rows
-    ):
-        raise ValueError("confirmatory corpus has documents without dependencyGroupID")
+    expected_sampling_policies = validated_release["expectedSamplingPolicies"]
+    corpus_confirmatory = validated_release["corpusConfirmatory"]
     for panel, (_, gold) in gold_by_panel.items():
         expected_policy = expected_sampling_policies[panel]
         gold_documents = {
