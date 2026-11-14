@@ -270,6 +270,103 @@ def _transition_diagnostics(frame: dict, design: dict, reference: dict, predicti
     return results
 
 
+def _unique_to_absent_diagnostics(
+    frame: dict, design: dict, manifest: dict, predictions: dict
+) -> dict:
+    """Join A→B losses to B's emitted state without treating it as a cause or gold."""
+    population = {row["itemID"]: row for row in design["population"]}
+    documents = {doc["documentID"]: doc for doc in frame["documents"]}
+    lost_ids = {
+        item_id for item_id, modes in predictions.items()
+        if modes["A-requested"]["status"] == "unique"
+        and modes["B-requested"]["status"] == "absent"
+    }
+    dimensions = {
+        name: defaultdict(list) for name in (
+            "resolutionState", "assessmentIdentityPolicy", "providerObservation",
+            "recordMultiplicity", "language", "sourceFormat", "workFamily", "document",
+            "statePolicyProvider",
+        )
+    }
+    counted = set()
+    for run in manifest["runs"]:
+        if run["mode"] != "B-requested" or run["status"] != "validOutput":
+            continue
+        document = documents[run["documentID"]]
+        if document["disposition"] != "eligible":
+            continue
+        source = Path(run["outputPath"])
+        if hashlib.sha256(source.read_bytes()).hexdigest() != run["outputSHA256"]:
+            raise ValueError("unique-to-absent output checksum mismatch")
+        export = json.loads(source.read_text(encoding="utf-8"))
+        if (export.get("sourceSHA256") != document["sourceSHA256"]
+                or export.get("sampledTextSHA256") != document["sampledTextSHA256"]):
+            raise ValueError("unique-to-absent output belongs to a different document")
+        records = export.get("records")
+        if not isinstance(records, list):
+            raise ValueError("unique-to-absent output lacks an occurrence inventory")
+        by_range = defaultdict(list)
+        for record in records:
+            if not isinstance(record, dict):
+                raise ValueError("invalid unique-to-absent occurrence record")
+            by_range[(record.get("sampledUnitIndex"), record.get("utf16Location"),
+                      record.get("utf16Length"))].append(record)
+        for occurrence in document["occurrences"]:
+            item_id = occurrence["itemID"]
+            if item_id not in lost_ids:
+                continue
+            key = (occurrence["sampledUnitIndex"], occurrence["utf16Location"],
+                   occurrence["utf16Length"])
+            matched = by_range.get(key, [])
+            if any(record.get("surface") != occurrence["surface"] or
+                   record.get("finalLexicalKey") for record in matched):
+                raise ValueError("unique-to-absent records disagree with matched absence")
+            if len(matched) == 1:
+                record = matched[0]
+                state = record.get("resolutionState") or "notEmitted"
+                policy = record.get("assessmentIdentityPolicy") or "notEmitted"
+                providers = record.get("providers")
+                if not isinstance(providers, list) or any(
+                    not isinstance(provider, str) for provider in providers
+                ):
+                    raise ValueError("invalid unique-to-absent provider evidence")
+                provider_observation = "+".join(sorted(set(providers))) or "noneObserved"
+            else:
+                state = "noRecord" if not matched else "multipleRecords"
+                policy = state
+                provider_observation = "notAttributable"
+            attributes = {
+                "resolutionState": state,
+                "assessmentIdentityPolicy": policy,
+                "providerObservation": provider_observation,
+                "recordMultiplicity": "zero" if not matched else "one" if len(matched) == 1 else "multiple",
+                "language": population[item_id]["language"],
+                "sourceFormat": document["sourceFormat"],
+                "workFamily": document["workFamilyID"],
+                "document": document["documentID"],
+                "statePolicyProvider": f"{state}|{policy}|{provider_observation}",
+            }
+            for name, value in attributes.items():
+                dimensions[name][value].append(item_id)
+            counted.add(item_id)
+    if counted != lost_ids:
+        raise ValueError("unique-to-absent loss inventory does not cover eligible outputs")
+    return {
+        "transition": "A-requested->B-requested",
+        "status": "machineObservationOnly",
+        "total": _mass_summary(sorted(lost_ids), population),
+        "breakdowns": {
+            name: {
+                label: _mass_summary(ids, population) for label, ids in sorted(groups.items())
+            }
+            for name, groups in dimensions.items()
+        },
+        "providerAvailabilityEstablished": False,
+        "causalReasonEstablished": False,
+        "authorDependencyGroupsEstablished": False,
+    }
+
+
 def _abstention_diagnostics(frame: dict, design: dict, predictions: dict) -> dict:
     population = {row["itemID"]: row for row in design["population"]}
     docs = {doc["documentID"]: doc for doc in frame["documents"]}
@@ -433,6 +530,7 @@ def build_feasibility_report(
     milestone = build_report(frame, design, reference, manifest, certificate)
     predictions = _load_predictions(frame, manifest)
     transitions = _transition_diagnostics(frame, design, reference, predictions)
+    loss_attribution = _unique_to_absent_diagnostics(frame, design, manifest, predictions)
     abstentions = _abstention_diagnostics(frame, design, predictions)
     event_support = _split_event_diagnostics(frame, manifest)
     precision = precision_preflight(frame, design)
@@ -453,6 +551,7 @@ def build_feasibility_report(
         "preOutputCertificateSHA256": milestone["preOutputCertificateSHA256"],
         "developmentAutomatedMilestoneSHA256": milestone["developmentAutomatedMilestoneSHA256"],
         "transitions": transitions,
+        "uniqueToAbsentExportObservations": loss_attribution,
         "abstentions": abstentions,
         "splitEventSupport": event_support,
         "perfectZeroResidualPreflight": precision,
@@ -474,6 +573,7 @@ def build_feasibility_report(
         "limitations": [
             "Fixed development ordinary-occurrence frame; no confirmatory sources were inspected.",
             "Machine transition and split-event counts are not human-validated accuracy or safety results.",
+            "Emitted B state and provider observations do not establish why an A assignment disappeared.",
             "Split events arise from scheduled exports; their membership and evaluability await human review.",
             "Synthetic feasibility scenarios use invented numeric correctness, never machine references as gold.",
             "The outcome difference is right minus left; alignment groupings describe machine coverage only.",

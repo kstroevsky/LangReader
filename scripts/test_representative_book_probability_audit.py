@@ -36,6 +36,7 @@ from build_representative_book_development_feasibility import (
     _split_event_diagnostics,
     _synthetic_precision,
     _transition_diagnostics,
+    _unique_to_absent_diagnostics,
     _weighted_bounds,
 )
 from build_representative_book_reference import (
@@ -445,6 +446,64 @@ def test_development_feasibility_diagnostics() -> None:
     )
     assert unavailable_bounds["rightMinusLeftPooledBounds"] is None
     assert unavailable_bounds["unavailableOccurrences"] == 1
+
+    with tempfile.TemporaryDirectory() as temporary:
+        loss_predictions = {
+            item_id: {mode: absent.copy() for mode in MODES} for item_id in ids
+        }
+        docs = frame["documents"][:2]
+        selected = [doc["occurrences"][0] for doc in docs]
+        for item in selected:
+            loss_predictions[item["itemID"]]["A-requested"] = unique_a
+            loss_predictions[item["itemID"]]["B-requested"] = absent
+        runs = []
+        for index, doc in enumerate(docs):
+            occurrence = selected[index]
+            record = {
+                field: occurrence[field] for field in (
+                    "sampledUnitIndex", "utf16Location", "utf16Length", "surface"
+                )
+            }
+            record.update(
+                finalLexicalKey=None, resolutionState="unresolved",
+                assessmentIdentityPolicy="directEvidenceOnly", providers=["appleNaturalLanguage"],
+            )
+            output = Path(temporary) / f"{doc['documentID']}.json"
+            export = {
+                "sourceSHA256": doc["sourceSHA256"],
+                "sampledTextSHA256": doc["sampledTextSHA256"],
+                "records": [record] if index == 0 else [],
+            }
+            output.write_text(json.dumps(export), encoding="utf-8")
+            runs.append({
+                "mode": "B-requested", "status": "validOutput",
+                "documentID": doc["documentID"], "outputPath": str(output),
+                "outputSHA256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            })
+        loss_manifest = {"runs": runs}
+        loss = _unique_to_absent_diagnostics(frame, design, loss_manifest, loss_predictions)
+        assert loss["total"]["occurrenceCount"] == 2
+        assert loss["breakdowns"]["resolutionState"]["unresolved"]["occurrenceCount"] == 1
+        assert loss["breakdowns"]["resolutionState"]["noRecord"]["occurrenceCount"] == 1
+        assert loss["breakdowns"]["providerObservation"]["appleNaturalLanguage"][
+            "occurrenceCount"
+        ] == 1
+        assert len(loss["breakdowns"]["document"]) == 2
+        assert loss["causalReasonEstablished"] is False
+        bad_manifest = copy.deepcopy(loss_manifest)
+        bad_manifest["runs"][0]["outputSHA256"] = "0" * 64
+        expect_error(
+            lambda: _unique_to_absent_diagnostics(frame, design, bad_manifest, loss_predictions),
+            "checksum mismatch",
+        )
+        bad_predictions = copy.deepcopy(loss_predictions)
+        bad_predictions[frame["documents"][2]["occurrences"][1]["itemID"]][
+            "A-requested"
+        ] = unique_a
+        expect_error(
+            lambda: _unique_to_absent_diagnostics(frame, design, loss_manifest, bad_predictions),
+            "loss inventory does not cover eligible outputs",
+        )
 
     next(
         item for document in reference["documents"] for item in document["items"]
