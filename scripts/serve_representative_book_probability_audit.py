@@ -40,26 +40,174 @@ HTML = """<!doctype html>
 <style>
 body{font:16px system-ui,sans-serif;max-width:860px;margin:32px auto;padding:0 20px;line-height:1.5}
 .token{font-size:28px;font-weight:700}.context{white-space:pre-wrap;padding:16px;background:#f4f4f4;border-radius:8px}
+.context mark{background:#ffe28a;border-radius:2px;padding:0 2px}
 label{display:block;margin:12px 0}input,select,button{font:inherit;padding:8px}button{margin:8px 8px 0 0}
-#status{margin:16px 0;font-weight:600}.muted{opacity:.7}
+#status{margin:16px 0;font-weight:600}#progress{margin:8px 0}.muted{opacity:.7}
+fieldset{margin:12px 0;padding:12px;border:1px solid #aaa;border-radius:8px}
+fieldset label{display:inline-block;margin-right:16px}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #416aa1}
 </style>
 <h1>Representative-book blind review</h1>
-<div id="status">Enter reviewer information in the URL: ?reviewer=ID&amp;queue=diagnostic|probability|adjudication&amp;pass=first|second</div>
+<details id="tutorial">
+  <summary>Instructions and calibration</summary>
+  <p>Register your reviewer ID and declared language competence. Read the coarse POS ontology before acknowledging it. Start with diagnostic calibration items, using the context and target token to assign lemma and POS without machine suggestions.</p>
+  <p>Coarse POS options are noun (including proper names), verb (including auxiliaries), adjective, adverb, pronoun, determiner, preposition, conjunction, interjection, particle, and other (eligible tokens outside those categories). Choose the token's grammatical function in context. Use cannot judge when uncertain and give a reason.</p>
+  <p>After an authorized operator compares diagnostic responses with the private known-reference key, they record the qualification with the server's <code>--qualify-reviewer</code> options. Only a recorded passing qualification permits probability or adjudication work in that language. Independent second review begins after the first-pass roster is sealed.</p>
+  <p>Use Alt+Enter to approve, Alt+I for an invalid token, Alt+J for cannot judge, and Escape to pause. Pausing, leaving the page, or hiding the tab stops timing. Returning to the tab requires an explicit Resume.</p>
+</details>
+<section id="setup">
+  <label>Reviewer ID <input id="reviewer" autocomplete="off" required></label>
+  <fieldset><legend>Declared language competence</legend>
+    <label><input type="checkbox" id="en"> English</label>
+    <label><input type="checkbox" id="de"> German</label>
+    <label><input type="checkbox" id="ontology"> I have read the coarse POS ontology</label>
+  </fieldset>
+  <button id="register">Register reviewer</button>
+  <label>Queue <select id="queue"><option value="diagnostic">Diagnostic calibration</option><option value="probability">Probability review</option><option value="adjudication">Adjudication</option></select></label>
+  <label>Pass <select id="pass"><option value="first">First</option><option value="second">Independent second</option></select></label>
+</section>
+<div id="status" role="status" aria-live="polite">Register or enter your existing reviewer ID to begin.</div>
+<div id="progress" class="muted" aria-live="polite"></div>
+<button id="resume">Start / Resume review</button><button id="pause" hidden>Pause review (Esc)</button>
 <main hidden>
   <div class="muted" id="meta"></div><div class="muted" id="prior"></div><div class="token" id="surface"></div><div class="context" id="context"></div>
   <label>Lemma / base form <input id="lemma" autocomplete="off"></label>
   <label>Coarse POS <select id="pos"></select></label>
   <label>Reason (required for invalid/cannot judge) <input id="reason" autocomplete="off"></label>
-  <button data-action="approve">Approve lemma/POS</button><button data-action="invalid">Invalid token/source</button>
-  <button data-action="cannotJudge">Cannot judge</button><button id="pause">Pause</button>
+  <button data-action="approve">Approve lemma/POS (Alt+Enter)</button><button data-action="invalid">Invalid token/source (Alt+I)</button>
+  <button data-action="cannotJudge">Cannot judge (Alt+J)</button>
 </main>
 <script>
-const qs=new URLSearchParams(location.search), reviewer=qs.get('reviewer'), queue=qs.get('queue')||'probability', passName=qs.get('pass')||'first';
-let item=null; const status=document.querySelector('#status'), main=document.querySelector('main');
-async function api(path, body){const r=await fetch(path,{method:body?'POST':'GET',headers:{'content-type':'application/json'},body:body?JSON.stringify(body):undefined});const j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j}
-async function load(){if(!reviewer)return; try{await api('/api/session',{reviewerID:reviewer,action:'start'});const path=queue==='adjudication'?`/api/adjudication-next?reviewer=${encodeURIComponent(reviewer)}`:`/api/next?reviewer=${encodeURIComponent(reviewer)}&queue=${queue}&pass=${passName}`;const j=await api(path);status.textContent=j.statusMessage;item=j.item||null;if(!item){main.hidden=true;return}main.hidden=false;document.querySelector('#meta').textContent=`${item.language.toUpperCase()} · ${queue==='adjudication'?'adjudication':passName+' pass'}`;document.querySelector('#prior').textContent=j.firstAnswer?`First: ${JSON.stringify(j.firstAnswer)} · Second: ${JSON.stringify(j.secondAnswer)}`:'';document.querySelector('#surface').textContent=item.surface;document.querySelector('#context').textContent=item.context;const pos=document.querySelector('#pos');pos.innerHTML='<option value="">Select…</option>'+j.allowedPOS.map(x=>`<option>${x}</option>`).join('');}catch(e){status.textContent=e.message;main.hidden=true}}
-async function submit(action){if(!item)return;try{const body={reviewerID:reviewer,itemID:item.itemID,action,lemma:document.querySelector('#lemma').value,pos:document.querySelector('#pos').value,reason:document.querySelector('#reason').value};if(queue==='adjudication'){await api('/api/adjudicate',body)}else{await api('/api/submit',{...body,queue,pass:passName})}document.querySelector('#lemma').value='';document.querySelector('#pos').value='';document.querySelector('#reason').value='';await load()}catch(e){status.textContent=e.message}}
-document.querySelectorAll('button[data-action]').forEach(b=>b.onclick=()=>submit(b.dataset.action));document.querySelector('#pause').onclick=async()=>{await api('/api/session',{reviewerID:reviewer,action:'pause'});status.textContent='Paused';main.hidden=true};document.addEventListener('visibilitychange',()=>{if(!reviewer)return;api('/api/session',{reviewerID:reviewer,action:document.hidden?'pause':'start'}).catch(()=>{})});load();
+const qs=new URLSearchParams(location.search);
+const field=id=>document.getElementById(id);
+const main=document.querySelector('main');
+const status=field('status');
+field('reviewer').value=qs.get('reviewer')||'';
+field('queue').value=['diagnostic','probability','adjudication'].includes(qs.get('queue'))?qs.get('queue'):'probability';
+field('pass').value=qs.get('pass')==='second'?'second':'first';
+let phase='paused',item=null,reviewer='',queue='',passName='',operations=Promise.resolve();
+
+async function api(path,body){
+  const response=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'});
+  const value=await response.json();
+  if(!response.ok)throw new Error(value.error||response.statusText);
+  return value;
+}
+function render(){
+  const active=phase==='active';
+  main.hidden=!active||!item;
+  field('setup').hidden=active;
+  field('resume').hidden=active;
+  field('pause').hidden=!active;
+  field('resume').disabled=phase==='loading';
+}
+function schedule(operation){
+  operations=operations.then(operation,operation).catch(async error=>{
+    await stopReview(error.message);
+  });
+}
+function highlight(context,surface){
+  const target=field('context');
+  target.replaceChildren();
+  const first=context.indexOf(surface);
+  if(!surface||first<0||context.indexOf(surface,first+surface.length)!==-1){
+    target.textContent=context;
+    target.setAttribute('aria-label','Context. Target token shown above.');
+    return;
+  }
+  target.removeAttribute('aria-label');
+  const mark=document.createElement('mark');
+  mark.textContent=surface;
+  target.append(document.createTextNode(context.slice(0,first)),mark,document.createTextNode(context.slice(first+surface.length)));
+}
+function showItem(result){
+  item=result.item;
+  status.textContent=result.statusMessage;
+  const progress=result.progress;
+  field('progress').textContent=progress?`${progress.completed} of ${progress.total} completed · ${progress.remaining} remaining`:'';
+  if(!item)return;
+  field('meta').textContent=`${item.language.toUpperCase()} · ${queue==='adjudication'?'adjudication':passName+' pass'}`;
+  field('prior').textContent=result.firstAnswer?`First: ${JSON.stringify(result.firstAnswer)} · Second: ${JSON.stringify(result.secondAnswer)}`:'';
+  field('surface').textContent=item.surface;
+  highlight(item.context,item.surface);
+  const pos=field('pos');
+  pos.replaceChildren(new Option('Select…',''),...result.allowedPOS.map(value=>new Option(value,value)));
+}
+function nextPath(){
+  const id=encodeURIComponent(reviewer);
+  return queue==='adjudication'?`/api/adjudication-next?reviewer=${id}`:`/api/next?reviewer=${id}&queue=${queue}&pass=${passName}`;
+}
+async function stopReview(message){
+  phase='paused';item=null;render();
+  try{
+    if(reviewer)await api('/api/session',{reviewerID:reviewer,action:'pause'});
+  }catch(error){message=`${message} · Unable to pause timer: ${error.message}`;}
+  status.textContent=message;
+}
+async function resume(){
+  if(phase==='active'||phase==='loading'||document.hidden)return;
+  reviewer=field('reviewer').value.trim();
+  queue=field('queue').value;
+  passName=queue==='diagnostic'?'first':field('pass').value;
+  if(!reviewer){status.textContent='Enter your reviewer ID first.';return;}
+  phase='loading';render();
+  const result=await api(nextPath());
+  showItem(result);
+  if(!item){await stopReview(result.statusMessage);return;}
+  if(document.hidden){await stopReview('Tab hidden. Select Resume when you return.');return;}
+  await api('/api/session',{reviewerID:reviewer,action:'start'});
+  if(document.hidden){await stopReview('Tab hidden. Select Resume when you return.');return;}
+  phase='active';render();
+  const url=new URL(location.href);
+  url.searchParams.set('reviewer',reviewer);
+  url.searchParams.set('queue',queue);
+  url.searchParams.set('pass',passName);
+  history.replaceState(null,'',url);
+  field('lemma').focus();
+}
+async function submit(action){
+  if(phase!=='active'||!item||document.hidden)return;
+  phase='loading';render();
+  const body={reviewerID:reviewer,itemID:item.itemID,action,lemma:field('lemma').value,pos:field('pos').value,reason:field('reason').value};
+  if(queue==='adjudication')await api('/api/adjudicate',body);
+  else await api('/api/submit',{...body,queue,pass:passName});
+  item=null;
+  field('lemma').value='';field('reason').value='';field('pos').value='';
+  const result=await api(nextPath());
+  showItem(result);
+  if(!item||document.hidden){await stopReview(document.hidden?'Tab hidden. Select Resume when you return.':result.statusMessage);return;}
+  phase='active';render();field('lemma').focus();
+}
+function queueSubmission(action){
+  const selectedItem=item?.itemID;
+  schedule(()=>selectedItem===item?.itemID?submit(action):undefined);
+}
+field('register').onclick=()=>schedule(async()=>{
+  const id=field('reviewer').value.trim();
+  const languages=['en','de'].filter(language=>field(language).checked);
+  const result=await api('/api/reviewer',{reviewerID:id,languages,ontologyAcknowledged:field('ontology').checked});
+  status.textContent=`Reviewer ${result.reviewerID} registered. Begin diagnostic calibration or select your qualified queue.`;
+});
+field('resume').onclick=()=>schedule(resume);
+field('pause').onclick=()=>schedule(()=>stopReview('Paused. Select Resume to continue.'));
+document.querySelectorAll('button[data-action]').forEach(button=>button.onclick=()=>queueSubmission(button.dataset.action));
+document.addEventListener('keydown',event=>{
+  if(phase!=='active')return;
+  let action=null;
+  if(event.key==='Escape')action='pause';
+  if(event.altKey&&!event.ctrlKey&&!event.metaKey){
+    if(event.key==='Enter')action='approve';
+    if(event.key.toLowerCase()==='i')action='invalid';
+    if(event.key.toLowerCase()==='j')action='cannotJudge';
+  }
+  if(action){event.preventDefault();if(action==='pause')schedule(()=>stopReview('Paused. Select Resume to continue.'));else queueSubmission(action);}
+});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&reviewer){phase='paused';render();schedule(()=>stopReview('Tab hidden. Select Resume when you return.'));}
+});
+window.addEventListener('pagehide',()=>{
+  if(reviewer)navigator.sendBeacon('/api/session',new Blob([JSON.stringify({reviewerID:reviewer,action:'pause'})],{type:'application/json'}));
+});
+render();
 </script>"""
 
 
@@ -855,6 +1003,63 @@ def next_adjudication_item(
     return None, None, None, "No eligible unresolved disagreement for this reviewer."
 
 
+def review_progress(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
+                    *, queue: str, review_pass: str) -> dict:
+    """Report recorded work in the selected reviewer-visible queue."""
+    reviewer = next((row for row in read_jsonl(state_dir / "reviewers.jsonl")
+                     if row["reviewerID"] == reviewer_id), None)
+    if reviewer is None:
+        raise ValueError("register reviewer before starting review")
+    index = item_index(frame)
+    submissions = read_jsonl(state_dir / "submissions.jsonl")
+    qualified = {
+        language for language in reviewer["languages"]
+        if reviewer_is_qualified(
+            state_dir, reviewer_id, language,
+            frame_sha256=frame["frameSHA256"],
+            audit_design_sha256=design["auditDesignSHA256"],
+        )
+    }
+    roster_path = state_dir / "first-pass-roster-seal.json"
+    roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
+    if queue == "diagnostic":
+        candidates = [item_id for item_id in design["diagnosticIDs"]
+                      if index[item_id][0]["language"] in reviewer["languages"]]
+        completed = {row["itemID"] for row in submissions
+                     if row.get("queue") == "diagnostic" and row["reviewerID"] == reviewer_id}
+        evidence = imported_calibration(state_dir)
+        if evidence is not None:
+            completed.update(row["itemID"] for row in evidence["sourceHumanLabelLog"]["entries"]
+                             if row["queue"] == "diagnostic" and row["reviewerID"] == reviewer_id)
+    elif queue == "probability":
+        if review_pass == "second":
+            first_reviewers = {row["itemID"]: row["reviewerID"] for row in submissions
+                               if row.get("queue") == "probability" and row["pass"] == "first"}
+            candidates = [item_id for item_id in roster["secondReviewItemIDs"]
+                          if index[item_id][0]["language"] in qualified
+                          and first_reviewers.get(item_id) != reviewer_id] if roster else []
+        else:
+            candidates = [item_id for item_id in design["reviewOrder"]
+                          if index[item_id][0]["language"] in qualified]
+        completed = {row["itemID"] for row in submissions
+                     if row.get("queue") == "probability" and row["pass"] == review_pass}
+    elif queue == "adjudication":
+        first = {row["itemID"]: row for row in submissions
+                 if row.get("queue") == "probability" and row["pass"] == "first"}
+        second = {row["itemID"]: row for row in submissions
+                  if row.get("queue") == "probability" and row["pass"] == "second"}
+        candidates = [item_id for item_id in roster["secondReviewItemIDs"]
+                      if item_id in first and item_id in second
+                      and index[item_id][0]["language"] in qualified
+                      and human_response_key(first[item_id]) != human_response_key(second[item_id])] if roster else []
+        completed = {row["itemID"] for row in read_jsonl(state_dir / "adjudications.jsonl")}
+    else:
+        raise ValueError("unknown review queue")
+    done = len(set(candidates) & completed)
+    total = len(candidates)
+    return {"completed": done, "total": total, "remaining": total - done}
+
+
 def validate_adjudication(frame: dict, design: dict, state_dir: Path, value: dict) -> dict:
     reviewer_id = value.get("reviewerID")
     item_id = value.get("itemID")
@@ -1030,7 +1235,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 review_pass = query.get("pass", ["first"])[0]
                 with state_transaction(self.state_dir):
                     item, message = next_item(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
-                self._json(200, {"item": item, "statusMessage": message, "allowedPOS": sorted(VALID_POS)}); return
+                    progress = review_progress(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
+                self._json(200, {"item": item, "statusMessage": message, "allowedPOS": sorted(VALID_POS), "progress": progress}); return
             if parsed.path == "/api/adjudication-next":
                 query = parse_qs(parsed.query)
                 reviewer = query.get("reviewer", [""])[0]
@@ -1038,12 +1244,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     item, first, second, message = next_adjudication_item(
                         self.frame, self.design, self.state_dir, reviewer
                     )
+                    progress = review_progress(self.frame, self.design, self.state_dir, reviewer, queue="adjudication", review_pass="first")
                 self._json(200, {
                     "item": item,
                     "firstAnswer": first,
                     "secondAnswer": second,
                     "statusMessage": message,
                     "allowedPOS": sorted(VALID_POS),
+                    "progress": progress,
                 }); return
             self._json(404, {"error": "not found"})
         except Exception as error:

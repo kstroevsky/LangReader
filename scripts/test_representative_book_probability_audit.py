@@ -78,6 +78,7 @@ from serve_representative_book_probability_audit import (
     record_reviewer_qualification,
     record_timer_event,
     register_reviewer,
+    review_progress,
     save_adjudication,
     save_submission,
     seal_first_pass,
@@ -1177,6 +1178,112 @@ def test_diagnostic_judgment_ceiling_and_cli() -> None:
         )
 
 
+def test_review_progress() -> None:
+    frame = make_frame()
+    diagnostics = [
+        next(item["itemID"] for doc in frame["documents"]
+             if doc["language"] == language for item in doc["occurrences"])
+        for language in ("en", "de")
+    ]
+    design = make_design(
+        frame, seed="review-progress", quotas={"en": 2, "de": 2},
+        diagnostic_ids=diagnostics, forecast_seconds_per_judgment=1,
+        adjudication_reserve_seconds=0,
+    )
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        register_reviewer(state, "progress-reviewer", ["en"], True)
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="diagnostic", review_pass="first") == {
+            "completed": 0, "total": 1, "remaining": 1,
+        }
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="probability", review_pass="first") == {
+            "completed": 0, "total": 0, "remaining": 0,
+        }
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="probability", review_pass="second") == {
+            "completed": 0, "total": 0, "remaining": 0,
+        }
+        record_timer_event(state, design, "progress-reviewer", "start")
+        save_submission(frame, design, state, {
+            "reviewerID": "progress-reviewer", "itemID": diagnostics[0],
+            "queue": "diagnostic", "pass": "first", "action": "approve",
+            "lemma": "word0", "pos": "noun",
+        })
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="diagnostic", review_pass="first") == {
+            "completed": 1, "total": 1, "remaining": 0,
+        }
+        record_reviewer_qualification(
+            frame, design, state, reviewer_id="progress-reviewer", language="en",
+            calibration_item_ids=[diagnostics[0]],
+            calibration_result="passedKnownReferenceCalibration",
+            calibration_reference_sha256="b" * 64, limitations=[],
+        )
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="probability", review_pass="first") == {
+            "completed": 0, "total": 2, "remaining": 2,
+        }
+        first, _ = next_item(frame, design, state, "progress-reviewer",
+                             queue="probability", review_pass="first")
+        save_submission(frame, design, state, {
+            "reviewerID": "progress-reviewer", "itemID": first["itemID"],
+            "queue": "probability", "pass": "first", "action": "cannotJudge",
+            "reason": "Synthetic uncertainty",
+        })
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="probability", review_pass="first") == {
+            "completed": 1, "total": 2, "remaining": 1,
+        }
+        register_reviewer(state, "progress-second", ["en"], True)
+        register_reviewer(state, "progress-adjudicator", ["en"], True)
+        for reviewer_id in ("progress-second", "progress-adjudicator"):
+            record_timer_event(state, design, reviewer_id, "start")
+            save_submission(frame, design, state, {
+                "reviewerID": reviewer_id, "itemID": diagnostics[0],
+                "queue": "diagnostic", "pass": "first", "action": "approve",
+                "lemma": "word0", "pos": "noun",
+            })
+            record_reviewer_qualification(
+                frame, design, state, reviewer_id=reviewer_id, language="en",
+                calibration_item_ids=[diagnostics[0]],
+                calibration_result="passedKnownReferenceCalibration",
+                calibration_reference_sha256="b" * 64, limitations=[],
+            )
+        seal_first_pass(design, state)
+        assert review_progress(frame, design, state, "progress-reviewer",
+                               queue="probability", review_pass="second") == {
+            "completed": 0, "total": 0, "remaining": 0,
+        }
+        assert review_progress(frame, design, state, "progress-second",
+                               queue="probability", review_pass="second") == {
+            "completed": 0, "total": 1, "remaining": 1,
+        }
+        save_submission(frame, design, state, {
+            "reviewerID": "progress-second", "itemID": first["itemID"],
+            "queue": "probability", "pass": "second", "action": "approve",
+            "lemma": "word0", "pos": "noun",
+        })
+        assert review_progress(frame, design, state, "progress-second",
+                               queue="probability", review_pass="second") == {
+            "completed": 1, "total": 1, "remaining": 0,
+        }
+        assert review_progress(frame, design, state, "progress-adjudicator",
+                               queue="adjudication", review_pass="first") == {
+            "completed": 0, "total": 1, "remaining": 1,
+        }
+        save_adjudication(frame, design, state, {
+            "reviewerID": "progress-adjudicator", "itemID": first["itemID"],
+            "action": "approve", "lemma": "word0", "pos": "noun",
+            "reason": "Synthetic adjudication",
+        })
+        assert review_progress(frame, design, state, "progress-adjudicator",
+                               queue="adjudication", review_pass="first") == {
+            "completed": 1, "total": 1, "remaining": 0,
+        }
+
+
 def test_calibration_transition_and_integrity() -> None:
     frame = make_frame()
     diagnostics = [
@@ -1843,6 +1950,7 @@ def main() -> int:
     test_scheduled_output_integrity()
     test_concurrent_review_state_transactions()
     test_diagnostic_judgment_ceiling_and_cli()
+    test_review_progress()
     test_calibration_transition_and_integrity()
     test_certificates_and_release_isolation()
     print("representative-book probability-audit tests passed")
