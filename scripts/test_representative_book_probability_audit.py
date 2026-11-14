@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from types import ModuleType, SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
@@ -51,6 +52,7 @@ from build_representative_book_reference import (
     align,
     cached_tokens,
     configuration_record,
+    run_reference,
     stanza_config,
 )
 from freeze_representative_book_experiment import (
@@ -918,6 +920,119 @@ def test_reference_alignment_and_cache() -> None:
         bad = copy.deepcopy(frozen)
         bad["assetProvenance"]["publicGoldOverlapStatus"] = "unknown"
         expect_error(lambda: stanza_config(bad), "overlap status")
+
+
+def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
+    text = "😀 Straße"
+    document = {
+        "documentID": "synthetic-en", "workFamilyID": "synthetic", "language": "en",
+        "dataRole": "development", "panel": "ordinaryOccurrence",
+        "sourceSHA256": "1" * 64, "sourceFormat": "epub",
+        "sampledTextSHA256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v2",
+        "sourceUnitCount": 1, "sampledUnitNumbers": [1],
+        "disposition": "eligible", "occurrences": [], "occurrenceCount": 1,
+    }
+    occurrence = {
+        "sourceUnitNumber": 1, "sampledUnitIndex": 0,
+        "utf16Location": 3, "utf16Length": 6,
+        "surface": "Straße", "context": text,
+        "contextFingerprint": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+    occurrence["itemID"] = identity(occurrence, document)
+    document["occurrences"].append(occurrence)
+    frame = {
+        "schemaVersion": 1, "evidenceRoute": "probabilityAudit", "artifactKind": "sourceFrame",
+        "role": "development", "panel": "ordinaryOccurrence",
+        "sourceManifestSHA256": "a" * 64, "documents": [document],
+        "processingScope": "sampledTextAndIndex", "languageProbeScope": "sampledTextDiagnostic",
+        "identityPolicy": "lowercase-lemma-coarse-pos-v1",
+    }
+    frame["frameSHA256"] = digest(frame)
+
+    stanza_module = ModuleType("stanza")
+    pipeline_module = ModuleType("stanza.pipeline")
+    core_module = ModuleType("stanza.pipeline.core")
+    core_module.DownloadMethod = SimpleNamespace(NONE="none")
+    inferences = []
+
+    def fake_pipeline(**kwargs):
+        assert kwargs["download_method"] == "none"
+        assert kwargs["processors"] == "tokenize,mwt,pos,lemma"
+
+        def infer(input_text):
+            inferences.append(input_text)
+            return SimpleNamespace(sentences=[SimpleNamespace(tokens=[SimpleNamespace(
+                start_char=2, end_char=8, text="Straße",
+                words=[SimpleNamespace(lemma="Straße", upos="NOUN")],
+            )])])
+        return infer
+
+    stanza_module.Pipeline = fake_pipeline
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        model_dir = directory / "models"
+        model_dir.mkdir()
+        model = model_dir / "tokenize.pt"
+        model.write_bytes(b"synthetic model")
+        resources = model_dir / "resources.json"
+        resources.write_bytes(b"synthetic resources")
+        config = {
+            "schemaVersion": 1, "language": "en",
+            "pipeline": ["tokenize", "mwt", "pos", "lemma"],
+            "pipelineVersion": REFERENCE_PIPELINE_VERSION,
+            "contextPolicy": REFERENCE_CONTEXT_POLICY,
+            "normalizationPolicy": REFERENCE_NORMALIZATION_POLICY,
+            "alignmentPolicy": REFERENCE_ALIGNMENT_POLICY,
+            "device": "cpu", "downloadMethod": "none",
+            "resourcesSHA256": hashlib.sha256(resources.read_bytes()).hexdigest(),
+            "modelFilesSHA256": digest({"tokenize.pt": hashlib.sha256(model.read_bytes()).hexdigest()}),
+            "mappingPolicySHA256": digest(UPOS),
+            "modelDirectory": str(model_dir), "package": "synthetic",
+            "stanzaVersion": "synthetic-stanza",
+            "assetProvenance": {
+                "license": "synthetic", "trainingTreebanks": ["synthetic"],
+                "publicGoldOverlapStatus": "notUsedForBookClaims",
+            },
+        }
+        bundle = {
+            "schemaVersion": 2, "panel": "ordinaryOccurrence",
+            "sourceSHA256": document["sourceSHA256"],
+            "sampledTextSHA256": document["sampledTextSHA256"],
+            "languageCode": "en", "documentFormat": "epub", "dataRole": "development",
+            "candidateSelectionPolicyVersion": document["candidateSelectionPolicyVersion"],
+            "sourceUnitCount": 1, "sampledUnitNumbers": [1],
+            "sampledTexts": [text], "containsExtractedProse": True,
+        }
+        bundle_path = directory / "bundle.json"
+        bundle_path.write_text(json.dumps(bundle, ensure_ascii=False))
+        index = {document["documentID"]: str(bundle_path)}
+        cache = directory / "cache"
+
+        with patch.dict(sys.modules, {
+            "stanza": stanza_module,
+            "stanza.pipeline": pipeline_module,
+            "stanza.pipeline.core": core_module,
+        }), patch("build_representative_book_reference.importlib.metadata.version", return_value="synthetic-stanza"):
+            result = run_reference(frame, index, {"en": config}, cache)
+            validate_reference_output(result, frame)
+            assert result["documents"][0]["items"][0]["alignment"] == "exactUnique"
+            assert inferences == [text]
+            assert run_reference(frame, index, {"en": config}, cache) == result
+            assert inferences == [text]  # Cached tokens are reused under the same assets.
+
+            model.write_bytes(b"changed model")
+            expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
+                         "Stanza model content differs")
+            model.write_bytes(b"synthetic model")
+            resources.write_bytes(b"changed resources")
+            expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
+                         "Stanza resources changed")
+            resources.write_bytes(b"synthetic resources")
+            with patch("build_representative_book_reference.importlib.metadata.version", return_value="drift"):
+                expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
+                             "installed Stanza version differs")
+            assert inferences == [text]  # All failures precede cache reuse or inference.
 
 
 def test_exact_binomial_bounds() -> None:
@@ -2522,6 +2637,7 @@ def main() -> int:
     test_independent_probability_enumeration()
     test_development_feasibility_diagnostics()
     test_reference_alignment_and_cache()
+    test_offline_reference_rejects_model_drift_before_reusing_cache()
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
     test_scheduled_output_integrity()
