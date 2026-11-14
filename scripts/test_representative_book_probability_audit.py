@@ -13,6 +13,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
+from unittest.mock import patch
 
 from aggregate_representative_book_release_evidence import aggregate_probability_audit
 from analyze_representative_book_probability_audit import (
@@ -439,6 +440,22 @@ def test_reference_alignment_and_cache() -> None:
         expect_error(
             lambda: cached_tokens(cache, text="A", language="en", config=config, producer=lambda: []),
             "stale or cross-language",
+        )
+        path.unlink()
+        with patch("build_representative_book_reference.os.replace", side_effect=OSError("replacement failed")):
+            try:
+                cached_tokens(cache, text="A", language="en", config=config, producer=lambda: expected)
+            except OSError as error:
+                assert str(error) == "replacement failed"
+            else:
+                raise AssertionError("cache replacement must report a failed atomic write")
+        assert not path.exists()
+        assert not list(cache.glob("*.tmp"))
+        assert cached_tokens(cache, text="A", language="en", config=config, producer=lambda: expected) == expected
+        path.write_text('{"tokens":')
+        expect_error(
+            lambda: cached_tokens(cache, text="A", language="en", config=config, producer=lambda: []),
+            "unreadable or corrupt",
         )
 
         model_dir = cache / "models"

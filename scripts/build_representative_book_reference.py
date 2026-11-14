@@ -6,6 +6,8 @@ import argparse
 import hashlib
 import importlib.metadata
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from representative_book_lexical_identity import canonical_lemma
@@ -154,7 +156,12 @@ def cached_tokens(cache_dir: Path | None, *, text: str, language: str, config: d
     key = reference_cache_key(text, language, config)
     path = cache_dir / f"{key}.json" if cache_dir is not None else None
     if path is not None and path.is_file():
-        value = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError("machine-reference cache entry is unreadable or corrupt") from exc
+        if not isinstance(value, dict):
+            raise ValueError("machine-reference cache entry must be a JSON object")
         expected = {
             "schemaVersion": SCHEMA,
             "artifactKind": "rawMachineReferenceCache",
@@ -188,7 +195,20 @@ def cached_tokens(cache_dir: Path | None, *, text: str, language: str, config: d
             "tokens": tokens,
             "tokensSHA256": digest(tokens),
         }
-        path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=cache_dir,
+                prefix=f".{key}.", suffix=".tmp", delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_path, path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
     return tokens
 
 
