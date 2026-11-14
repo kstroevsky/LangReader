@@ -21,6 +21,7 @@ from analyze_representative_book_probability_audit import (
     _load_predictions,
     binomial_cdf,
     cp_bounds,
+    evaluate,
     joint_region,
     precision_preflight,
     validate_sealed_analysis_inputs,
@@ -1089,6 +1090,152 @@ def test_scheduled_output_integrity() -> None:
             lambda: _load_predictions(frame, seal(malformed)),
             "malformed occurrence",
         )
+
+
+def test_synthetic_binary_proxy_end_to_end() -> None:
+    """Exercise validated export/review inputs through the frozen λ=0 and λ=1 analyzer."""
+    frame = make_frame()
+    diagnostic_ids = [
+        next(doc["occurrences"][0]["itemID"] for doc in frame["documents"] if doc["language"] == lang)
+        for lang in ("en", "de")
+    ]
+    reference = make_reference(frame)
+    for doc in reference["documents"]:
+        for ordinal, item in enumerate(doc["items"]):
+            if doc["documentID"] in {"en-trans", "de-trans"}:
+                item.update(alignment="exactUnique", mappedLemma="alpha", mappedPOS="noun")
+    reference["referenceOutputSHA256"] = digest({
+        field: value for field, value in reference.items() if field != "referenceOutputSHA256"
+    })
+    validate_reference_output(reference, frame)
+
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        exports = {}
+        for doc in frame["documents"]:
+            exports[doc["documentID"]] = {}
+            for mode in MODES:
+                records = []
+                for ordinal, occurrence in enumerate(doc["occurrences"]):
+                    lemma = (
+                        "alpha" if mode == "A-requested" or
+                        (mode == "C-automatic" and ordinal == 1) else "beta"
+                    )
+                    records.append({
+                        "sampledUnitIndex": occurrence["sampledUnitIndex"],
+                        "utf16Location": occurrence["utf16Location"],
+                        "utf16Length": occurrence["utf16Length"],
+                        "surface": occurrence["surface"],
+                        "finalLexicalKey": lexical_key(doc["language"], lemma, "noun"),
+                    })
+                path = directory / f"{doc['documentID']}-{mode}.json"
+                path.write_text(json.dumps({
+                    "sourceSHA256": doc["sourceSHA256"],
+                    "sampledTextSHA256": doc["sampledTextSHA256"],
+                    "records": records,
+                }), encoding="utf-8")
+                exports[doc["documentID"]][mode] = {
+                    "path": str(path), "sha256": file_sha256(path),
+                }
+
+        def synthetic_review_log(design: dict, unknown_id: str | None) -> dict:
+            state = directory / f"state-{design['auditDesignSHA256']}-{unknown_id or 'complete'}"
+            for reviewer in ("first", "second"):
+                register_reviewer(state, reviewer, ["en", "de"], True)
+                record_timer_event(state, design, reviewer, "start")
+                for language, calibration_id in zip(("en", "de"), diagnostic_ids):
+                    item, _ = next_item(
+                        frame, design, state, reviewer, queue="diagnostic", review_pass="first"
+                    )
+                    assert item is not None and item["itemID"] == calibration_id
+                    append_jsonl(state / "submissions.jsonl", validate_submission(
+                        frame, design, state, {
+                            "reviewerID": reviewer, "queue": "diagnostic", "pass": "first",
+                            "itemID": calibration_id, "action": "approve", "lemma": "calibration",
+                            "pos": "noun", "reason": "",
+                        }
+                    ))
+                    record_reviewer_qualification(
+                        frame, design, state, reviewer_id=reviewer, language=language,
+                        calibration_item_ids=[calibration_id],
+                        calibration_result="passedKnownReferenceCalibration",
+                        calibration_reference_sha256=digest(["synthetic-calibration", language]),
+                        limitations=[],
+                    )
+
+            for review_pass, reviewer in (("first", "first"), ("second", "second")):
+                if review_pass == "second":
+                    seal_first_pass(design, state)
+                while True:
+                    item, _ = next_item(
+                        frame, design, state, reviewer,
+                        queue="probability", review_pass=review_pass,
+                    )
+                    if item is None:
+                        break
+                    unknown = item["itemID"] == unknown_id
+                    append_jsonl(state / "submissions.jsonl", validate_submission(
+                        frame, design, state, {
+                            "reviewerID": reviewer, "queue": "probability", "pass": review_pass,
+                            "itemID": item["itemID"],
+                            "action": "cannotJudge" if unknown else "approve",
+                            "lemma": "" if unknown else "beta",
+                            "pos": "" if unknown else "noun",
+                            "reason": "synthetic uncertainty" if unknown else "",
+                        }
+                    ))
+            log = export_human_label_log(frame, design, state, state / "human.json")
+            assert log["reliability"]["status"] == "measured"
+            return log
+
+        def analyze_with_lambda(lam: int, unknown_id: str | None = None) -> tuple[dict, dict]:
+            lambdas = {
+                contrast: {"en": lam, "de": lam}
+                for contrast in ("A-requested->B-requested", "B-requested->C-automatic")
+            }
+            design = make_design(
+                frame, seed="synthetic-lambda-integration",
+                quotas={"en": 20, "de": 20}, diagnostic_ids=diagnostic_ids,
+                forecast_seconds_per_judgment=5, adjudication_reserve_seconds=10,
+                lambdas=lambdas,
+            )
+            assert len(design["reviewOrder"]) == sum(len(doc["occurrences"]) for doc in frame["documents"])
+            report = evaluate(frame, design, exports, reference, synthetic_review_log(design, unknown_id), lambdas)
+            assert report["releaseDecision"] == "inconclusive"
+            assert report["requiredLegacyReleaseGates"] == "notMeasured"
+            return design, report
+
+        zero_design, zero = analyze_with_lambda(0)
+        one_design, one = analyze_with_lambda(1)
+        assert zero_design["draws"] == one_design["draws"]
+        assert len(zero_design["simultaneousFamily"]) < len(one_design["simultaneousFamily"])
+        for report in (zero, one):
+            for language in ("en", "de"):
+                ab = report["contrasts"]["A-requested->B-requested"]["languages"][language]
+                bc = report["contrasts"]["B-requested->C-automatic"]["languages"][language]
+                assert ab["status"] == bc["status"] == "measured"
+                assert math.isclose(ab["languagePoint"], 1.0, abs_tol=1e-12)
+                assert math.isclose(bc["languagePoint"], -0.5, abs_tol=1e-12)
+                assert math.isclose(ab["unsafeBurdenDeltaPoint"], -1.0, abs_tol=1e-12)
+            assert math.isclose(report["contrasts"]["A-requested->B-requested"]["pooled"]["point"], 1.0, abs_tol=1e-12)
+            assert math.isclose(report["contrasts"]["B-requested->C-automatic"]["pooled"]["point"], -0.5, abs_tol=1e-12)
+            assert math.isclose(report["contrasts"]["A-requested->C-automatic"]["pooled"]["point"], 0.5, abs_tol=1e-12)
+
+        ab_en = one["contrasts"]["A-requested->B-requested"]["languages"]["en"]
+        assert ab_en["languageProxyTerm"] < 0
+        assert ab_en["censusLanguageResidual"] > 0
+        assert math.isclose(ab_en["languageProxyTerm"] + ab_en["censusLanguageResidual"], 1.0, abs_tol=1e-12)
+
+        unknown_item = next(row["itemID"] for row in one_design["draws"] if row["language"] == "en")
+        _, incomplete = analyze_with_lambda(1, unknown_item)
+        missing = incomplete["contrasts"]["A-requested->B-requested"]["languages"]["en"]
+        assert missing["status"] == "inconclusive"
+        assert missing["unknownDrawSlots"] == sum(
+            row["itemID"] == unknown_item for row in one_design["draws"]
+        )
+        assert missing["languagePoint"] is None
+        assert missing["languageBounds"][0] <= 1 <= missing["languageBounds"][1]
+        assert incomplete["contrasts"]["A-requested->B-requested"]["pooled"]["point"] is None
 
 
 def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
@@ -2378,6 +2525,7 @@ def main() -> int:
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
     test_scheduled_output_integrity()
+    test_synthetic_binary_proxy_end_to_end()
     test_concurrent_review_state_transactions()
     test_diagnostic_judgment_ceiling_and_cli()
     test_review_progress()
