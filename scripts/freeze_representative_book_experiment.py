@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from build_representative_book_probability_audit import validate_design
+from build_representative_book_reference import validate_configuration_output
 from representative_book_probability_audit_contract import (
     AUDIT_ACTIONS,
     certificate_identity,
@@ -537,6 +538,7 @@ def build_probability_audit_label_output_seal(
     run_manifest: dict,
     human_log: dict,
     reference_output: dict,
+    reference_configuration_path: Path,
     archive_manifest_path: Path,
 ) -> dict:
     validate_audit_certificate(parent, phase="preOutput")
@@ -546,8 +548,17 @@ def build_probability_audit_label_output_seal(
             or parent["auditDesignSHA256"] != design["auditDesignSHA256"]:
         raise ValueError("seal inputs do not match their pre-output certificate")
     validate_run_dispositions(run_manifest, frame["documents"])
+    if run_manifest.get("frameSHA256") != frame["frameSHA256"] \
+            or run_manifest.get("role") != frame["role"]:
+        raise ValueError("scheduled-run manifest frame/role differs from frozen audit frame")
+    if not run_manifest.get("scheduledRunManifestSHA256"):
+        raise ValueError("scheduled-run manifest requires an assigned checksum")
     validate_human_label_log(human_log, frame, design)
     validate_reference_output(reference_output, frame)
+    if sha256_file(reference_configuration_path) != parent["referenceConfigurationSHA256"]:
+        raise ValueError("actual reference configuration differs from pre-output freeze")
+    configuration_index = json.loads(reference_configuration_path.read_text(encoding="utf-8"))
+    validate_configuration_output(frame, configuration_index, reference_output)
     actions = set(parent.get("actionAuthorization", []))
     if "checkpointExports" not in actions or "machineReference" not in actions:
         raise ValueError("label/output seal requires pre-output authorization for exports and machine reference")
@@ -1265,6 +1276,7 @@ def main() -> int:
                 "--scheduled-run-manifest": args.scheduled_run_manifest,
                 "--human-label-log": args.human_label_log,
                 "--reference-output": args.reference_output,
+                "--reference-configuration": args.reference_configuration,
                 "--archive-manifest": args.archive_manifest,
             }
             missing = [name for name, value in required.items() if value is None]
@@ -1278,6 +1290,7 @@ def main() -> int:
                 run_manifest=json.loads(args.scheduled_run_manifest.read_text(encoding="utf-8")),
                 human_log=json.loads(args.human_label_log.read_text(encoding="utf-8")),
                 reference_output=json.loads(args.reference_output.read_text(encoding="utf-8")),
+                reference_configuration_path=args.reference_configuration,
                 archive_manifest_path=args.archive_manifest,
             )
         args.output.parent.mkdir(parents=True, exist_ok=True)

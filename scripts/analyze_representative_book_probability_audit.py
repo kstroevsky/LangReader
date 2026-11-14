@@ -19,13 +19,17 @@ from representative_book_probability_audit_contract import (
     MODES,
     certificate_identity,
     digest,
+    probability_audit_harness_sha256,
     require_hash,
     resolved_human_labels,
     validate_frame,
     validate_human_label_log,
     validate_reference_output,
+    validate_certificate,
     validate_run_dispositions,
 )
+from build_representative_book_reference import validate_configuration_output
+from run_representative_book_checkpoint_exports import harness_sha256
 from representative_book_lexical_identity import lexical_key
 from build_representative_book_probability_audit import validate_design
 
@@ -609,6 +613,57 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
     return report
 
 
+def validate_sealed_analysis_inputs(
+    frame: dict,
+    design: dict,
+    manifest: dict,
+    reference: dict,
+    human_log: dict,
+    parent: dict,
+    seal: dict,
+    reference_configuration_path: Path,
+    archive_manifest_path: Path,
+    repo_root: Path,
+) -> None:
+    for name, certificate in (("pre-output", parent), ("label/output", seal)):
+        require_hash(certificate.get("certificateSHA256"), f"{name} certificateSHA256")
+    validate_certificate(parent, phase="preOutput")
+    validate_certificate(seal, phase="labelOutputSeal", parent=parent)
+    if "analysis" not in parent["actionAuthorization"]:
+        raise ValueError("pre-output certificate does not authorize correctness analysis")
+    if parent["harnessSHA256"] != probability_audit_harness_sha256(repo_root):
+        raise ValueError("analysis executable differs from the frozen audit harness")
+    expected_exporters = {
+        checkpoint: harness_sha256(repo_root, checkpoint) for checkpoint in ("A", "B", "C")
+    }
+    if parent.get("checkpointExportHarnessSHA256") != expected_exporters:
+        raise ValueError("checkpoint exporter executables differ from the pre-output freeze")
+    if parent["frameSHA256"] != frame["frameSHA256"] \
+            or parent["auditDesignSHA256"] != design["auditDesignSHA256"] \
+            or parent["role"] != frame["role"] \
+            or design["role"] != frame["role"]:
+        raise ValueError("analysis frame/design/role differs from pre-output freeze")
+    validate_run_dispositions(manifest, frame["documents"])
+    require_hash(manifest.get("scheduledRunManifestSHA256"), "scheduledRunManifestSHA256")
+    if manifest.get("frameSHA256") != frame["frameSHA256"] \
+            or manifest.get("role") != frame["role"] \
+            or manifest["scheduledRunManifestSHA256"] != seal["scheduledRunManifestSHA256"]:
+        raise ValueError("analysis scheduled outputs differ from label/output seal")
+    if human_log["humanLabelLogSHA256"] != seal["humanLabelLogSHA256"] \
+            or human_log["reliability"] != seal["humanReliability"]:
+        raise ValueError("analysis human-label records differ from label/output seal")
+    if reference["referenceOutputSHA256"] != seal["referenceOutputSHA256"]:
+        raise ValueError("analysis machine reference differs from label/output seal")
+    configuration_hash = hashlib.sha256(reference_configuration_path.read_bytes()).hexdigest()
+    if configuration_hash != parent["referenceConfigurationSHA256"]:
+        raise ValueError("analysis reference configuration differs from pre-output freeze")
+    configuration_index = json.loads(reference_configuration_path.read_text(encoding="utf-8"))
+    validate_configuration_output(frame, configuration_index, reference)
+    archive_hash = hashlib.sha256(archive_manifest_path.read_bytes()).hexdigest()
+    if archive_hash != seal["archiveManifestSHA256"]:
+        raise ValueError("analysis archive manifest differs from label/output seal")
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     for name in ("frame", "design", "exports", "reference", "human-log", "lambdas"):
@@ -616,6 +671,9 @@ def main() -> None:
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--preflight", action="store_true")
     p.add_argument("--label-output-seal", type=Path)
+    p.add_argument("--pre-output-certificate", type=Path)
+    p.add_argument("--reference-configuration", type=Path)
+    p.add_argument("--archive-manifest", type=Path)
     args = p.parse_args()
     if args.preflight:
         if not args.frame or not args.design:
@@ -639,16 +697,23 @@ def main() -> None:
     if missing:
         p.error("analysis requires " + ", ".join(missing))
     values = [json.loads(getattr(args, name.replace('-', '_')).read_text()) for name in ("frame","design","exports","reference","human-log","lambdas")]
+    if args.label_output_seal:
+        sealed_required = {
+            "--pre-output-certificate": args.pre_output_certificate,
+            "--reference-configuration": args.reference_configuration,
+            "--archive-manifest": args.archive_manifest,
+        }
+        missing = [name for name, value in sealed_required.items() if value is None]
+        if missing:
+            p.error("sealed analysis requires " + ", ".join(missing))
+        parent = json.loads(args.pre_output_certificate.read_text(encoding="utf-8"))
+        seal = json.loads(args.label_output_seal.read_text(encoding="utf-8"))
+        validate_sealed_analysis_inputs(
+            values[0], values[1], values[2], values[3], values[4], parent, seal,
+            args.reference_configuration, args.archive_manifest, Path(__file__).resolve().parents[1],
+        )
     report = evaluate(*values)
     if args.label_output_seal:
-        seal = json.loads(args.label_output_seal.read_text(encoding="utf-8"))
-        if seal.get("evidenceRoute") != "probabilityAudit" or seal.get("phase") != "labelOutputSeal" \
-                or seal.get("status") != "sealed":
-            raise ValueError("analysis requires a sealed probability-audit label/output certificate")
-        if seal.get("frameSHA256") != report["frameSHA256"] \
-                or seal.get("auditDesignSHA256") != report["auditDesignSHA256"] \
-                or seal.get("referenceOutputSHA256") != report["referenceOutputSHA256"]:
-            raise ValueError("analysis inputs differ from the label/output seal")
         report["labelOutputSealSHA256"] = certificate_identity(seal)
         report["evidenceMaturity"] = (
             "sealedDevelopment" if seal.get("purpose") == "developmentLimitedAudit" else "sealedConfirmatory"

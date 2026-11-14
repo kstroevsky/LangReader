@@ -103,6 +103,38 @@ def stanza_config(config: dict) -> dict:
     return config
 
 
+def configuration_record(config: dict) -> dict:
+    """Metadata embedded in an output for its pinned per-language configuration."""
+    config = stanza_config(config)
+    return {
+        "configurationSHA256": digest(config),
+        "pipelineVersion": REFERENCE_PIPELINE_VERSION,
+        "stanzaVersion": config["stanzaVersion"],
+        "package": config["package"],
+        "resourcesSHA256": config["resourcesSHA256"],
+        "modelFilesSHA256": config["modelFilesSHA256"],
+        "mappingPolicySHA256": config["mappingPolicySHA256"],
+        "contextPolicy": config["contextPolicy"],
+        "normalizationPolicy": config["normalizationPolicy"],
+        "alignmentPolicy": config["alignmentPolicy"],
+        "assetProvenance": config["assetProvenance"],
+    }
+
+
+def validate_configuration_output(frame: dict, configuration_index: dict, reference_output: dict) -> None:
+    eligible_languages = {
+        doc["language"] for doc in frame["documents"] if doc["disposition"] == "eligible"
+    }
+    expected = {}
+    for language in eligible_languages:
+        config = configuration_index[language]
+        if config.get("language") != language:
+            raise ValueError("reference configuration language differs from frame")
+        expected[language] = configuration_record(config)
+    if reference_output.get("configurations") != expected:
+        raise ValueError("machine-reference configurations differ from frozen reference configuration")
+
+
 def reference_cache_key(text: str, language: str, config: dict) -> str:
     return digest({
         "schemaVersion": SCHEMA,
@@ -172,6 +204,8 @@ def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index
     pipelines = {}
     for lang in {d["language"] for d in frame["documents"] if d["disposition"] == "eligible"}:
         config = stanza_config(configuration_index[lang])
+        if config["language"] != lang:
+            raise ValueError("reference configuration language differs from frame")
         if importlib.metadata.version("stanza") != config.get("stanzaVersion"):
             raise ValueError("installed Stanza version differs from frozen configuration")
         model_dir = Path(config["modelDirectory"])
@@ -187,19 +221,7 @@ def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index
         pipelines[lang] = stanza.Pipeline(lang=lang, dir=str(model_dir), package=config["package"],
                                           processors="tokenize,mwt,pos,lemma", use_gpu=False,
                                           download_method=DownloadMethod.NONE, verbose=False)
-        result["configurations"][lang] = {
-            "configurationSHA256": digest(config),
-            "pipelineVersion": REFERENCE_PIPELINE_VERSION,
-            "stanzaVersion": config["stanzaVersion"],
-            "package": config["package"],
-            "resourcesSHA256": config["resourcesSHA256"],
-            "modelFilesSHA256": config["modelFilesSHA256"],
-            "mappingPolicySHA256": config["mappingPolicySHA256"],
-            "contextPolicy": config["contextPolicy"],
-            "normalizationPolicy": config["normalizationPolicy"],
-            "alignmentPolicy": config["alignmentPolicy"],
-            "assetProvenance": config["assetProvenance"],
-        }
+        result["configurations"][lang] = configuration_record(config)
     for doc in frame["documents"]:
         entry = {"documentID": doc["documentID"], "sourceSHA256": doc["sourceSHA256"],
                  "disposition": doc["disposition"], "items": []}

@@ -6,6 +6,8 @@ import hashlib
 import itertools
 import json
 import math
+import subprocess
+import sys
 import tempfile
 from fractions import Fraction
 from pathlib import Path
@@ -18,6 +20,7 @@ from analyze_representative_book_probability_audit import (
     cp_bounds,
     joint_region,
     precision_preflight,
+    validate_sealed_analysis_inputs,
 )
 from build_representative_book_probability_audit import (
     make_design,
@@ -33,6 +36,7 @@ from build_representative_book_reference import (
     UPOS,
     align,
     cached_tokens,
+    configuration_record,
     stanza_config,
 )
 from freeze_representative_book_experiment import (
@@ -887,7 +891,40 @@ def test_certificates_and_release_isolation() -> None:
     with tempfile.TemporaryDirectory() as raw:
         directory = Path(raw)
         reference_config = directory / "reference-config.json"
-        reference_config.write_text("{}\n")
+        frozen_configurations = {}
+        for language in ("en", "de"):
+            model_dir = directory / f"models-{language}"
+            model_dir.mkdir()
+            frozen_configurations[language] = {
+                "schemaVersion": 1,
+                "language": language,
+                "pipeline": ["tokenize", "mwt", "pos", "lemma"],
+                "pipelineVersion": REFERENCE_PIPELINE_VERSION,
+                "contextPolicy": REFERENCE_CONTEXT_POLICY,
+                "normalizationPolicy": REFERENCE_NORMALIZATION_POLICY,
+                "alignmentPolicy": REFERENCE_ALIGNMENT_POLICY,
+                "device": "cpu",
+                "downloadMethod": "none",
+                "resourcesSHA256": "1" * 64,
+                "modelFilesSHA256": "2" * 64,
+                "mappingPolicySHA256": digest(UPOS),
+                "modelDirectory": str(model_dir),
+                "package": "test",
+                "stanzaVersion": "test",
+                "assetProvenance": {
+                    "license": "documented test provenance",
+                    "trainingTreebanks": [f"UD_{language}-Test"],
+                    "publicGoldOverlapStatus": "notUsedForBookClaims",
+                },
+            }
+        reference_config.write_text(json.dumps(frozen_configurations) + "\n")
+        reference["configurations"] = {
+            language: configuration_record(config)
+            for language, config in frozen_configurations.items()
+        }
+        reference["referenceOutputSHA256"] = digest({
+            key: value for key, value in reference.items() if key != "referenceOutputSHA256"
+        })
         rules = directory / "rules.json"
         rules.write_text("{}\n")
         reservation = ROOT / "docs/plans/vocabulary-validation-evidence/development-confirmation-reservation-v19.json"
@@ -1190,9 +1227,193 @@ def test_certificates_and_release_isolation() -> None:
             run_manifest=runs,
             human_log=human_log,
             reference_output=reference,
+            reference_configuration_path=reference_config,
             archive_manifest_path=archive,
         )
         validate_certificate(seal, phase="labelOutputSeal", parent=pre)
+        validate_sealed_analysis_inputs(
+            frame, design, runs, reference, human_log, pre, seal,
+            reference_config, archive, ROOT,
+        )
+        wrong_schedule = copy.deepcopy(runs)
+        wrong_schedule["role"] = "confirmatory"
+        wrong_schedule["scheduledRunManifestSHA256"] = digest({
+            key: value for key, value in wrong_schedule.items()
+            if key != "scheduledRunManifestSHA256"
+        })
+        expect_error(
+            lambda: build_probability_audit_label_output_seal(
+                parent=pre, frame=frame, design=design, run_manifest=wrong_schedule,
+                human_log=human_log, reference_output=reference,
+                reference_configuration_path=reference_config, archive_manifest_path=archive,
+            ),
+            "frame/role differs",
+        )
+        wrong_frame_schedule = copy.deepcopy(runs)
+        wrong_frame_schedule["frameSHA256"] = "f" * 64
+        wrong_frame_schedule["scheduledRunManifestSHA256"] = digest({
+            key: value for key, value in wrong_frame_schedule.items()
+            if key != "scheduledRunManifestSHA256"
+        })
+        expect_error(
+            lambda: build_probability_audit_label_output_seal(
+                parent=pre, frame=frame, design=design, run_manifest=wrong_frame_schedule,
+                human_log=human_log, reference_output=reference,
+                reference_configuration_path=reference_config, archive_manifest_path=archive,
+            ),
+            "frame/role differs",
+        )
+        wrong_reference = copy.deepcopy(reference)
+        wrong_reference["configurations"]["en"]["package"] = "substitute-model"
+        wrong_reference["referenceOutputSHA256"] = digest({
+            key: value for key, value in wrong_reference.items()
+            if key != "referenceOutputSHA256"
+        })
+        expect_error(
+            lambda: build_probability_audit_label_output_seal(
+                parent=pre, frame=frame, design=design, run_manifest=runs,
+                human_log=human_log, reference_output=wrong_reference,
+                reference_configuration_path=reference_config, archive_manifest_path=archive,
+            ),
+            "configurations differ",
+        )
+        substitute_config = directory / "substitute-reference-config.json"
+        substitute_config.write_text(json.dumps(frozen_configurations, sort_keys=True) + "\n")
+        expect_error(
+            lambda: build_probability_audit_label_output_seal(
+                parent=pre, frame=frame, design=design, run_manifest=runs,
+                human_log=human_log, reference_output=reference,
+                reference_configuration_path=substitute_config, archive_manifest_path=archive,
+            ),
+            "reference configuration differs",
+        )
+
+        changed_manifest = copy.deepcopy(runs)
+        changed_manifest["custodyNote"] = "another-output"
+        changed_manifest["scheduledRunManifestSHA256"] = digest({
+            key: value for key, value in changed_manifest.items()
+            if key != "scheduledRunManifestSHA256"
+        })
+        expect_error(
+            lambda: validate_sealed_analysis_inputs(
+                frame, design, changed_manifest, reference, human_log, pre, seal,
+                reference_config, archive, ROOT,
+            ),
+            "scheduled outputs differ",
+        )
+        changed_human = copy.deepcopy(human_log)
+        changed_human["custodyNote"] = "different-review-log"
+        changed_human["humanLabelLogSHA256"] = digest({
+            key: value for key, value in changed_human.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_sealed_analysis_inputs(
+                frame, design, runs, reference, changed_human, pre, seal,
+                reference_config, archive, ROOT,
+            ),
+            "human-label records differ",
+        )
+        corrupt_seal = copy.deepcopy(seal)
+        corrupt_seal["certificateSHA256"] = "f" * 64
+        expect_error(
+            lambda: validate_sealed_analysis_inputs(
+                frame, design, runs, reference, human_log, pre, corrupt_seal,
+                reference_config, archive, ROOT,
+            ),
+            "modified after identity",
+        )
+        forged_confirmatory = copy.deepcopy(seal)
+        forged_confirmatory["purpose"] = "confirmatoryReleaseEvaluation"
+        forged_confirmatory["certificateSHA256"] = digest({
+            key: value for key, value in forged_confirmatory.items()
+            if key != "certificateSHA256"
+        })
+        expect_error(
+            lambda: validate_sealed_analysis_inputs(
+                frame, design, runs, reference, human_log, pre, forged_confirmatory,
+                reference_config, archive, ROOT,
+            ),
+            "changed frozen purpose",
+        )
+        unauthorized_parent = copy.deepcopy(pre)
+        unauthorized_parent["actionAuthorization"].remove("analysis")
+        unauthorized_parent["certificateSHA256"] = digest({
+            key: value for key, value in unauthorized_parent.items()
+            if key != "certificateSHA256"
+        })
+        unauthorized_seal = copy.deepcopy(seal)
+        unauthorized_seal["preOutputSHA256"] = certificate_identity(unauthorized_parent)
+        unauthorized_seal["certificateSHA256"] = digest({
+            key: value for key, value in unauthorized_seal.items()
+            if key != "certificateSHA256"
+        })
+        expect_error(
+            lambda: validate_sealed_analysis_inputs(
+                frame, design, runs, reference, human_log, unauthorized_parent, unauthorized_seal,
+                reference_config, archive, ROOT,
+            ),
+            "does not authorize correctness analysis",
+        )
+        forged_harness_parent = copy.deepcopy(pre)
+        forged_harness_parent["harnessSHA256"] = "f" * 64
+        forged_harness_parent["certificateSHA256"] = digest({
+            key: value for key, value in forged_harness_parent.items()
+            if key != "certificateSHA256"
+        })
+        forged_harness_seal = copy.deepcopy(seal)
+        forged_harness_seal["harnessSHA256"] = "f" * 64
+        forged_harness_seal["preOutputSHA256"] = certificate_identity(forged_harness_parent)
+        forged_harness_seal["certificateSHA256"] = digest({
+            key: value for key, value in forged_harness_seal.items()
+            if key != "certificateSHA256"
+        })
+        expect_error(
+            lambda: validate_sealed_analysis_inputs(
+                frame, design, runs, reference, human_log, forged_harness_parent, forged_harness_seal,
+                reference_config, archive, ROOT,
+            ),
+            "analysis executable differs",
+        )
+
+        inputs = {
+            "frame": frame,
+            "design": design,
+            "exports": runs,
+            "reference": reference,
+            "human-log": human_log,
+            "lambdas": design["registeredLambdas"],
+            "pre-output-certificate": pre,
+            "label-output-seal": seal,
+        }
+        analysis_args = [sys.executable, str(ROOT / "scripts/analyze_representative_book_probability_audit.py")]
+        for name, value in inputs.items():
+            input_path = directory / f"analysis-{name}.json"
+            input_path.write_text(json.dumps(value))
+            analysis_args.extend((f"--{name}", str(input_path)))
+        analysis_output = directory / "sealed-analysis.json"
+        analysis_args.extend(("--reference-configuration", str(reference_config),
+                              "--archive-manifest", str(archive), "--output", str(analysis_output)))
+        subprocess.run(analysis_args, cwd=ROOT, check=True, capture_output=True, text=True)
+        evidence_report = json.loads(analysis_output.read_text())
+        assert evidence_report["evidenceMaturity"] == "sealedDevelopment"
+        assert evidence_report["labelOutputSealSHA256"] == certificate_identity(seal)
+
+        no_parent_args = analysis_args[:]
+        parent_flag = no_parent_args.index("--pre-output-certificate")
+        del no_parent_args[parent_flag:parent_flag + 2]
+        missing_parent = subprocess.run(no_parent_args, cwd=ROOT, capture_output=True, text=True)
+        assert missing_parent.returncode != 0
+        assert "sealed analysis requires --pre-output-certificate" in missing_parent.stderr
+
+        forged_seal_path = directory / "analysis-forged-seal.json"
+        forged_seal_path.write_text(json.dumps(forged_confirmatory))
+        forged_args = analysis_args[:]
+        seal_index = forged_args.index("--label-output-seal")
+        forged_args[seal_index + 1] = str(forged_seal_path)
+        forged = subprocess.run(forged_args, cwd=ROOT, capture_output=True, text=True)
+        assert forged.returncode != 0
+        assert "changed frozen purpose" in forged.stderr
         evidence = {
             "schemaVersion": 1,
             "evidenceRoute": "probabilityAudit",
