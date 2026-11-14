@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Development-only transition, split-support, and audit-feasibility diagnostics.
+
+Reads only a previously frozen development frame and its scheduled outputs.
+Synthetic outcomes are never stored as reviewer labels or release evidence.
+The private output can contain work-family and document-level counts.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from collections import Counter, defaultdict
+from fractions import Fraction
+from pathlib import Path
+
+from analyze_representative_book_probability_audit import (
+    _deterministic_difference,
+    _load_predictions,
+    joint_region,
+    precision_preflight,
+)
+from build_representative_book_development_automated_report import build_report
+from representative_book_probability_audit_contract import MODES, digest
+
+CONTRASTS = (("A-requested", "B-requested"), ("B-requested", "C-automatic"))
+MIN_EVALUABLE_SPLIT_EVENTS = 250
+
+
+def _mass_summary(item_ids: list[str], population: dict[str, dict]) -> dict:
+    counts = Counter()
+    pooled = defaultdict(Fraction)
+    language_mass = defaultdict(lambda: defaultdict(Fraction))
+    for item_id in item_ids:
+        row = population[item_id]
+        counts[row["language"]] += 1
+        pooled[row["language"]] += Fraction(row["w"])
+        language_mass[row["language"]]["selected"] += Fraction(row["q"])
+    return {
+        "occurrenceCount": len(item_ids),
+        "occurrencesByLanguage": dict(sorted(counts.items())),
+        "pooledEqualWorkMass": float(sum(pooled.values())),
+        "languageEqualWorkMass": {
+            lang: float(values["selected"]) for lang, values in sorted(language_mass.items())
+        },
+    }
+
+
+def _possible_differences(left: dict, right: dict) -> tuple[int, ...] | None:
+    """Feasible right-minus-left supportable-yield differences, without gold."""
+    if "unavailable" in (left["status"], right["status"]):
+        return None
+    known = _deterministic_difference(left, right)
+    if known is not None:
+        return (known,)
+    if left["status"] == "unique" and right["status"] == "unique":
+        return (-1, 0, 1)
+    if left["status"] == "unique":
+        return (-1, 0)
+    if right["status"] == "unique":
+        return (0, 1)
+    raise ValueError("unexpected non-resolution contrast")
+
+
+def _weighted_bounds(
+    ids: list[str], population: dict[str, dict], predictions: dict,
+    left_mode: str, right_mode: str,
+) -> dict:
+    """Outcome-free bounds on the fixed-frame difference, conditional on a valid run."""
+    low = high = Fraction()
+    per_language = defaultdict(lambda: [Fraction(), Fraction()])
+    uncertain = 0
+    unavailable = 0
+    for item_id in ids:
+        row = population[item_id]
+        possible = _possible_differences(
+            predictions[item_id][left_mode], predictions[item_id][right_mode]
+        )
+        if possible is None:
+            unavailable += 1
+            continue
+        uncertain += len(possible) > 1
+        low += Fraction(row["w"]) * min(possible)
+        high += Fraction(row["w"]) * max(possible)
+        per_language[row["language"]][0] += Fraction(row["q"]) * min(possible)
+        per_language[row["language"]][1] += Fraction(row["q"]) * max(possible)
+    return {
+        "rightMinusLeftPooledBounds": [float(low), float(high)] if not unavailable else None,
+        "rightMinusLeftLanguageBounds": {
+            lang: [float(x) for x in bound] for lang, bound in sorted(per_language.items())
+        } if not unavailable else None,
+        "goldDependentOccurrences": uncertain,
+        "unavailableOccurrences": unavailable,
+    }
+
+
+def _synthetic_difference(possible: tuple[int, ...], item_id: str, scenario: str) -> int:
+    if scenario == "favorLeft":
+        return min(possible)
+    if scenario == "favorRight":
+        return max(possible)
+    if scenario == "mixed":
+        index = int(hashlib.sha256(("synthetic-mixed-v1|" + item_id).encode()).hexdigest(), 16)
+        return possible[index % len(possible)]
+    raise ValueError("unknown synthetic scenario")
+
+
+def _synthetic_precision(design: dict, predictions: dict) -> dict:
+    """Exact registered CP intervals on fabricated, structurally feasible outcomes."""
+    by_language = {
+        language: [row for row in design["population"] if row["language"] == language]
+        for language in ("en", "de")
+    }
+    draws = {
+        language: [row for row in design["draws"] if row["language"] == language]
+        for language in ("en", "de")
+    }
+    result = {}
+    for left_mode, right_mode in CONTRASTS:
+        contrast = f"{left_mode}->{right_mode}"
+        result[contrast] = {}
+        for scenario in ("favorLeft", "favorRight", "mixed", "mixed20PercentUnknown"):
+            language_results = {}
+            pooled_lower = pooled_upper = 0.0
+            for language in ("en", "de"):
+                population = by_language[language]
+                if not population or not draws[language]:
+                    language_results[language] = {"status": "notMeasured"}
+                    continue
+                possible_by_id = {
+                    row["itemID"]: _possible_differences(
+                        predictions[row["itemID"]][left_mode],
+                        predictions[row["itemID"]][right_mode],
+                    )
+                    for row in population
+                }
+                # If every outcome follows from the checkpoint outputs, the
+                # fixed-frame contrast is exact and needs no sampling interval.
+                if all(value is not None and len(value) == 1 for value in possible_by_id.values()):
+                    language_point = float(sum(
+                        Fraction(row["q"]) * possible_by_id[row["itemID"]][0]
+                        for row in population
+                    ))
+                    pooled_point = float(sum(
+                        Fraction(row["w"]) * possible_by_id[row["itemID"]][0]
+                        for row in population
+                    ))
+                    pooled_lower += pooled_point
+                    pooled_upper += pooled_point
+                    language_results[language] = {
+                        "bounds": [language_point, language_point],
+                        "width": 0.0,
+                        "unknownDrawSlots": 0,
+                        "basis": "deterministicFullFrame",
+                    }
+                    continue
+                synthetic = {}
+                for row in population:
+                    item_id = row["itemID"]
+                    possible = possible_by_id[item_id]
+                    if possible is None:
+                        synthetic[item_id] = None
+                    else:
+                        synthetic[item_id] = _synthetic_difference(
+                            possible, item_id, "mixed" if scenario.startswith("mixed") else scenario
+                        )
+                observed = {
+                    row["itemID"]: synthetic[row["itemID"]] for row in draws[language]
+                }
+                if scenario == "mixed20PercentUnknown":
+                    for item_id in observed:
+                        possible = possible_by_id[item_id]
+                        # A known deterministic difference needs no reviewer response.
+                        if possible is not None and len(possible) > 1 and (
+                            int(hashlib.sha256(("synthetic-unknown-v1|" + item_id).encode()).hexdigest(), 16) % 5
+                        ) == 0:
+                            observed[item_id] = None
+                lam = design["registeredLambdas"][contrast][language]
+                if lam != 0:
+                    raise ValueError("synthetic feasibility currently requires the registered zero-reference lambda")
+                region = joint_region(
+                    population, draws[language], observed, design["cellAlpha"],
+                    (-1, 0, 1),
+                )
+                pool_bounds = region["pooledResidualBounds"]
+                lang_bounds = region["languageResidualBounds"]
+                pooled_lower += pool_bounds[0]
+                pooled_upper += pool_bounds[1]
+                language_results[language] = {
+                    "bounds": [max(-1, lang_bounds[0]), min(1, lang_bounds[1])],
+                    "width": min(1, lang_bounds[1]) - max(-1, lang_bounds[0]),
+                    "unknownDrawSlots": region["unknownDrawSlots"],
+                    "basis": "syntheticJointCP",
+                    "syntheticFullFrameDifference": region["censusLanguageResidual"]
+                    if scenario != "mixed20PercentUnknown" else None,
+                }
+            bounds = [max(-1, pooled_lower), min(1, pooled_upper)]
+            result[contrast][scenario] = {
+                "pooledBounds": bounds,
+                "pooledWidth": bounds[1] - bounds[0],
+                "languages": language_results,
+            }
+    return result
+
+
+def _transition_diagnostics(frame: dict, design: dict, reference: dict, predictions: dict) -> dict:
+    population = {row["itemID"]: row for row in design["population"]}
+    by_document = {doc["documentID"]: doc for doc in frame["documents"]}
+    reference_alignment = {
+        item["itemID"]: item["alignment"]
+        for doc in reference["documents"] for item in doc.get("items", [])
+    }
+    results = {}
+    for left_mode, right_mode in CONTRASTS:
+        contrast = f"{left_mode}->{right_mode}"
+        matrix = defaultdict(list)
+        change_kinds = defaultdict(list)
+        by_language = defaultdict(lambda: defaultdict(list))
+        by_format = defaultdict(lambda: defaultdict(list))
+        by_work = defaultdict(lambda: defaultdict(list))
+        by_reference_alignment = defaultdict(lambda: defaultdict(list))
+        for item_id, by_mode in predictions.items():
+            left = by_mode[left_mode]
+            right = by_mode[right_mode]
+            status = f"{left['status']}->{right['status']}"
+            kind = (
+                "unavailable" if "unavailable" in (left["status"], right["status"])
+                else "statusChange" if left["status"] != right["status"]
+                else "changedLexicalKey" if left.get("key") != right.get("key")
+                else "same"
+            )
+            row = population[item_id]
+            document = by_document[row["documentID"]]
+            matrix[status].append(item_id)
+            change_kinds[kind].append(item_id)
+            by_language[row["language"]][kind].append(item_id)
+            by_format[document["sourceFormat"]][kind].append(item_id)
+            by_work[row["workFamilyID"]][kind].append(item_id)
+            by_reference_alignment[reference_alignment[item_id]][kind].append(item_id)
+        results[contrast] = {
+            "statusTransitions": {
+                name: _mass_summary(ids, population) for name, ids in sorted(matrix.items())
+            },
+            "changeKinds": {
+                name: _mass_summary(ids, population) for name, ids in sorted(change_kinds.items())
+            },
+            "byLanguage": {
+                lang: {name: _mass_summary(ids, population) for name, ids in sorted(kinds.items())}
+                for lang, kinds in sorted(by_language.items())
+            },
+            "bySourceFormat": {
+                fmt: {name: _mass_summary(ids, population) for name, ids in sorted(kinds.items())}
+                for fmt, kinds in sorted(by_format.items())
+            },
+            "byWorkFamily": {
+                work: {name: _mass_summary(ids, population) for name, ids in sorted(kinds.items())}
+                for work, kinds in sorted(by_work.items())
+            },
+            "byMachineReferenceAlignment": {
+                alignment: {
+                    name: _mass_summary(ids, population) for name, ids in sorted(kinds.items())
+                }
+                for alignment, kinds in sorted(by_reference_alignment.items())
+            },
+            "outcomeFreeSupportableYield": _weighted_bounds(
+                list(predictions), population, predictions, left_mode, right_mode
+            ),
+        }
+    return results
+
+
+def _abstention_diagnostics(frame: dict, design: dict, predictions: dict) -> dict:
+    population = {row["itemID"]: row for row in design["population"]}
+    docs = {doc["documentID"]: doc for doc in frame["documents"]}
+    result = {}
+    for mode in MODES:
+        buckets = defaultdict(lambda: defaultdict(list))
+        for item_id, by_mode in predictions.items():
+            row = population[item_id]
+            status = by_mode[mode]["status"]
+            buckets[("language", row["language"])][status].append(item_id)
+            buckets[("format", docs[row["documentID"]]["sourceFormat"])][status].append(item_id)
+            buckets[("work", row["workFamilyID"])][status].append(item_id)
+        result[mode] = {}
+        for dimension in ("language", "format", "work"):
+            result[mode][f"by{dimension.title()}"] = {
+                label: {s: _mass_summary(ids, population) for s, ids in sorted(statuses.items())}
+                for (kind, label), statuses in sorted(buckets.items())
+                if kind == dimension
+            }
+    return result
+
+
+def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
+    documents = {doc["documentID"]: doc for doc in frame["documents"]}
+    result = {}
+    for mode in MODES:
+        per_document = Counter()
+        per_work = Counter()
+        per_language = Counter()
+        states = Counter()
+        event_member_sizes = []
+        for run in manifest["runs"]:
+            if run["mode"] != mode or run["status"] not in {"validOutput", "undetermined"}:
+                continue
+            path = Path(run["outputPath"])
+            if hashlib.sha256(path.read_bytes()).hexdigest() != run["outputSHA256"]:
+                raise ValueError("split-event output checksum mismatch")
+            events = json.loads(path.read_text(encoding="utf-8")).get("splitEvents", [])
+            if not isinstance(events, list):
+                raise ValueError("invalid split-event array")
+            seen = set()
+            for event in events:
+                decision_id = event.get("decisionID")
+                members = event.get("memberPhysicalOccurrenceIDs")
+                if not isinstance(decision_id, str) or not decision_id or decision_id in seen:
+                    raise ValueError("duplicate or invalid split decision identity")
+                if not isinstance(members, list) or not members or any(
+                    not isinstance(member, str) or not member for member in members
+                ) or len(members) != len(set(members)):
+                    raise ValueError("split event has invalid membership")
+                state = event.get("resolutionState")
+                if not isinstance(state, str) or not state:
+                    raise ValueError("split event has invalid resolution state")
+                seen.add(decision_id)
+                states[state] += 1
+                event_member_sizes.append(len(members))
+            doc = documents[run["documentID"]]
+            per_document[run["documentID"]] += len(events)
+            per_work[doc["workFamilyID"]] += len(events)
+            per_language[doc["language"]] += len(events)
+        count = sum(per_document.values())
+        candidate_mode = mode != "A-requested"
+        active_work_counts = [v for v in per_work.values() if v]
+        active_doc_counts = [v for v in per_document.values() if v]
+        result[mode] = {
+            "actualEmittedEvents": count,
+            "maxPossibleEvaluableEvents": count,
+            "minimumEvaluableEventsForClaim": (
+                MIN_EVALUABLE_SPLIT_EVENTS if candidate_mode else None
+            ),
+            "minimumAdditionalEmittedEventsForClaim": (
+                max(0, MIN_EVALUABLE_SPLIT_EVENTS - count) if candidate_mode else None
+            ),
+            "workFamiliesWithEvents": len(active_work_counts),
+            "documentsWithEvents": len(active_doc_counts),
+            "topWorkEventShare": max(active_work_counts) / count if count else None,
+            "topDocumentEventShare": max(active_doc_counts) / count if count else None,
+            "effectiveWorkCountFromConcentration": (
+                count ** 2 / sum(x * x for x in active_work_counts) if count else 0
+            ),
+            "byLanguage": dict(sorted(per_language.items())),
+            "byWorkFamily": dict(sorted(per_work.items())),
+            "byDocument": dict(sorted(per_document.items())),
+            "resolutionStates": dict(sorted(states.items())),
+            "eventMemberCountRange": [
+                min(event_member_sizes), max(event_member_sizes)
+            ] if event_member_sizes else None,
+            "eventPrecisionEvaluated": False,
+        }
+    return result
+
+
+def build_feasibility_report(
+    frame: dict, design: dict, reference: dict, manifest: dict, certificate: dict
+) -> dict:
+    # Reuse all existing development-only custody and role checks.
+    milestone = build_report(frame, design, reference, manifest, certificate)
+    predictions = _load_predictions(frame, manifest)
+    transitions = _transition_diagnostics(frame, design, reference, predictions)
+    abstentions = _abstention_diagnostics(frame, design, predictions)
+    event_support = _split_event_diagnostics(frame, manifest)
+    precision = precision_preflight(frame, design)
+    synthetic = _synthetic_precision(design, predictions)
+    first_pass = len(design["reviewOrder"])
+    second_pass = math.ceil(first_pass * Fraction(design["secondReview"]["fraction"]))
+    report = {
+        "schemaVersion": 1,
+        "artifactKind": "developmentMachineFeasibility",
+        "role": "development",
+        "status": "provisionalMachineOnly",
+        "humanGoldUsed": False,
+        "releaseEvidenceAuthorized": False,
+        "frameSHA256": frame["frameSHA256"],
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "referenceOutputSHA256": reference["referenceOutputSHA256"],
+        "scheduledRunManifestSHA256": manifest["scheduledRunManifestSHA256"],
+        "preOutputCertificateSHA256": milestone["preOutputCertificateSHA256"],
+        "developmentAutomatedMilestoneSHA256": milestone["developmentAutomatedMilestoneSHA256"],
+        "transitions": transitions,
+        "abstentions": abstentions,
+        "splitEventSupport": event_support,
+        "perfectZeroResidualPreflight": precision,
+        "syntheticSensitivity": synthetic,
+        "reviewReadiness": {
+            "budgetStatus": design["reviewBudget"]["status"],
+            "probabilityDrawSlots": len(design["draws"]),
+            "uniqueFirstPassItems": first_pass,
+            "diagnosticItemsCurrentlySelected": len(design["diagnosticIDs"]),
+            "minimumPlannedSecondReviewSlots": second_pass,
+            "minimumProbabilityJudgmentsIncludingSecondReview": first_pass + second_pass,
+            "maximumActivePersonSeconds": design["timeLimitPersonSeconds"],
+            "forecastSecondsPerJudgment": design["reviewBudget"]["forecastSecondsPerJudgment"],
+            "adjudicationReserveSeconds": design["reviewBudget"]["adjudicationReserveSeconds"],
+            "humanQualificationAndCalibrationVerified": False,
+            "blindReviewWorkflowImplemented": True,
+            "humanReviewAuthorizedByCertificate": "humanReview" in certificate["actionAuthorization"],
+        },
+        "limitations": [
+            "Fixed development ordinary-occurrence frame; no confirmatory sources were inspected.",
+            "Machine transition and split-event counts are not human-validated accuracy or safety results.",
+            "Split events arise from scheduled exports; their membership and evaluability await human review.",
+            "Synthetic feasibility scenarios use invented numeric correctness, never machine references as gold.",
+            "The outcome difference is right minus left; alignment groupings describe machine coverage only.",
+            "Exact CP interval projections are conditional on correct labels and the frozen design.",
+            "Review quality, active-person timing, event precision, and release prerequisites remain unverified.",
+        ],
+    }
+    report["developmentMachineFeasibilitySHA256"] = digest(report)
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    for name in ("frame", "design", "reference", "scheduled-run-manifest", "pre-output-certificate"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    load = lambda path: json.loads(path.read_text(encoding="utf-8"))
+    report = build_feasibility_report(
+        load(args.frame), load(args.design), load(args.reference),
+        load(args.scheduled_run_manifest), load(args.pre_output_certificate),
+    )
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"wrote private machine-only development feasibility: {args.output}")
+
+
+if __name__ == "__main__":
+    main()

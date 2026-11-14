@@ -31,6 +31,13 @@ from build_representative_book_probability_audit import (
     validate_design,
 )
 from build_representative_book_development_automated_report import build_report as build_automated_report
+from build_representative_book_development_feasibility import (
+    _possible_differences,
+    _split_event_diagnostics,
+    _synthetic_precision,
+    _transition_diagnostics,
+    _weighted_bounds,
+)
 from build_representative_book_reference import (
     REFERENCE_ALIGNMENT_POLICY,
     REFERENCE_CONTEXT_POLICY,
@@ -392,6 +399,135 @@ def test_equal_work_design() -> None:
         lambda: make_design(confirmatory, seed="x", quotas={"en": 1, "de": 1}),
         "person-time ceiling",
     )
+
+
+def test_development_feasibility_diagnostics() -> None:
+    unique_a = {"status": "unique", "key": "a"}
+    unique_b = {"status": "unique", "key": "b"}
+    absent = {"status": "absent", "key": None}
+    unavailable = {"status": "unavailable", "key": None}
+    assert _possible_differences(unique_a, absent) == (-1, 0)
+    assert _possible_differences(absent, unique_a) == (0, 1)
+    assert _possible_differences(unique_a, unique_b) == (-1, 0, 1)
+    assert _possible_differences(unique_a, unique_a) == (0,)
+    assert _possible_differences(absent, unavailable) is None
+
+    frame = make_frame()
+    design = make_design(frame, seed="feasibility-test", quotas={"en": 3, "de": 3})
+    reference = make_reference(frame)
+    population = {row["itemID"]: row for row in design["population"]}
+    ids = list(population)
+    predictions = {
+        item_id: {mode: absent.copy() for mode in MODES}
+        for item_id in ids
+    }
+    predictions[ids[0]]["A-requested"] = unique_a
+    predictions[ids[1]]["B-requested"] = unique_a
+    predictions[ids[1]]["C-automatic"] = unique_a
+    predictions[ids[2]]["A-requested"] = unique_a
+    predictions[ids[2]]["B-requested"] = unique_b
+    predictions[ids[2]]["C-automatic"] = unique_b
+    transitions = _transition_diagnostics(frame, design, reference, predictions)
+    ab = transitions["A-requested->B-requested"]
+    assert ab["statusTransitions"]["unique->absent"]["occurrenceCount"] == 1
+    assert ab["statusTransitions"]["absent->unique"]["occurrenceCount"] == 1
+    assert ab["changeKinds"]["changedLexicalKey"]["occurrenceCount"] == 1
+    assert ab["byMachineReferenceAlignment"]["noReference"]["statusChange"]["occurrenceCount"] == 2
+    bounds = _weighted_bounds(ids, population, predictions, "A-requested", "B-requested")
+    assert bounds["goldDependentOccurrences"] == 3
+    assert bounds["unavailableOccurrences"] == 0
+    assert bounds["rightMinusLeftPooledBounds"][0] < 0
+    assert bounds["rightMinusLeftPooledBounds"][1] > 0
+    unavailable_predictions = copy.deepcopy(predictions)
+    unavailable_predictions[ids[0]]["B-requested"] = unavailable
+    unavailable_bounds = _weighted_bounds(
+        ids, population, unavailable_predictions, "A-requested", "B-requested"
+    )
+    assert unavailable_bounds["rightMinusLeftPooledBounds"] is None
+    assert unavailable_bounds["unavailableOccurrences"] == 1
+
+    next(
+        item for document in reference["documents"] for item in document["items"]
+        if item["itemID"] == ids[0]
+    )["alignment"] = "multipleAnalyses"
+    reference["referenceOutputSHA256"] = digest({
+        key: value for key, value in reference.items() if key != "referenceOutputSHA256"
+    })
+    validate_reference_output(reference, frame)
+    transitions_with_alignment = _transition_diagnostics(frame, design, reference, predictions)
+    assert transitions_with_alignment["A-requested->B-requested"][
+        "byMachineReferenceAlignment"
+    ]["multipleAnalyses"]["statusChange"]["occurrenceCount"] == 1
+
+    scenarios = _synthetic_precision(design, predictions)
+    bc = scenarios["B-requested->C-automatic"]
+    for result in bc.values():
+        assert result["pooledBounds"] == [0, 0]
+        assert result["pooledWidth"] == 0
+        assert all(info["basis"] == "deterministicFullFrame" for info in result["languages"].values())
+    assert "syntheticJointCP" in {
+        language["basis"] for language in scenarios[
+            "A-requested->B-requested"
+        ]["mixed20PercentUnknown"]["languages"].values()
+    }
+
+    english_only = copy.deepcopy(frame)
+    english_only["documents"] = [
+        doc for doc in frame["documents"] if doc["language"] == "en"
+    ]
+    english_only["frameSHA256"] = digest({
+        key: value for key, value in english_only.items() if key != "frameSHA256"
+    })
+    english_design = make_design(
+        english_only, seed="single-language-feasibility", quotas={"en": 2, "de": 0}
+    )
+    english_predictions = {
+        row["itemID"]: {mode: absent.copy() for mode in MODES}
+        for row in english_design["population"]
+    }
+    english_scenarios = _synthetic_precision(english_design, english_predictions)
+    assert english_scenarios["A-requested->B-requested"]["mixed"]["languages"]["de"] == {
+        "status": "notMeasured"
+    }
+
+    with tempfile.TemporaryDirectory() as temporary:
+        output = Path(temporary) / "split.json"
+        event = {
+            "decisionID": "unit-test-decision",
+            "memberPhysicalOccurrenceIDs": ["physical-1", "physical-2"],
+            "resolutionState": "resolvedSplit",
+        }
+
+        def manifest_for(events):
+            output.write_text(json.dumps({"splitEvents": events}), encoding="utf-8")
+            return {"runs": [{
+                "documentID": frame["documents"][0]["documentID"],
+                "mode": "B-requested", "status": "validOutput",
+                "outputPath": str(output),
+                "outputSHA256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            }]}
+
+        split = _split_event_diagnostics(frame, manifest_for([event]))
+        assert split["A-requested"]["minimumEvaluableEventsForClaim"] is None
+        assert split["B-requested"]["actualEmittedEvents"] == 1
+        assert split["B-requested"]["minimumAdditionalEmittedEventsForClaim"] == 249
+        assert split["B-requested"]["eventPrecisionEvaluated"] is False
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([event, event])),
+            "duplicate or invalid split decision identity",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([{
+                **event, "resolutionState": None,
+            }])),
+            "invalid resolution state",
+        )
+        incorrect_hash = manifest_for([event])
+        output.write_text('{"splitEvents": []}', encoding="utf-8")
+        expect_error(
+            lambda: _split_event_diagnostics(frame, incorrect_hash),
+            "checksum mismatch",
+        )
 
 
 def test_reference_alignment_and_cache() -> None:
@@ -1944,6 +2080,7 @@ def main() -> int:
     test_identity_and_frame()
     test_physical_sample_bundle_validation()
     test_equal_work_design()
+    test_development_feasibility_diagnostics()
     test_reference_alignment_and_cache()
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
