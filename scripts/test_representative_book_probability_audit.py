@@ -494,12 +494,26 @@ def test_development_feasibility_diagnostics() -> None:
         output = Path(temporary) / "split.json"
         event = {
             "decisionID": "unit-test-decision",
+            "anchorKey": "test-anchor",
             "memberPhysicalOccurrenceIDs": ["physical-1", "physical-2"],
             "resolutionState": "resolvedSplit",
+            "children": [
+                {"lexicalKey": "key-1", "assignedPhysicalOccurrenceIDs": ["physical-1"]},
+                {"lexicalKey": "key-2", "assignedPhysicalOccurrenceIDs": ["physical-2"]},
+            ],
+            "residualPhysicalOccurrenceIDs": [],
         }
+        records = [
+            {"physicalOccurrenceID": f"physical-{index}", "anchorKey": "test-anchor",
+             "finalLexicalKey": f"key-{index}", "resolutionState": "resolvedSplit",
+             "assessmentIdentityPolicy": "fullInference"}
+            for index in (1, 2)
+        ]
 
-        def manifest_for(events):
-            output.write_text(json.dumps({"splitEvents": events}), encoding="utf-8")
+        def manifest_for(events, inventory=None):
+            output.write_text(json.dumps({"splitEvents": events, "records": (
+                records if inventory is None else inventory
+            )}), encoding="utf-8")
             return {"runs": [{
                 "documentID": frame["documents"][0]["documentID"],
                 "mode": "B-requested", "status": "validOutput",
@@ -511,7 +525,42 @@ def test_development_feasibility_diagnostics() -> None:
         assert split["A-requested"]["minimumEvaluableEventsForClaim"] is None
         assert split["B-requested"]["actualEmittedEvents"] == 1
         assert split["B-requested"]["minimumAdditionalEmittedEventsForClaim"] == 249
+        assert split["B-requested"]["uniquePhysicalOccurrencesInEvents"] == 2
+        assert split["B-requested"]["physicalSupportReusedAcrossEvents"] == 0
         assert split["B-requested"]["eventPrecisionEvaluated"] is False
+        duplicate_support = {**event, "decisionID": "distinct-decision"}
+        overlapping = _split_event_diagnostics(frame, manifest_for([event, duplicate_support]))
+        assert overlapping["B-requested"]["actualEmittedEvents"] == 2
+        assert overlapping["B-requested"]["uniquePhysicalOccurrencesInEvents"] == 2
+        assert overlapping["B-requested"]["physicalSupportReusedAcrossEvents"] == 2
+        assert overlapping["B-requested"]["eventsWithOverlappingPhysicalSupport"] == 1
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([event], records[:1])),
+            "references missing physical occurrence",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([event], records + records[:1])),
+            "duplicate physical occurrence identity",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([{**event, "anchorKey": "other"}])),
+            "member belongs to another anchor",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([{
+                **event, "residualPhysicalOccurrenceIDs": ["physical-2"],
+            }])),
+            "partition does not cover membership exactly",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([{
+                **event, "children": [
+                    event["children"][0],
+                    {"lexicalKey": "wrong-key", "assignedPhysicalOccurrenceIDs": ["physical-2"]},
+                ],
+            }])),
+            "child disagrees with occurrence assignment",
+        )
         expect_error(
             lambda: _split_event_diagnostics(frame, manifest_for([event, event])),
             "duplicate or invalid split decision identity",

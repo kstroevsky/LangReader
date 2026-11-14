@@ -301,17 +301,35 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
         per_language = Counter()
         states = Counter()
         event_member_sizes = []
+        unique_support_count = 0
+        overlapping_support_count = 0
+        events_with_shared_support = 0
         for run in manifest["runs"]:
             if run["mode"] != mode or run["status"] not in {"validOutput", "undetermined"}:
                 continue
             path = Path(run["outputPath"])
             if hashlib.sha256(path.read_bytes()).hexdigest() != run["outputSHA256"]:
                 raise ValueError("split-event output checksum mismatch")
-            events = json.loads(path.read_text(encoding="utf-8")).get("splitEvents", [])
+            export = json.loads(path.read_text(encoding="utf-8"))
+            events = export.get("splitEvents")
             if not isinstance(events, list):
                 raise ValueError("invalid split-event array")
+            records = export.get("records")
+            if not isinstance(records, list):
+                raise ValueError("split-event output has invalid occurrence inventory")
+            occurrences = {}
+            for record in records:
+                if not isinstance(record, dict) or not isinstance(record.get("physicalOccurrenceID"), str):
+                    raise ValueError("split-event output has invalid physical occurrence identity")
+                physical_id = record["physicalOccurrenceID"]
+                if not physical_id or physical_id in occurrences:
+                    raise ValueError("split-event output has duplicate physical occurrence identity")
+                occurrences[physical_id] = record
             seen = set()
+            seen_physical = set()
             for event in events:
+                if not isinstance(event, dict):
+                    raise ValueError("invalid split event")
                 decision_id = event.get("decisionID")
                 members = event.get("memberPhysicalOccurrenceIDs")
                 if not isinstance(decision_id, str) or not decision_id or decision_id in seen:
@@ -321,11 +339,54 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                 ) or len(members) != len(set(members)):
                     raise ValueError("split event has invalid membership")
                 state = event.get("resolutionState")
-                if not isinstance(state, str) or not state:
+                if state != "resolvedSplit":
                     raise ValueError("split event has invalid resolution state")
+                anchor = event.get("anchorKey")
+                children = event.get("children")
+                residuals = event.get("residualPhysicalOccurrenceIDs")
+                if not isinstance(anchor, str) or not anchor or not isinstance(children, list) \
+                        or len(children) < 2 or not isinstance(residuals, list):
+                    raise ValueError("split event has invalid partition")
+                if not set(members) <= occurrences.keys():
+                    raise ValueError("split event references missing physical occurrence")
+                if any(occurrences[member].get("anchorKey") != anchor for member in members):
+                    raise ValueError("split event member belongs to another anchor")
+                assignments = []
+                child_keys = set()
+                for child in children:
+                    if not isinstance(child, dict) or not isinstance(child.get("lexicalKey"), str) \
+                            or not child["lexicalKey"] or child["lexicalKey"] in child_keys:
+                        raise ValueError("split event has invalid child identity")
+                    child_keys.add(child["lexicalKey"])
+                    child_members = child.get("assignedPhysicalOccurrenceIDs")
+                    if not isinstance(child_members, list) or not child_members:
+                        raise ValueError("split event has invalid child assignment")
+                    assignments.extend(child_members)
+                    if any(not isinstance(member, str) or member not in occurrences for member in child_members):
+                        raise ValueError("split event child references missing physical occurrence")
+                    if any(occurrences[member].get("finalLexicalKey") != child["lexicalKey"]
+                           or occurrences[member].get("assessmentIdentityPolicy") != "fullInference"
+                           or occurrences[member].get("resolutionState") != state
+                           for member in child_members):
+                        raise ValueError("split event child disagrees with occurrence assignment")
+                if any(not isinstance(member, str) or member not in occurrences for member in residuals):
+                    raise ValueError("split event residual references missing physical occurrence")
+                if len(assignments + residuals) != len(set(assignments + residuals)) \
+                        or set(assignments + residuals) != set(members):
+                    raise ValueError("split event partition does not cover membership exactly")
+                if any(occurrences[member].get("finalLexicalKey") is not None
+                       or occurrences[member].get("assessmentIdentityPolicy") != "directEvidenceOnly"
+                       or occurrences[member].get("resolutionState") != state
+                       for member in residuals):
+                    raise ValueError("split event residual disagrees with occurrence assignment")
+                repeated = set(members) & seen_physical
+                overlapping_support_count += len(repeated)
+                events_with_shared_support += bool(repeated)
+                seen_physical.update(members)
                 seen.add(decision_id)
                 states[state] += 1
                 event_member_sizes.append(len(members))
+            unique_support_count += len(seen_physical)
             doc = documents[run["documentID"]]
             per_document[run["documentID"]] += len(events)
             per_work[doc["workFamilyID"]] += len(events)
@@ -357,6 +418,9 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
             "eventMemberCountRange": [
                 min(event_member_sizes), max(event_member_sizes)
             ] if event_member_sizes else None,
+            "uniquePhysicalOccurrencesInEvents": unique_support_count,
+            "physicalSupportReusedAcrossEvents": overlapping_support_count,
+            "eventsWithOverlappingPhysicalSupport": events_with_shared_support,
             "eventPrecisionEvaluated": False,
         }
     return result
