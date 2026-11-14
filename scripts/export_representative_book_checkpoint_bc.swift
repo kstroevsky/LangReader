@@ -285,11 +285,40 @@ private func exportCheckpoint(
     )
     #endif
 
-    let occurrences = index?.lexicalOccurrenceAnalyses() ?? []
+    // Observe the prepared occurrences from the historical production
+    // lexicalSummaries projection, including its exact-surface anchor promotion.
+    var occurrences: [VocabularyOccurrenceAnalysis] = []
+    let productionSummaries = index?.lexicalSummaries(onPreparedOccurrences: {
+        occurrences = $0
+    }) ?? []
     let reconciled = reconciliationExport(
         occurrences: occurrences,
         scopeID: "\(bundle.documentAlias)|\(bundle.sampledTextSHA256)|\(languageMode)"
     )
+    let productionFullInference = Dictionary(
+        grouping: productionSummaries.filter { $0.assessmentPolicy == .fullInference },
+        by: \.canonicalKey
+    ).mapValues { $0.reduce(0) { $0 + $1.occurrenceCount } }
+    let exportedFullInference = Dictionary(
+        grouping: reconciled.assignments.values.compactMap { assignment -> String? in
+            assignment.assessmentIdentityPolicy == "fullInference"
+                ? assignment.finalLexicalKey : nil
+        },
+        by: { $0 }
+    ).mapValues(\.count)
+    let productionDirectCount = productionSummaries
+        .filter { $0.assessmentPolicy == .directEvidenceOnly }
+        .reduce(0) { $0 + $1.occurrenceCount }
+    let exportedDirectCount = reconciled.assignments.values.filter {
+        $0.assessmentIdentityPolicy == "directEvidenceOnly"
+    }.count
+    guard productionFullInference == exportedFullInference,
+          productionDirectCount == exportedDirectCount,
+          reconciled.assignments.count == occurrences.count else {
+        throw RepresentativeBookCheckpointExportError.invalid(
+            "checkpoint B/C observed reconciliation disagrees with its production summaries"
+        )
+    }
     let finalByID = reconciled.assignments
     let records = occurrences.compactMap { occurrence -> RepresentativeBookCheckpointRecord? in
         let range = occurrence.sourceRange

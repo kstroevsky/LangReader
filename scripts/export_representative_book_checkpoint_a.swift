@@ -22,49 +22,60 @@ private func exportBaseline(
         throw RepresentativeBookCheckpointExportError.invalid("checkpoint A could not build vocabulary index")
     }
 
+    // Observe the historical production aggregation after its POS reconciliation.
+    // The broad `matches(lemma:selectedForm:)` lookup crosses lexical groups.
+    var membersByKey: [String: [(unitIndex: Int, location: Int, length: Int, surface: String)]] = [:]
+    let summaries = index.lemmaSummaries(onMember: { key, unitIndex, location, length, surface in
+        membersByKey[key, default: []].append((unitIndex, location, length, surface))
+    })
     var records: [RepresentativeBookCheckpointRecord] = []
-    for summary in index.lemmaSummaries() {
-        let matches = index.matches(
-            lemma: summary.displayLemma,
-            selectedForm: summary.displayLemma
-        )
-        for (unitIndex, occurrences) in matches.enumerated() {
-            guard bundle.sampledUnitNumbers.indices.contains(unitIndex) else { continue }
-            for occurrence in occurrences {
-                let physicalID = representativeBookPhysicalOccurrenceID(
-                    unitIndex: unitIndex,
-                    location: occurrence.range.location,
-                    length: occurrence.range.length
+    for summary in summaries {
+        let members = membersByKey[summary.canonicalKey] ?? []
+        guard members.count == summary.occurrenceCount else {
+            throw RepresentativeBookCheckpointExportError.invalid(
+                "checkpoint A production summary membership count disagrees with its observed members"
+            )
+        }
+        for member in members {
+            let unitIndex = member.unitIndex
+            guard bundle.sampledUnitNumbers.indices.contains(unitIndex) else {
+                throw RepresentativeBookCheckpointExportError.invalid(
+                    "checkpoint A observed occurrence lies outside the sampled text"
                 )
-                records.append(RepresentativeBookCheckpointRecord(
-                    assignmentID: representativeBookSHA256(
-                        "\(physicalID)|\(summary.canonicalKey)"
-                    ),
-                    physicalOccurrenceID: physicalID,
-                    sampledUnitIndex: unitIndex,
-                    sourceUnitNumber: bundle.sampledUnitNumbers[unitIndex],
-                    utf16Location: occurrence.range.location,
-                    utf16Length: occurrence.range.length,
-                    surface: occurrence.matchedText,
-                    requestedLanguage: bundle.languageCode,
-                    detectedLanguage: nil,
-                    routedLanguage: bundle.languageCode,
-                    lemmaOrAnchor: summary.lemmaKey,
-                    anchorKey: nil,
-                    predictedPartOfSpeech: summary.partOfSpeech.rawValue,
-                    finalLexicalKey: summary.canonicalKey,
-                    resolutionState: nil,
-                    assessmentIdentityPolicy: nil,
-                    contextFingerprint: representativeBookContextFingerprint(
-                        text: bundle.sampledTexts[unitIndex],
-                        location: occurrence.range.location,
-                        length: occurrence.range.length
-                    ),
-                    providers: ["appleNaturalLanguage@osManaged"],
-                    reconcilerVersion: nil,
-                    analyses: []
-                ))
             }
+            let physicalID = representativeBookPhysicalOccurrenceID(
+                unitIndex: unitIndex,
+                location: member.location,
+                length: member.length
+            )
+            records.append(RepresentativeBookCheckpointRecord(
+                assignmentID: representativeBookSHA256(
+                    "\(physicalID)|\(summary.canonicalKey)"
+                ),
+                physicalOccurrenceID: physicalID,
+                sampledUnitIndex: unitIndex,
+                sourceUnitNumber: bundle.sampledUnitNumbers[unitIndex],
+                utf16Location: member.location,
+                utf16Length: member.length,
+                surface: member.surface,
+                requestedLanguage: bundle.languageCode,
+                detectedLanguage: nil,
+                routedLanguage: bundle.languageCode,
+                lemmaOrAnchor: summary.lemmaKey,
+                anchorKey: nil,
+                predictedPartOfSpeech: summary.partOfSpeech.rawValue,
+                finalLexicalKey: summary.canonicalKey,
+                resolutionState: nil,
+                assessmentIdentityPolicy: nil,
+                contextFingerprint: representativeBookContextFingerprint(
+                    text: bundle.sampledTexts[unitIndex],
+                    location: member.location,
+                    length: member.length
+                ),
+                providers: ["appleNaturalLanguage@osManaged"],
+                reconcilerVersion: nil,
+                analyses: []
+            ))
         }
     }
     records.sort {

@@ -10,6 +10,7 @@ import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
+from prepare_representative_book_checkpoint_source import prepare_checkpoint_source
 from representative_book_probability_audit_contract import (
     MODES as AUDIT_MODES,
     digest as audit_digest,
@@ -226,6 +227,8 @@ def harness_sha256(repo: Path, checkpoint: str) -> str:
             else "scripts/export_representative_book_checkpoint_bc.swift"
         ),
         repo / "scripts/run_representative_book_checkpoint_exports.py",
+        repo / "scripts/prepare_representative_book_checkpoint_source.py",
+        repo / "scripts/test_representative_book_checkpoint_reconciliation.swift",
     ]
     digest = hashlib.sha256()
     for path in paths:
@@ -267,10 +270,13 @@ def archive_checkpoint(repo: Path, revision: str, destination: Path, include_c_a
         raise subprocess.CalledProcessError(status, archive.args)
 
 
-def compile_exporter(repo: Path, checkpoint: str, revision: str, temp: Path) -> Path:
+def compile_exporter(
+    repo: Path, checkpoint: str, revision: str, temp: Path, *, fidelity_test: bool = False
+) -> Path:
     archived = temp / "source"
     archived.mkdir()
     archive_checkpoint(repo, revision, archived, include_c_app=checkpoint == "C")
+    prepare_checkpoint_source(archived, checkpoint)
     build = temp / "build"
     build.mkdir()
     run(
@@ -300,6 +306,22 @@ def compile_exporter(repo: Path, checkpoint: str, revision: str, temp: Path) -> 
         command.append(str(repo / "scripts/export_representative_book_checkpoint_bc.swift"))
     command.extend(["-o", str(output)])
     run(command, cwd=repo)
+    if fidelity_test and checkpoint in ("B", "C"):
+        source_path = repo / "scripts/export_representative_book_checkpoint_bc.swift"
+        source = source_path.read_text(encoding="utf-8")
+        marker = "\n@main\nprivate enum CheckpointBCExporterCLI"
+        if source.count(marker) != 1:
+            raise ValueError("checkpoint B/C exporter entry-point boundary changed")
+        fixture_source = temp / "reconciliation-fidelity.swift"
+        fixture_source.write_text(
+            source.split(marker, 1)[0] + "\n"
+            + (repo / "scripts/test_representative_book_checkpoint_reconciliation.swift").read_text(),
+            encoding="utf-8",
+        )
+        fixture_command = command[:command.index(str(source_path))]
+        fixture_command += [str(fixture_source), "-o", str(temp / "reconciliation-fidelity")]
+        run(fixture_command, cwd=repo)
+        run([str(temp / "reconciliation-fidelity")], cwd=repo)
     return output
 
 
@@ -564,6 +586,7 @@ def export_bundles(
     output_dir: Path,
     checkpoints: list[str],
     confirmatory_freeze: Path | None = None,
+    fidelity_test: bool = False,
 ) -> None:
     bundles = [
         (path, json.loads(path.read_text(encoding="utf-8")))
@@ -588,6 +611,7 @@ def export_bundles(
                 checkpoint,
                 CHECKPOINTS[checkpoint],
                 Path(raw_temp),
+                fidelity_test=fidelity_test,
             )
 
         multiple = len(bundle_paths) > 1
@@ -611,6 +635,7 @@ def export_bundle(
     output_dir: Path,
     checkpoints: list[str],
     confirmatory_freeze: Path | None = None,
+    fidelity_test: bool = False,
 ) -> None:
     export_bundles(
         repo,
@@ -618,6 +643,7 @@ def export_bundle(
         output_dir,
         checkpoints,
         confirmatory_freeze,
+        fidelity_test=fidelity_test,
     )
 
 
@@ -835,7 +861,7 @@ def main() -> int:
             temp = Path(raw_temp)
             bundle = temp / "bundle.json"
             write_self_test_bundle(bundle)
-            export_bundle(repo, bundle, temp / "out", checkpoints)
+            export_bundle(repo, bundle, temp / "out", checkpoints, fidelity_test=True)
         print("representative-book checkpoint exporter self-test passed")
         return 0
 
