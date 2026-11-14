@@ -33,11 +33,13 @@ from build_representative_book_probability_audit import (
 from build_representative_book_development_automated_report import build_report as build_automated_report
 from build_representative_book_development_feasibility import (
     _possible_differences,
+    _split_claim_preflight,
     _split_event_diagnostics,
     _synthetic_precision,
     _transition_diagnostics,
     _unique_to_absent_diagnostics,
     _weighted_bounds,
+    _wilson_lower,
 )
 from build_representative_book_reference import (
     REFERENCE_ALIGNMENT_POLICY,
@@ -703,6 +705,7 @@ def test_development_feasibility_diagnostics() -> None:
         event = {
             "decisionID": "unit-test-decision",
             "anchorKey": "test-anchor",
+            "providers": ["fixture-provider"],
             "memberPhysicalOccurrenceIDs": ["physical-1", "physical-2"],
             "resolutionState": "resolvedSplit",
             "children": [
@@ -719,7 +722,7 @@ def test_development_feasibility_diagnostics() -> None:
         ]
 
         def manifest_for(events, inventory=None):
-            output.write_text(json.dumps({"splitEvents": events, "records": (
+            output.write_text(json.dumps({"sourceUnitKind": "page", "splitEvents": events, "records": (
                 records if inventory is None else inventory
             )}), encoding="utf-8")
             return {"runs": [{
@@ -736,6 +739,20 @@ def test_development_feasibility_diagnostics() -> None:
         assert split["B-requested"]["uniquePhysicalOccurrencesInEvents"] == 2
         assert split["B-requested"]["physicalSupportReusedAcrossEvents"] == 0
         assert split["B-requested"]["eventPrecisionEvaluated"] is False
+        assert split["B-requested"]["byProviderSet"] == {"fixture-provider": 1}
+        assert split["B-requested"]["bySourceUnitKind"] == {"page": 1}
+        assert split["B-requested"]["bySourceFormat"] == {
+            frame["documents"][0]["sourceFormat"]: 1
+        }
+        same_event_other_mode = manifest_for([event])
+        same_event_other_mode["runs"].append({
+            **same_event_other_mode["runs"][0], "mode": "C-requested"
+        })
+        paired = _split_event_diagnostics(frame, same_event_other_mode)
+        assert paired["crossModeComparisons"]["B-requested->C-requested"] == {
+            "sameCompleteEventPartition": 1, "onlyInLeft": 0, "onlyInRight": 0
+        }
+        assert paired["crossModeComparisons"]["B-requested->C-automatic"]["onlyInLeft"] == 1
         duplicate_support = {**event, "decisionID": "distinct-decision"}
         overlapping = _split_event_diagnostics(frame, manifest_for([event, duplicate_support]))
         assert overlapping["B-requested"]["actualEmittedEvents"] == 2
@@ -779,12 +796,30 @@ def test_development_feasibility_diagnostics() -> None:
             }])),
             "invalid resolution state",
         )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([{
+                **event, "providers": ["fixture-provider", "fixture-provider"],
+            }])),
+            "invalid provider provenance",
+        )
         incorrect_hash = manifest_for([event])
         output.write_text('{"splitEvents": []}', encoding="utf-8")
         expect_error(
             lambda: _split_event_diagnostics(frame, incorrect_hash),
             "checksum mismatch",
         )
+
+    assert math.isclose(_wilson_lower(245, 250), 0.954, abs_tol=0.001)
+    preflight = _split_claim_preflight(160)
+    assert preflight["status"] == "hypotheticalNoHumanLabels"
+    assert preflight["evaluableSampleSizeExamples"]["250"]["minimumCorrectAmongEvaluable"] == 245
+    assert preflight["evaluabilityAssumptions"]["1/1"]["additionalEmittedAboveCurrent"] == 90
+    assert preflight["evaluabilityAssumptions"]["49/50"]["minimumEmittedFor250Evaluable"] == 256
+    assert preflight["evaluabilityAssumptions"]["9/10"]["additionalEmittedAboveCurrent"] == 118
+    assert preflight["evaluabilityAssumptions"]["9/10"]["allEvent98PercentGateFeasibleAtRate"] is False
+    assert preflight["evaluabilityAssumptions"]["49/50"]["allEvent98PercentGateFeasibleAtRate"] is True
+    expect_error(lambda: _wilson_lower(3, 2), "feasible successes")
+    expect_error(lambda: _split_claim_preflight(-1), "negative emitted")
 
 
 def test_reference_alignment_and_cache() -> None:

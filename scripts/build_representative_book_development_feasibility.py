@@ -14,6 +14,7 @@ import math
 from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import Path
+from statistics import NormalDist
 
 from analyze_representative_book_probability_audit import (
     _deterministic_difference,
@@ -26,6 +27,57 @@ from representative_book_probability_audit_contract import MODES, digest
 
 CONTRASTS = (("A-requested", "B-requested"), ("B-requested", "C-automatic"))
 MIN_EVALUABLE_SPLIT_EVENTS = 250
+SPLIT_PRECISION_MINIMUM = Fraction(98, 100)
+SPLIT_WILSON_LOWER_MINIMUM = 0.95
+SPLIT_EVALUABILITY_ASSUMPTIONS = (Fraction(1), Fraction(49, 50), Fraction(9, 10), Fraction(4, 5))
+
+
+def _wilson_lower(correct: int, total: int) -> float:
+    if not 0 <= correct <= total or total == 0:
+        raise ValueError("Wilson interval requires a nonempty count and feasible successes")
+    z = NormalDist().inv_cdf(0.975)
+    proportion = correct / total
+    correction = z * z / total
+    return (
+        proportion + correction / 2
+        - z * math.sqrt(proportion * (1 - proportion) / total + correction / (4 * total))
+    ) / (1 + correction)
+
+
+def _split_claim_preflight(emitted: int) -> dict:
+    """Hypothetical support/precision arithmetic, without correctness or evaluability labels."""
+    if emitted < 0:
+        raise ValueError("negative emitted split-event count")
+    evaluable_examples = {}
+    for count in (250, 300, 400):
+        required = next(
+            correct for correct in range(count + 1)
+            if Fraction(correct, count) >= SPLIT_PRECISION_MINIMUM
+            and _wilson_lower(correct, count) >= SPLIT_WILSON_LOWER_MINIMUM
+        )
+        evaluable_examples[str(count)] = {
+            "minimumCorrectAmongEvaluable": required,
+            "maximumIncorrectAmongEvaluable": count - required,
+            "wilsonLowerAtMinimum": _wilson_lower(required, count),
+        }
+    scenarios = {}
+    for fraction in SPLIT_EVALUABILITY_ASSUMPTIONS:
+        minimum_emitted = math.ceil(Fraction(MIN_EVALUABLE_SPLIT_EVENTS) / fraction)
+        scenarios[f"{fraction.numerator}/{fraction.denominator}"] = {
+            "hypotheticalEvaluabilityFraction": float(fraction),
+            "minimumEmittedFor250Evaluable": minimum_emitted,
+            "additionalEmittedAboveCurrent": max(0, minimum_emitted - emitted),
+            "bestPossibleAllEventPrecisionAtRate": float(fraction),
+            "allEvent98PercentGateFeasibleAtRate": fraction >= SPLIT_PRECISION_MINIMUM,
+        }
+    return {
+        "status": "hypotheticalNoHumanLabels",
+        "minimumEvaluable": MIN_EVALUABLE_SPLIT_EVENTS,
+        "precisionThreshold": float(SPLIT_PRECISION_MINIMUM),
+        "twoSidedWilson95LowerThreshold": SPLIT_WILSON_LOWER_MINIMUM,
+        "evaluableSampleSizeExamples": evaluable_examples,
+        "evaluabilityAssumptions": scenarios,
+    }
 
 
 def _mass_summary(item_ids: list[str], population: dict[str, dict]) -> dict:
@@ -392,12 +444,17 @@ def _abstention_diagnostics(frame: dict, design: dict, predictions: dict) -> dic
 def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
     documents = {doc["documentID"]: doc for doc in frame["documents"]}
     result = {}
+    mode_signatures = {}
     for mode in MODES:
         per_document = Counter()
         per_work = Counter()
         per_language = Counter()
+        per_format = Counter()
+        per_source_unit_kind = Counter()
+        per_provider_set = Counter()
         states = Counter()
         event_member_sizes = []
+        signatures = set()
         unique_support_count = 0
         overlapping_support_count = 0
         events_with_shared_support = 0
@@ -476,6 +533,18 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                        or occurrences[member].get("resolutionState") != state
                        for member in residuals):
                     raise ValueError("split event residual disagrees with occurrence assignment")
+                providers = event.get("providers")
+                if not isinstance(providers, list) or any(
+                    not isinstance(provider, str) or not provider for provider in providers
+                ) or len(providers) != len(set(providers)):
+                    raise ValueError("split event has invalid provider provenance")
+                per_provider_set["+".join(sorted(providers)) or "none"] += 1
+                signatures.add((
+                    run["documentID"], anchor, tuple(sorted(members)),
+                    tuple(sorted((child["lexicalKey"], tuple(sorted(child["assignedPhysicalOccurrenceIDs"])))
+                                 for child in children)),
+                    tuple(sorted(residuals)),
+                ))
                 repeated = set(members) & seen_physical
                 overlapping_support_count += len(repeated)
                 events_with_shared_support += bool(repeated)
@@ -488,7 +557,10 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
             per_document[run["documentID"]] += len(events)
             per_work[doc["workFamilyID"]] += len(events)
             per_language[doc["language"]] += len(events)
+            per_format[doc["sourceFormat"]] += len(events)
+            per_source_unit_kind[export["sourceUnitKind"]] += len(events)
         count = sum(per_document.values())
+        mode_signatures[mode] = signatures
         candidate_mode = mode != "A-requested"
         active_work_counts = [v for v in per_work.values() if v]
         active_doc_counts = [v for v in per_document.values() if v]
@@ -509,6 +581,9 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                 count ** 2 / sum(x * x for x in active_work_counts) if count else 0
             ),
             "byLanguage": dict(sorted(per_language.items())),
+            "bySourceFormat": dict(sorted(per_format.items())),
+            "bySourceUnitKind": dict(sorted(per_source_unit_kind.items())),
+            "byProviderSet": dict(sorted(per_provider_set.items())),
             "byWorkFamily": dict(sorted(per_work.items())),
             "byDocument": dict(sorted(per_document.items())),
             "resolutionStates": dict(sorted(states.items())),
@@ -518,8 +593,21 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
             "uniquePhysicalOccurrencesInEvents": unique_support_count,
             "physicalSupportReusedAcrossEvents": overlapping_support_count,
             "eventsWithOverlappingPhysicalSupport": events_with_shared_support,
+            "hypotheticalClaimPreflight": _split_claim_preflight(count) if candidate_mode else None,
             "eventPrecisionEvaluated": False,
         }
+    result["crossModeComparisons"] = {
+        f"{left}->{right}": {
+            "sameCompleteEventPartition": len(mode_signatures[left] & mode_signatures[right]),
+            "onlyInLeft": len(mode_signatures[left] - mode_signatures[right]),
+            "onlyInRight": len(mode_signatures[right] - mode_signatures[left]),
+        }
+        for left, right in (
+            ("B-requested", "C-requested"),
+            ("B-requested", "C-automatic"),
+            ("C-requested", "C-automatic"),
+        )
+    }
     return result
 
 
