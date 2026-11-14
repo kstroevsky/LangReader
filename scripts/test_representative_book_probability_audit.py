@@ -55,6 +55,7 @@ from representative_book_probability_audit_contract import (
     identity,
     validate_certificate,
     validate_frame,
+    validate_frame_source_bundles,
     validate_human_label_log,
     validate_reference_output,
     validate_run_dispositions,
@@ -208,6 +209,101 @@ def test_identity_and_frame() -> None:
             key: value for key, value in malformed.items() if key != "frameSHA256"
         })
         expect_error(lambda malformed=malformed: validate_frame(malformed), message)
+
+
+def test_physical_sample_bundle_validation() -> None:
+    text0 = "Start 😀 e\u0301 Straße End"
+    text1 = "a" * 120 + " Tiger " + "b" * 120
+    texts = [text0, text1]
+    sampled_hash = hashlib.sha256("\n\x1e\n".join(texts).encode("utf-8")).hexdigest()
+    document = {
+        "documentID": "en-physical", "workFamilyID": "physical", "language": "en",
+        "dataRole": "development", "panel": "ordinaryOccurrence",
+        "sourceSHA256": "1" * 64, "sourceFormat": "pdf",
+        "sampledTextSHA256": sampled_hash,
+        "candidateSelectionPolicyVersion": "representative-book-ordinary-occurrence-v2",
+        "sourceUnitCount": 2, "sampledUnitNumbers": [1, 2],
+        "disposition": "eligible", "occurrences": [], "occurrenceCount": 2,
+    }
+    for unit_index, surface, context in (
+        (0, "Straße", "Start 😀 e\u0301 Straße End"),
+        (1, "Tiger", "a" * 89 + " Tiger " + "b" * 89),
+    ):
+        text = texts[unit_index]
+        start = text.index(surface)
+        occurrence = {
+            "sourceUnitNumber": unit_index + 1, "sampledUnitIndex": unit_index,
+            "utf16Location": len(text[:start].encode("utf-16-le")) // 2,
+            "utf16Length": len(surface.encode("utf-16-le")) // 2,
+            "surface": surface, "context": context,
+            "contextFingerprint": hashlib.sha256(context.encode("utf-8")).hexdigest(),
+        }
+        occurrence["itemID"] = identity(occurrence, document)
+        document["occurrences"].append(occurrence)
+    frame = {
+        "schemaVersion": 1, "evidenceRoute": "probabilityAudit", "artifactKind": "sourceFrame",
+        "role": "development", "panel": "ordinaryOccurrence",
+        "sourceManifestSHA256": "a" * 64, "documents": [document],
+        "processingScope": "sampledTextAndIndex", "languageProbeScope": "sampledTextDiagnostic",
+        "identityPolicy": "lowercase-lemma-coarse-pos-v1",
+    }
+    frame["frameSHA256"] = digest(frame)
+    bundle = {
+        "schemaVersion": 2, "panel": document["panel"],
+        "sourceSHA256": document["sourceSHA256"],
+        "sampledTextSHA256": sampled_hash, "languageCode": document["language"],
+        "documentFormat": document["sourceFormat"], "dataRole": document["dataRole"],
+        "candidateSelectionPolicyVersion": document["candidateSelectionPolicyVersion"],
+        "sourceUnitCount": 2, "sampledUnitNumbers": [1, 2],
+        "sampledTexts": texts, "containsExtractedProse": True,
+    }
+
+    def modified_frame(**mutation) -> dict:
+        changed = copy.deepcopy(frame)
+        item = changed["documents"][0]["occurrences"][0]
+        item.update(mutation)
+        item["itemID"] = identity(item, changed["documents"][0])
+        changed["frameSHA256"] = digest({key: value for key, value in changed.items() if key != "frameSHA256"})
+        return changed
+
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        path = directory / "bundle.json"
+        path.write_text(json.dumps(bundle, ensure_ascii=False), encoding="utf-8")
+        index = {document["documentID"]: str(path)}
+        assert validate_frame_source_bundles(frame, index) == {document["documentID"]: texts}
+        expect_error(lambda: validate_frame_source_bundles(frame, {}), "source bundle missing")
+        expect_error(lambda: validate_frame_source_bundles(frame, {document["documentID"]: str(directory / "absent.json")}), "unreadable")
+        expect_error(lambda: validate_frame_source_bundles(modified_frame(utf16Location=7), index), "UTF-16 boundary")
+        expect_error(lambda: validate_frame_source_bundles(modified_frame(utf16Location=1000), index), "UTF-16 boundary")
+        expect_error(lambda: validate_frame_source_bundles(modified_frame(surface="wrong"), index), "source span")
+        expect_error(lambda: validate_frame_source_bundles(modified_frame(context="wrong"), index), "source context")
+        expect_error(lambda: validate_frame_source_bundles(modified_frame(contextFingerprint="f" * 64), index), "context fingerprint")
+        tampered_bundle = copy.deepcopy(bundle)
+        tampered_bundle["sampledTexts"][0] += "!"
+        path.write_text(json.dumps(tampered_bundle), encoding="utf-8")
+        expect_error(lambda: validate_frame_source_bundles(frame, index), "sampled text hash")
+        path.write_text("{invalid", encoding="utf-8")
+        expect_error(lambda: validate_frame_source_bundles(frame, index), "unreadable")
+        path.write_text(json.dumps(bundle), encoding="utf-8")
+        tampered_bundle = {**bundle, "sourceUnitCount": 99}
+        path.write_text(json.dumps(tampered_bundle), encoding="utf-8")
+        expect_error(lambda: validate_frame_source_bundles(frame, index), "provenance differs")
+
+        frame_path = directory / "frame.json"
+        design_path = directory / "design.json"
+        index_path = directory / "index.json"
+        frame_path.write_text(json.dumps(frame), encoding="utf-8")
+        design_path.write_text(json.dumps(make_design(frame, seed="physical", quotas={"en": 2, "de": 0})), encoding="utf-8")
+        index_path.write_text(json.dumps(index), encoding="utf-8")
+        result = subprocess.run([
+            sys.executable, str(ROOT / "scripts/serve_representative_book_probability_audit.py"),
+            "--frame", str(frame_path), "--bundle-index", str(index_path),
+            "--design", str(design_path), "--state-dir", str(directory / "state"),
+            "--register-reviewer", "test", "--languages", "en",
+        ], capture_output=True, text=True, check=False)
+        assert result.returncode != 0 and "provenance differs" in result.stderr
+        assert not (directory / "state" / "reviewers.jsonl").exists()
 
 
 def test_equal_work_design() -> None:
@@ -1538,6 +1634,7 @@ def test_certificates_and_release_isolation() -> None:
 
 def main() -> int:
     test_identity_and_frame()
+    test_physical_sample_bundle_validation()
     test_equal_work_design()
     test_reference_alignment_and_cache()
     test_exact_binomial_bounds()

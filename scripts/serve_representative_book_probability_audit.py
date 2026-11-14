@@ -28,6 +28,7 @@ from representative_book_probability_audit_contract import (
     human_reliability_summary,
     human_response_key,
     validate_frame,
+    validate_frame_source_bundles,
     validate_human_label_log,
 )
 
@@ -961,6 +962,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--frame", type=Path, required=True)
+    parser.add_argument("--bundle-index", type=Path, required=True, help="private documentID to sample bundle path JSON")
     parser.add_argument("--design", type=Path, required=True)
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
@@ -982,6 +984,7 @@ def main() -> int:
     if args.host not in {"127.0.0.1", "::1", "localhost"}:
         raise ValueError("review interface may bind only to loopback")
     frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)
+    validate_frame_source_bundles(frame, json.loads(args.bundle_index.read_text(encoding="utf-8")))
     design = json.loads(args.design.read_text(encoding="utf-8")); validate_design(frame, design)
     if args.register_reviewer:
         languages = [value.strip() for value in (args.languages or "").split(",") if value.strip()]

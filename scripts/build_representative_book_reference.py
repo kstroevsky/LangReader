@@ -9,7 +9,9 @@ import json
 from pathlib import Path
 
 from representative_book_lexical_identity import canonical_lemma
-from representative_book_probability_audit_contract import SCHEMA, digest, require_hash, validate_frame
+from representative_book_probability_audit_contract import (
+    SCHEMA, digest, require_hash, validate_frame_source_bundles,
+)
 
 UPOS = {"NOUN": "noun", "PROPN": "noun", "VERB": "verb", "AUX": "verb", "ADJ": "adjective",
         "ADV": "adverb", "PRON": "pronoun", "DET": "determiner", "ADP": "preposition",
@@ -192,7 +194,7 @@ def cached_tokens(cache_dir: Path | None, *, text: str, language: str, config: d
 
 def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index: dict[str, dict],
                   cache_dir: Path | None = None) -> dict:
-    validate_frame(frame)
+    verified_texts = validate_frame_source_bundles(frame, bundle_index)
     try:
         import stanza
         from stanza.pipeline.core import DownloadMethod
@@ -228,14 +230,7 @@ def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index
         if doc["disposition"] != "eligible":
             result["documents"].append(entry)
             continue
-        if doc["documentID"] not in bundle_index:
-            raise ValueError("source bundle missing for eligible frame document")
-        bundle = json.loads(Path(bundle_index[doc["documentID"]]).read_text())
-        if bundle.get("sourceSHA256") != doc["sourceSHA256"] or bundle.get("sampledTextSHA256") != doc["sampledTextSHA256"]:
-            raise ValueError("source text/bundle identity mismatch")
-        texts = bundle["sampledTexts"]
-        if hashlib.sha256("\n\x1e\n".join(texts).encode()).hexdigest() != doc["sampledTextSHA256"]:
-            raise ValueError("sample bundle text hash mismatch")
+        texts = verified_texts[doc["documentID"]]
         for index, text in enumerate(texts):
             config = configuration_index[doc["language"]]
             def produce_tokens() -> list[dict]:

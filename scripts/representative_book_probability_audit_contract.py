@@ -189,6 +189,86 @@ def validate_frame(frame: dict) -> None:
             seen_items.add(o["itemID"])
 
 
+def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str]) -> dict[str, list[str]]:
+    """Verify frozen physical occurrences against private, source-bound sample bundles.
+
+    The candidate producer measures spans in UTF-16 and builds context from 90
+    Swift Character (extended grapheme cluster) positions on either side.
+    """
+    validate_frame(frame)
+    if not isinstance(bundle_index, dict):
+        raise ValueError("source bundle index must map document IDs to bundle paths")
+    try:
+        import regex  # Unicode extended grapheme clusters, matching Swift Character boundaries.
+    except ImportError as exc:
+        raise RuntimeError("source bundle validation requires the Python 'regex' package") from exc
+
+    verified: dict[str, list[str]] = {}
+    for doc in frame["documents"]:
+        if doc["disposition"] != "eligible":
+            continue
+        doc_id = doc["documentID"]
+        path = bundle_index.get(doc_id)
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"source bundle missing for eligible frame document {doc_id}")
+        try:
+            bundle = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"source bundle unreadable for {doc_id}") from exc
+        if not isinstance(bundle, dict) or any(
+            bundle.get(bundle_key) != doc.get(doc_key)
+            for bundle_key, doc_key in (
+                ("sourceSHA256", "sourceSHA256"),
+                ("sampledTextSHA256", "sampledTextSHA256"),
+                ("languageCode", "language"),
+                ("documentFormat", "sourceFormat"),
+                ("dataRole", "dataRole"),
+                ("panel", "panel"),
+                ("candidateSelectionPolicyVersion", "candidateSelectionPolicyVersion"),
+                ("sourceUnitCount", "sourceUnitCount"),
+                ("sampledUnitNumbers", "sampledUnitNumbers"),
+            )
+        ) or bundle.get("schemaVersion") != 2 or bundle.get("containsExtractedProse") is not True:
+            raise ValueError(f"source bundle provenance differs from frame for {doc_id}")
+        texts = bundle.get("sampledTexts")
+        if (not isinstance(texts, list) or len(texts) != len(doc["sampledUnitNumbers"])
+                or any(not isinstance(text, str) for text in texts)):
+            raise ValueError(f"source bundle sampled units malformed for {doc_id}")
+        actual_hash = hashlib.sha256("\n\x1e\n".join(texts).encode("utf-8")).hexdigest()
+        if actual_hash != doc["sampledTextSHA256"]:
+            raise ValueError(f"source bundle sampled text hash mismatch for {doc_id}")
+
+        occurrences_by_unit: dict[int, list[dict]] = {}
+        for item in doc["occurrences"]:
+            occurrences_by_unit.setdefault(item["sampledUnitIndex"], []).append(item)
+        for unit_index, occurrences in occurrences_by_unit.items():
+            text = texts[unit_index]
+            utf16 = [0]
+            for char in text:
+                utf16.append(utf16[-1] + (2 if ord(char) > 0xFFFF else 1))
+            offsets = {offset: index for index, offset in enumerate(utf16)}
+            graphemes = [match.start() for match in regex.finditer(r"\X", text)] + [len(text)]
+            grapheme_indices = {offset: index for index, offset in enumerate(graphemes)}
+            for item in occurrences:
+                start = offsets.get(item["utf16Location"])
+                end = offsets.get(item["utf16Location"] + item["utf16Length"])
+                if start is None or end is None or start >= end:
+                    raise ValueError(f"occurrence UTF-16 boundary invalid for {doc_id}")
+                if text[start:end] != item["surface"]:
+                    raise ValueError(f"occurrence source span mismatch for {doc_id}")
+                if start not in grapheme_indices or end not in grapheme_indices:
+                    raise ValueError(f"occurrence grapheme boundary invalid for {doc_id}")
+                left = graphemes[max(0, grapheme_indices[start] - 90)]
+                right = graphemes[min(len(graphemes) - 1, grapheme_indices[end] + 90)]
+                expected_context = " ".join(text[left:right].split())
+                if item["context"] != expected_context:
+                    raise ValueError(f"occurrence source context mismatch for {doc_id}")
+                if hashlib.sha256(item["context"].encode("utf-8")).hexdigest() != item["contextFingerprint"]:
+                    raise ValueError(f"occurrence context fingerprint mismatch for {doc_id}")
+        verified[doc_id] = texts
+    return verified
+
+
 def validate_reference_output(value: dict, frame: dict) -> None:
     validate_frame(frame)
     if value.get("schemaVersion") != SCHEMA \
