@@ -9,6 +9,8 @@ import math
 import subprocess
 import sys
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 
@@ -68,9 +70,12 @@ from serve_representative_book_probability_audit import (
     blind_item,
     export_human_label_log,
     next_item,
+    read_jsonl,
     record_reviewer_qualification,
     record_timer_event,
     register_reviewer,
+    save_adjudication,
+    save_submission,
     seal_first_pass,
     timer_summary,
     validate_adjudication,
@@ -760,6 +765,13 @@ def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
             "reason": "independent passes disagree and the ambiguity remains unresolved",
         })
         append_jsonl(state / "adjudications.jsonl", adjudication)
+        replayed_adjudication = save_adjudication(frame, frozen_design, state, {
+            "reviewerID": "r2", "itemID": second["itemID"], "action": "cannotJudge",
+            "reason": "independent passes disagree and the ambiguity remains unresolved",
+        })
+        assert replayed_adjudication == {
+            "accepted": True, "adjudicationSHA256": digest(adjudication), "replayed": True,
+        }
         expect_error(
             lambda: validate_adjudication(frame, frozen_design, state, {
                 "reviewerID": "r2",
@@ -884,6 +896,96 @@ def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
         assert capped["activeReviewers"] == []
         assert capped["capReached"] is True
         return frame, frozen_design, human_log, make_reference(frame)
+
+
+def test_concurrent_review_state_transactions() -> None:
+    frame = make_frame()
+    en_item = next(
+        occurrence["itemID"]
+        for doc in frame["documents"] if doc["language"] == "en"
+        for occurrence in doc["occurrences"]
+    )
+    design = make_design(
+        frame, seed="concurrency", quotas={"en": 2, "de": 2},
+        diagnostic_ids=[en_item], forecast_seconds_per_judgment=1,
+        adjudication_reserve_seconds=2,
+    )
+
+    def concurrent(count: int, operation):
+        barrier = threading.Barrier(count)
+
+        def invoke(index: int):
+            barrier.wait(timeout=10)
+            try:
+                return operation(index)
+            except ValueError as error:
+                return error
+
+        with ThreadPoolExecutor(max_workers=count) as executor:
+            return list(executor.map(invoke, range(count)))
+
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw) / "state"
+        registrations = concurrent(4, lambda _: register_reviewer(state, "r1", ["en"], True))
+        assert all(row == registrations[0] for row in registrations)
+        assert len(read_jsonl(state / "reviewers.jsonl")) == 1
+        register_reviewer(state, "r2", ["en"], True)
+        sessions = concurrent(4, lambda _: record_timer_event(state, design, "r1", "start"))
+        assert all("r1" in session["activeReviewers"] for session in sessions)
+        assert len(read_jsonl(state / "timer-events.jsonl")) == 1
+        record_timer_event(state, design, "r2", "start")
+
+        for reviewer in ("r1", "r2"):
+            response = save_submission(frame, design, state, {
+                "reviewerID": reviewer, "queue": "diagnostic", "pass": "first",
+                "itemID": en_item, "action": "approve", "lemma": "word", "pos": "noun",
+            })
+            assert response["accepted"]
+
+        qualification_options = {
+            "reviewer_id": "r1", "language": "en", "calibration_item_ids": [en_item],
+            "calibration_result": "passedKnownReferenceCalibration",
+            "calibration_reference_sha256": "4" * 64, "limitations": [],
+        }
+        qualifications = concurrent(4, lambda _: record_reviewer_qualification(
+            frame, design, state, **qualification_options
+        ))
+        assert all(row == qualifications[0] for row in qualifications)
+        assert len(read_jsonl(state / "qualifications.jsonl")) == 1
+        record_reviewer_qualification(frame, design, state, **{**qualification_options, "reviewer_id": "r2"})
+
+        first, _ = next_item(frame, design, state, "r1", queue="probability", review_pass="first")
+        assert first is not None
+        response = {
+            "reviewerID": "r1", "queue": "probability", "pass": "first",
+            "itemID": first["itemID"], "action": "approve", "lemma": "word", "pos": "noun",
+        }
+        same = concurrent(4, lambda _: save_submission(frame, design, state, response))
+        assert all(row["accepted"] for row in same)
+        assert len({row["submissionSHA256"] for row in same}) == 1
+        assert sum(not row["replayed"] for row in same) == 1
+        assert len([row for row in read_jsonl(state / "submissions.jsonl")
+                    if row["queue"] == "probability"]) == 1
+        expect_error(lambda: save_submission(frame, design, state, {**response, "lemma": "changed"}), "immutable")
+
+        # Two reviewers can independently receive the same next item. Exactly one may save.
+        contender, _ = next_item(frame, design, state, "r1", queue="probability", review_pass="first")
+        competitor, _ = next_item(frame, design, state, "r2", queue="probability", review_pass="first")
+        assert contender is not None and contender["itemID"] == competitor["itemID"]
+        outcome = concurrent(2, lambda index: save_submission(frame, design, state, {
+            **response, "reviewerID": ("r1", "r2")[index], "itemID": contender["itemID"],
+        }))
+        assert sum(isinstance(result, ValueError) for result in outcome) == 1
+        assert sum(isinstance(result, dict) for result in outcome) == 1
+        assert len([row for row in read_jsonl(state / "submissions.jsonl")
+                    if row["queue"] == "probability"]) == 2
+
+        seals = concurrent(2, lambda _: seal_first_pass(design, state))
+        assert seals[0] == seals[1]
+        assert len(seals[0]["firstPassItemIDs"]) == 2
+        blocked, _ = next_item(frame, design, state, "r1", queue="probability", review_pass="first")
+        assert blocked is None
+        assert save_submission(frame, design, state, response)["replayed"]
 
 
 def test_certificates_and_release_isolation() -> None:
@@ -1441,6 +1543,7 @@ def main() -> int:
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
     test_scheduled_output_integrity()
+    test_concurrent_review_state_transactions()
     test_certificates_and_release_isolation()
     print("representative-book probability-audit tests passed")
     return 0

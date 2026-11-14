@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
+import inspect
 import json
 import math
 import os
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from functools import wraps
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,6 +86,34 @@ def append_jsonl(path: Path, value: dict) -> None:
         os.close(fd)
 
 
+@contextmanager
+def state_transaction(state_dir: Path):
+    """Serialize review-state transactions across threads and local processes."""
+    state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(state_dir / ".review-state.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def serialized_state_change(function):
+    parameters = list(inspect.signature(function).parameters)
+    state_dir_position = parameters.index("state_dir")
+
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        state_dir = kwargs.get("state_dir")
+        if state_dir is None:
+            state_dir = args[state_dir_position]
+        with state_transaction(state_dir):
+            return function(*args, **kwargs)
+
+    return wrapped
+
+
 def item_index(frame: dict) -> dict[str, tuple[dict, dict]]:
     result = {}
     for doc in frame["documents"]:
@@ -104,6 +137,7 @@ def blind_item(frame: dict, item_id: str) -> dict:
     }
 
 
+@serialized_state_change
 def register_reviewer(state_dir: Path, reviewer_id: str, languages: list[str], ontology_acknowledged: bool) -> dict:
     if not reviewer_id.strip() or not set(languages) <= {"en", "de"} or not languages:
         raise ValueError("reviewer requires an ID and declared EN/DE competence")
@@ -126,6 +160,7 @@ def register_reviewer(state_dir: Path, reviewer_id: str, languages: list[str], o
     return value
 
 
+@serialized_state_change
 def record_reviewer_qualification(
     frame: dict,
     design: dict,
@@ -177,8 +212,6 @@ def record_reviewer_qualification(
         row for row in read_jsonl(path)
         if row.get("reviewerID") == reviewer_id and row.get("language") == language
     ]
-    if prior:
-        raise ValueError("reviewer qualification is immutable for this reviewer/language")
     value = {
         "schemaVersion": 1,
         "artifactKind": "humanReviewerQualification",
@@ -201,6 +234,12 @@ def record_reviewer_qualification(
         "recordedAtUTC": utc_now(),
         "humanProvenance": True,
     }
+    if prior:
+        previous = prior[0]
+        comparable = {key: entry for key, entry in value.items() if key != "recordedAtUTC"}
+        if len(prior) == 1 and all(previous.get(key) == entry for key, entry in comparable.items()):
+            return previous
+        raise ValueError("reviewer qualification is immutable for this reviewer/language")
     value["qualificationSHA256"] = digest(value)
     append_jsonl(path, value)
     return value
@@ -362,6 +401,7 @@ def review_timer_summary(events: list[dict], design: dict, *, now: float | None 
     )
 
 
+@serialized_state_change
 def record_timer_event(state_dir: Path, design: dict, reviewer_id: str, action: str,
                        *, epoch_seconds: float | None = None) -> dict:
     if action not in {"start", "pause"}:
@@ -447,6 +487,8 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
         candidates = design["diagnosticIDs"]
     elif queue == "probability":
         if review_pass == "first":
+            if (state_dir / "first-pass-roster-seal.json").is_file():
+                return None, "First-pass review is closed by the sealed roster."
             first_done = len({
                 row["itemID"]
                 for row in submissions
@@ -593,6 +635,36 @@ def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict)
     }
 
 
+def _same_response(previous: dict, value: dict) -> bool:
+    action = value.get("action")
+    return (
+        previous.get("action") == action
+        and previous.get("lemma") == (str(value.get("lemma") or "").strip() if action == "approve" else None)
+        and previous.get("pos") == (str(value.get("pos") or "").strip() if action == "approve" else None)
+        and previous.get("reason") == (str(value.get("reason") or "").strip() or None)
+    )
+
+
+@serialized_state_change
+def save_submission(frame: dict, design: dict, state_dir: Path, value: dict) -> dict:
+    prior = next((
+        row for row in read_jsonl(state_dir / "submissions.jsonl")
+        if row.get("reviewerID") == value.get("reviewerID")
+        and row.get("queue") == value.get("queue")
+        and row.get("pass") == value.get("pass")
+        and row.get("itemID") == value.get("itemID")
+        and row.get("frameSHA256") == frame["frameSHA256"]
+        and row.get("auditDesignSHA256") == design["auditDesignSHA256"]
+    ), None)
+    if prior:
+        if not _same_response(prior, value):
+            raise ValueError("review submission is immutable and already exists")
+        return {"accepted": True, "submissionSHA256": digest(prior), "replayed": True}
+    result = validate_submission(frame, design, state_dir, value)
+    append_jsonl(state_dir / "submissions.jsonl", result)
+    return {"accepted": True, "submissionSHA256": digest(result), "replayed": False}
+
+
 def _answer_projection(entry: dict) -> dict:
     return {
         "action": entry["action"],
@@ -725,6 +797,25 @@ def validate_adjudication(frame: dict, design: dict, state_dir: Path, value: dic
     }
 
 
+@serialized_state_change
+def save_adjudication(frame: dict, design: dict, state_dir: Path, value: dict) -> dict:
+    prior = next((
+        row for row in read_jsonl(state_dir / "adjudications.jsonl")
+        if row.get("itemID") == value.get("itemID")
+        and row.get("reviewerID") == value.get("reviewerID")
+        and row.get("frameSHA256") == frame["frameSHA256"]
+        and row.get("auditDesignSHA256") == design["auditDesignSHA256"]
+    ), None)
+    if prior:
+        if not _same_response(prior, value):
+            raise ValueError("adjudication is immutable and already exists")
+        return {"accepted": True, "adjudicationSHA256": digest(prior), "replayed": True}
+    result = validate_adjudication(frame, design, state_dir, value)
+    append_jsonl(state_dir / "adjudications.jsonl", result)
+    return {"accepted": True, "adjudicationSHA256": digest(result), "replayed": False}
+
+
+@serialized_state_change
 def seal_first_pass(design: dict, state_dir: Path) -> dict:
     submissions = read_jsonl(state_dir / "submissions.jsonl")
     ids = sorted({
@@ -742,11 +833,21 @@ def seal_first_pass(design: dict, state_dir: Path) -> dict:
             raise ValueError("first-pass roster is already sealed with different contents")
         return existing
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(seal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=state_dir, delete=False) as output:
+            temp_path = Path(output.name)
+            output.write(json.dumps(seal, indent=2, sort_keys=True) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
     return seal
 
 
+@serialized_state_change
 def export_human_label_log(frame: dict, design: dict, state_dir: Path, output: Path) -> dict:
     roster_path = state_dir / "first-pass-roster-seal.json"
     roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
@@ -805,14 +906,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 reviewer = query.get("reviewer", [""])[0]
                 queue = query.get("queue", ["probability"])[0]
                 review_pass = query.get("pass", ["first"])[0]
-                item, message = next_item(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
+                with state_transaction(self.state_dir):
+                    item, message = next_item(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
                 self._json(200, {"item": item, "statusMessage": message, "allowedPOS": sorted(VALID_POS)}); return
             if parsed.path == "/api/adjudication-next":
                 query = parse_qs(parsed.query)
                 reviewer = query.get("reviewer", [""])[0]
-                item, first, second, message = next_adjudication_item(
-                    self.frame, self.design, self.state_dir, reviewer
-                )
+                with state_transaction(self.state_dir):
+                    item, first, second, message = next_adjudication_item(
+                        self.frame, self.design, self.state_dir, reviewer
+                    )
                 self._json(200, {
                     "item": item,
                     "firstAnswer": first,
@@ -844,13 +947,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             if self.path == "/api/session":
                 result = record_timer_event(self.state_dir, self.design, value.get("reviewerID", ""), value.get("action", "")); self._json(200, result); return
             if self.path == "/api/submit":
-                result = validate_submission(self.frame, self.design, self.state_dir, value)
-                append_jsonl(self.state_dir / "submissions.jsonl", result)
-                self._json(200, {"accepted": True, "submissionSHA256": digest(result)}); return
+                self._json(200, save_submission(self.frame, self.design, self.state_dir, value)); return
             if self.path == "/api/adjudicate":
-                result = validate_adjudication(self.frame, self.design, self.state_dir, value)
-                append_jsonl(self.state_dir / "adjudications.jsonl", result)
-                self._json(200, {"accepted": True, "adjudicationSHA256": digest(result)}); return
+                self._json(200, save_adjudication(self.frame, self.design, self.state_dir, value)); return
             self._json(404, {"error": "not found"})
         except Exception as error:
             self._json(400, {"error": str(error)})
