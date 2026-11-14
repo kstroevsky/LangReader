@@ -139,7 +139,25 @@ def validate_frame(frame: dict) -> None:
             raise ValueError("occurrence count mismatch")
         if doc["disposition"] != "eligible" and doc["occurrences"]:
             raise ValueError("failed source contains a fabricated population")
+        sampled_units = doc.get("sampledUnitNumbers", [])
+        if doc["disposition"] == "eligible" and (
+            not isinstance(sampled_units, list)
+            or not sampled_units
+            or any(type(unit) is not int for unit in sampled_units)
+        ):
+            raise ValueError("eligible source has invalid sampled-unit numbers")
         for o in doc["occurrences"]:
+            unit_index = o.get("sampledUnitIndex")
+            source_unit = o.get("sourceUnitNumber")
+            location = o.get("utf16Location")
+            length = o.get("utf16Length")
+            if (type(unit_index) is not int or not 0 <= unit_index < len(sampled_units)
+                    or type(source_unit) is not int
+                    or source_unit != sampled_units[unit_index]):
+                raise ValueError("physical occurrence does not belong to its sampled unit")
+            if (type(location) is not int or location < 0
+                    or type(length) is not int or length <= 0):
+                raise ValueError("physical occurrence has invalid UTF-16 range")
             if o["itemID"] in seen_items or o["itemID"] != identity(o, doc):
                 raise ValueError("duplicate or tampered physical occurrence")
             seen_items.add(o["itemID"])

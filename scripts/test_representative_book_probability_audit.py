@@ -179,6 +179,23 @@ def test_identity_and_frame() -> None:
     tampered = copy.deepcopy(frame)
     tampered["documents"][0]["occurrences"][0]["surface"] = "changed"
     expect_error(lambda: validate_frame(tampered), "modified")
+    for mutation, message in (
+        ({"utf16Location": -1}, "invalid UTF-16 range"),
+        ({"utf16Length": 0}, "invalid UTF-16 range"),
+        ({"utf16Length": -1}, "invalid UTF-16 range"),
+        ({"utf16Location": True}, "invalid UTF-16 range"),
+        ({"sampledUnitIndex": -1}, "sampled unit"),
+        ({"sampledUnitIndex": 1}, "sampled unit"),
+        ({"sourceUnitNumber": 2}, "sampled unit"),
+    ):
+        malformed = copy.deepcopy(frame)
+        item = malformed["documents"][0]["occurrences"][0]
+        item.update(mutation)
+        item["itemID"] = identity(item, malformed["documents"][0])
+        malformed["frameSHA256"] = digest({
+            key: value for key, value in malformed.items() if key != "frameSHA256"
+        })
+        expect_error(lambda malformed=malformed: validate_frame(malformed), message)
 
 
 def test_equal_work_design() -> None:
@@ -281,6 +298,16 @@ def test_reference_alignment_and_cache() -> None:
         assert cached_tokens(cache, text="A", language="en", config=config, producer=lambda: expected) == expected
         path = next(cache.glob("*.json"))
         payload = json.loads(path.read_text())
+        assert payload["tokensSHA256"] == digest(expected)
+        assert cached_tokens(cache, text="A", language="en", config=config,
+                             producer=lambda: (_ for _ in ()).throw(AssertionError("cache miss"))) == expected
+        corrupted = copy.deepcopy(payload)
+        corrupted["tokens"][0]["text"] = "B"
+        path.write_text(json.dumps(corrupted))
+        expect_error(
+            lambda: cached_tokens(cache, text="A", language="en", config=config, producer=lambda: []),
+            "token payload differs",
+        )
         payload["language"] = "de"
         path.write_text(json.dumps(payload))
         expect_error(

@@ -135,8 +135,12 @@ def cached_tokens(cache_dir: Path | None, *, text: str, language: str, config: d
         tokens = value.get("tokens")
         if not isinstance(tokens, list):
             raise ValueError("machine-reference cache entry has no raw token list")
+        if value.get("tokensSHA256") != digest(tokens):
+            raise ValueError("machine-reference cache token payload differs from its checksum")
         return tokens
     tokens = producer()
+    if not isinstance(tokens, list):
+        raise ValueError("machine-reference producer returned an invalid token list")
     if path is not None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         payload = {
@@ -148,6 +152,7 @@ def cached_tokens(cache_dir: Path | None, *, text: str, language: str, config: d
             "configurationSHA256": digest(config),
             "pipelineVersion": REFERENCE_PIPELINE_VERSION,
             "tokens": tokens,
+            "tokensSHA256": digest(tokens),
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
     return tokens
