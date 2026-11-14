@@ -14,6 +14,61 @@ private struct ReconciliationExport {
     let splitEvents: [RepresentativeBookSplitEvent]
 }
 
+private struct ProductionSummaryMember {
+    let canonicalKey: String
+    let resolutionState: VocabularyLexicalResolutionState
+    let assessmentPolicy: VocabularyAssessmentIdentityPolicy
+}
+
+private func verifyReconciliationMembership(
+    occurrences: [VocabularyOccurrenceAnalysis],
+    production: [VocabularyOccurrenceAnalysisID: ProductionSummaryMember],
+    exported: [VocabularyOccurrenceAnalysisID: FinalAssignment]
+) throws {
+    guard production.count == occurrences.count, exported.count == occurrences.count else {
+        throw RepresentativeBookCheckpointExportError.invalid(
+            "checkpoint B/C production and export membership coverage differs"
+        )
+    }
+    var directOrdinals: [VocabularyOccurrenceAnalysisID: Int] = [:]
+    for anchorOccurrences in Dictionary(grouping: occurrences, by: \.anchor).values {
+        let ordered = anchorOccurrences.sorted {
+            let lhs = $0.sourceRange
+            let rhs = $1.sourceRange
+            if lhs.unitIndex != rhs.unitIndex { return lhs.unitIndex < rhs.unitIndex }
+            if lhs.utf16Location != rhs.utf16Location { return lhs.utf16Location < rhs.utf16Location }
+            return lhs.utf16Length < rhs.utf16Length
+        }
+        for (ordinal, occurrence) in ordered.enumerated() {
+            directOrdinals[occurrence.occurrenceID] = ordinal
+        }
+    }
+    for occurrence in occurrences {
+        guard let member = production[occurrence.occurrenceID],
+              let assignment = exported[occurrence.occurrenceID],
+              assignment.resolutionState == member.resolutionState.rawValue,
+              assignment.assessmentIdentityPolicy == member.assessmentPolicy.rawValue,
+              assignment.finalLexicalKey == (
+                  member.assessmentPolicy == .fullInference ? member.canonicalKey : nil
+              ) else {
+            throw RepresentativeBookCheckpointExportError.invalid(
+                "checkpoint B/C occurrence assignment disagrees with production summary membership"
+            )
+        }
+        if member.assessmentPolicy == .directEvidenceOnly {
+            let isResidual = member.resolutionState == .resolvedSingle
+                || member.resolutionState == .resolvedSplit
+            guard let ordinal = directOrdinals[occurrence.occurrenceID],
+                  member.canonicalKey == occurrence.anchor.canonicalKey
+                    + (isResidual ? "|residual" : "") + "|direct|\(ordinal)" else {
+                throw RepresentativeBookCheckpointExportError.invalid(
+                    "checkpoint B/C direct-evidence candidate identity disagrees with production"
+                )
+            }
+        }
+    }
+}
+
 private func reconciliationExport(
     occurrences: [VocabularyOccurrenceAnalysis],
     scopeID: String
@@ -285,11 +340,23 @@ private func exportCheckpoint(
     )
     #endif
 
-    // Observe the prepared occurrences from the historical production
-    // lexicalSummaries projection, including its exact-surface anchor promotion.
+    // Observe the prepared occurrences and final member identities from the
+    // historical lexicalSummaries projection, including anchor promotion.
     var occurrences: [VocabularyOccurrenceAnalysis] = []
+    var productionMembers: [VocabularyOccurrenceAnalysisID: ProductionSummaryMember] = [:]
+    var hasDuplicateProductionMember = false
     let productionSummaries = index?.lexicalSummaries(onPreparedOccurrences: {
         occurrences = $0
+    }, onSummaryMember: { id, canonicalKey, state, policy in
+        let previous = productionMembers.updateValue(
+            ProductionSummaryMember(
+                canonicalKey: canonicalKey,
+                resolutionState: state,
+                assessmentPolicy: policy
+            ),
+            forKey: id
+        )
+        if previous != nil { hasDuplicateProductionMember = true }
     }) ?? []
     let reconciled = reconciliationExport(
         occurrences: occurrences,
@@ -312,13 +379,19 @@ private func exportCheckpoint(
     let exportedDirectCount = reconciled.assignments.values.filter {
         $0.assessmentIdentityPolicy == "directEvidenceOnly"
     }.count
-    guard productionFullInference == exportedFullInference,
+    guard !hasDuplicateProductionMember,
+          productionFullInference == exportedFullInference,
           productionDirectCount == exportedDirectCount,
           reconciled.assignments.count == occurrences.count else {
         throw RepresentativeBookCheckpointExportError.invalid(
             "checkpoint B/C observed reconciliation disagrees with its production summaries"
         )
     }
+    try verifyReconciliationMembership(
+        occurrences: occurrences,
+        production: productionMembers,
+        exported: reconciled.assignments
+    )
     let finalByID = reconciled.assignments
     let records = occurrences.compactMap { occurrence -> RepresentativeBookCheckpointRecord? in
         let range = occurrence.sourceRange

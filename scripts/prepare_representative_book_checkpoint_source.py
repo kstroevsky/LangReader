@@ -56,8 +56,24 @@ def prepare_checkpoint_source(archive: Path, checkpoint: str) -> None:
     ) -> [VocabularyDocumentLemmaSummary] {""",
             """package func lexicalSummaries(
         reconciler: VocabularyLexicalReconciler = VocabularyLexicalReconciler(),
-        onPreparedOccurrences: (([VocabularyOccurrenceAnalysis]) -> Void)? = nil
+        onPreparedOccurrences: (([VocabularyOccurrenceAnalysis]) -> Void)? = nil,
+        onSummaryMember: ((VocabularyOccurrenceAnalysisID, String, VocabularyLexicalResolutionState, VocabularyAssessmentIdentityPolicy) -> Void)? = nil
     ) -> [VocabularyDocumentLemmaSummary] {""",
+            checkpoint,
+        )
+        source = replace_once(
+            source,
+            """            let canonicalKey = lexicalItemID?.canonicalKey
+                ?? anchor.canonicalKey + (residual ? "|residual" : "") + directEvidenceSuffix
+            summaries.append(VocabularyDocumentLemmaSummary(""",
+            """            let canonicalKey = lexicalItemID?.canonicalKey
+                ?? anchor.canonicalKey + (residual ? "|residual" : "") + directEvidenceSuffix
+            for record in selected {
+                onSummaryMember?(
+                    record.analysis.occurrenceID, canonicalKey, resolutionState, assessmentPolicy
+                )
+            }
+            summaries.append(VocabularyDocumentLemmaSummary(""",
             checkpoint,
         )
         source = replace_once(
