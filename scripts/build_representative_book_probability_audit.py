@@ -76,6 +76,8 @@ def make_design(
         grouped = languages.get(lang, {})
         if quotas[lang] and not grouped:
             raise ValueError(f"empty language stratum: {lang}")
+        if grouped and not quotas[lang]:
+            raise ValueError(f"positive-mass language stratum requires draws: {lang}")
         works = sorted(grouped)
         for work in works:
             for doc in sorted(grouped[work], key=lambda d: d["documentID"]):

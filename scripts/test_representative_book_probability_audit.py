@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
 import json
 import math
@@ -12,6 +13,7 @@ from pathlib import Path
 from aggregate_representative_book_release_evidence import aggregate_probability_audit
 from analyze_representative_book_probability_audit import (
     _deterministic_difference,
+    _load_predictions,
     binomial_cdf,
     cp_bounds,
     joint_region,
@@ -255,6 +257,24 @@ def test_equal_work_design() -> None:
     assert budget_pending["reviewBudget"]["status"] == "calibrationRequired"
     assert _reserve_allows_optional_diagnostic(budget_pending, 0, 0) is False
 
+    for quotas in ({"en": 2, "de": 0}, {"en": 0, "de": 2}, {"en": 0, "de": 0}):
+        expect_error(
+            lambda quotas=quotas: make_design(frame, seed="zero-stratum", quotas=quotas),
+            "positive-mass language stratum requires draws",
+        )
+    one_language = copy.deepcopy(frame)
+    one_language["documents"] = [
+        doc for doc in one_language["documents"] if doc["language"] == "en"
+    ]
+    one_language["frameSHA256"] = digest({
+        key: value for key, value in one_language.items() if key != "frameSHA256"
+    })
+    one_language_design = make_design(
+        one_language, seed="empty-stratum", quotas={"en": 2, "de": 0}
+    )
+    validate_design(one_language, one_language_design)
+    assert {row["language"] for row in one_language_design["population"]} == {"en"}
+
     confirmatory = copy.deepcopy(frame)
     confirmatory["role"] = "confirmatory"
     confirmatory["frameSHA256"] = digest({k: v for k, v in confirmatory.items() if k != "frameSHA256"})
@@ -415,6 +435,106 @@ def test_weighted_region_and_deterministic_outcomes() -> None:
         },
     )
     assert {row["residual"] for row in lambda_one_design["simultaneousFamily"]} == {-2, -1, 0, 1, 2}
+
+
+def test_scheduled_output_integrity() -> None:
+    frame = make_frame()
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        runs = []
+        for doc in frame["documents"]:
+            for mode in MODES:
+                path = directory / f"{doc['documentID']}-{mode}.json"
+                path.write_text(json.dumps({
+                    "sourceSHA256": doc["sourceSHA256"],
+                    "sampledTextSHA256": doc["sampledTextSHA256"],
+                    "records": [],
+                }))
+                runs.append({
+                    "documentID": doc["documentID"],
+                    "mode": mode,
+                    "status": "validOutput",
+                    "sourceSHA256": doc["sourceSHA256"],
+                    "outputSHA256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                    "outputPath": str(path),
+                })
+
+        manifest = {
+            "schemaVersion": 1,
+            "evidenceRoute": "probabilityAudit",
+            "artifactKind": "scheduledRunManifest",
+            "frameSHA256": frame["frameSHA256"],
+            "role": frame["role"],
+            "runs": runs,
+        }
+
+        def seal(value: dict) -> dict:
+            value["scheduledRunManifestSHA256"] = digest({
+                key: content for key, content in value.items()
+                if key != "scheduledRunManifestSHA256"
+            })
+            return value
+
+        seal(manifest)
+        predictions = _load_predictions(frame, manifest)
+        assert len(predictions) == 8
+        assert all(
+            set(by_mode) == set(MODES)
+            and all(prediction["status"] == "absent" for prediction in by_mode.values())
+            for by_mode in predictions.values()
+        )
+
+        for mutation, message in (
+            (lambda m: m["runs"].pop(), "every scheduled document/mode"),
+            (lambda m: m["runs"].clear(), "every scheduled document/mode"),
+            (lambda m: m["runs"].append(copy.deepcopy(m["runs"][0])),
+             "every scheduled document/mode"),
+            (lambda m: m.update(role="confirmatory"), "role differs"),
+        ):
+            changed = copy.deepcopy(manifest)
+            mutation(changed)
+            expect_error(lambda changed=changed: _load_predictions(frame, seal(changed)), message)
+
+        direct = {
+            doc["documentID"]: {
+                row["mode"]: {"path": row["outputPath"], "sha256": row["outputSHA256"]}
+                for row in runs if row["documentID"] == doc["documentID"]
+            }
+            for doc in frame["documents"]
+        }
+        assert len(_load_predictions(frame, direct)) == 8
+        missing_mode = copy.deepcopy(direct)
+        del missing_mode[frame["documents"][0]["documentID"]]["C-automatic"]
+        expect_error(lambda: _load_predictions(frame, missing_mode), "all scheduled checkpoint modes")
+        missing_doc = copy.deepcopy(direct)
+        del missing_doc[frame["documents"][0]["documentID"]]
+        expect_error(lambda: _load_predictions(frame, missing_doc), "eligible frame documents")
+
+        undetermined = copy.deepcopy(manifest)
+        undetermined["runs"][0]["status"] = "undetermined"
+        undetermined["runs"][0]["reason"] = "unable to resolve checkpoint"
+        unknown_predictions = _load_predictions(frame, seal(undetermined))
+        first_item_id = frame["documents"][0]["occurrences"][0]["itemID"]
+        assert unknown_predictions[first_item_id][MODES[0]]["status"] == "unavailable"
+        assert unknown_predictions[first_item_id][MODES[1]]["status"] == "absent"
+
+        model_failure = copy.deepcopy(manifest)
+        model_failure["runs"][0]["status"] = "modelFailure"
+        model_failure["runs"][0]["reason"] = "checkpoint model failed"
+        assert _load_predictions(frame, seal(model_failure))[first_item_id][MODES[0]]["status"] == "unavailable"
+
+        corrupt_path = Path(runs[0]["outputPath"])
+        corrupt_path.write_text(json.dumps({
+            "sourceSHA256": frame["documents"][0]["sourceSHA256"],
+            "sampledTextSHA256": frame["documents"][0]["sampledTextSHA256"],
+            "records": ["bad row"],
+        }))
+        malformed = copy.deepcopy(manifest)
+        malformed["runs"][0]["outputSHA256"] = hashlib.sha256(corrupt_path.read_bytes()).hexdigest()
+        expect_error(
+            lambda: _load_predictions(frame, seal(malformed)),
+            "malformed occurrence",
+        )
 
 
 def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
@@ -1068,6 +1188,7 @@ def main() -> int:
     test_reference_alignment_and_cache()
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
+    test_scheduled_output_integrity()
     test_certificates_and_release_isolation()
     print("representative-book probability-audit tests passed")
     return 0

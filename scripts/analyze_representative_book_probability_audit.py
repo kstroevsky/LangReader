@@ -7,6 +7,7 @@ remain unknown, including repeated slots sharing one unreviewed occurrence.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from collections import Counter, defaultdict
@@ -14,6 +15,8 @@ from fractions import Fraction
 from pathlib import Path
 
 from representative_book_probability_audit_contract import (
+    DISPOSITIONS,
+    MODES,
     certificate_identity,
     digest,
     require_hash,
@@ -21,6 +24,7 @@ from representative_book_probability_audit_contract import (
     validate_frame,
     validate_human_label_log,
     validate_reference_output,
+    validate_run_dispositions,
 )
 from representative_book_lexical_identity import lexical_key
 from build_representative_book_probability_audit import validate_design
@@ -169,48 +173,81 @@ def joint_region(
 
 
 def _load_predictions(frame: dict, exports: dict) -> dict:
+    validate_frame(frame)
+    if not isinstance(exports, dict):
+        raise ValueError("scheduled outputs must be a document index or run manifest")
     if exports.get("artifactKind") == "scheduledRunManifest":
         if exports.get("frameSHA256") != frame["frameSHA256"]:
             raise ValueError("scheduled run manifest belongs to another frame")
+        if exports.get("role") != frame["role"]:
+            raise ValueError("scheduled run manifest role differs from frame")
+        validate_run_dispositions(exports, frame["documents"])
         normalized = defaultdict(dict)
-        for row in exports.get("runs", []):
+        for row in exports["runs"]:
             source = {"runStatus": row.get("status")}
             if row.get("status") in {"validOutput", "undetermined"}:
                 source.update({"path": row.get("outputPath"), "sha256": row.get("outputSHA256")})
             normalized[row["documentID"]][row["mode"]] = source
         exports = dict(normalized)
+    else:
+        known_ids = {doc["documentID"] for doc in frame["documents"]}
+        eligible_ids = {
+            doc["documentID"] for doc in frame["documents"]
+            if doc["disposition"] == "eligible"
+        }
+        if not eligible_ids <= set(exports) or not set(exports) <= known_ids:
+            raise ValueError("scheduled document outputs do not match eligible frame documents")
     by_id = {}
     for doc in frame["documents"]:
         if doc["disposition"] != "eligible":
             continue
-        if doc["documentID"] not in exports:
-            raise ValueError("missing scheduled document outputs")
+        scheduled = exports[doc["documentID"]]
+        if not isinstance(scheduled, dict) or set(scheduled) != set(MODES):
+            raise ValueError("every eligible document requires all scheduled checkpoint modes")
         result = {}
-        for mode in ("A-requested", "B-requested", "C-requested", "C-automatic"):
-            source = exports[doc["documentID"]].get(mode)
-            if source is None:
-                result[mode] = {"runStatus": None, "records": {}}
-                continue
-            run_status = source.get("runStatus") if isinstance(source, dict) else None
+        for mode in MODES:
+            source = scheduled[mode]
+            if not isinstance(source, dict):
+                raise ValueError("scheduled checkpoint output must be an object")
+            run_status = source.get("runStatus", "validOutput")
+            if run_status not in DISPOSITIONS:
+                raise ValueError("unknown or missing scheduled checkpoint disposition")
             if run_status in {"modelFailure", "infrastructureFailure", "extractionFailure"}:
                 result[mode] = {"runStatus": run_status, "records": {}}
                 continue
+            if not isinstance(source.get("path"), str) or not source["path"]:
+                raise ValueError("scheduled checkpoint output is missing its path")
             path = Path(source["path"])
-            if require_hash(source.get("sha256"), "output hash") != __import__("hashlib").sha256(path.read_bytes()).hexdigest():
+            if require_hash(source.get("sha256"), "output hash") != hashlib.sha256(path.read_bytes()).hexdigest():
                 raise ValueError("scheduled output custody checksum mismatch")
             export = json.loads(path.read_text())
+            if not isinstance(export, dict) or not isinstance(export.get("records"), list):
+                raise ValueError("scheduled checkpoint output has invalid records")
             if export.get("sourceSHA256") != doc["sourceSHA256"] or export.get("sampledTextSHA256") != doc["sampledTextSHA256"]:
                 raise ValueError("export belongs to another source/frame")
             grouped = defaultdict(list)
             for rec in export["records"]:
+                if not isinstance(rec, dict) or any(
+                    type(rec.get(field)) is not int for field in
+                    ("sampledUnitIndex", "utf16Location", "utf16Length")
+                ) or rec["sampledUnitIndex"] < 0 or rec["utf16Location"] < 0 \
+                        or rec["utf16Length"] <= 0 \
+                        or not isinstance(rec.get("surface"), str) \
+                        or (rec.get("finalLexicalKey") is not None and
+                            not isinstance(rec["finalLexicalKey"], str)):
+                    raise ValueError("scheduled checkpoint output contains malformed occurrence")
                 key = (rec["sampledUnitIndex"], rec["utf16Location"], rec["utf16Length"])
                 grouped[key].append(rec)
+            if run_status == "undetermined" and export["records"]:
+                raise ValueError("undetermined run must not emit lexical predictions")
             result[mode] = {"runStatus": run_status, "records": grouped}
         for item in doc["occurrences"]:
             key = (item["sampledUnitIndex"], item["utf16Location"], item["utf16Length"])
             predictions = {}
             for mode, run_result in result.items():
-                if run_result["runStatus"] in {"modelFailure", "infrastructureFailure", "extractionFailure"}:
+                if run_result["runStatus"] in {
+                    "modelFailure", "infrastructureFailure", "extractionFailure", "undetermined"
+                }:
                     predictions[mode] = {
                         "status": "unavailable",
                         "key": None,
