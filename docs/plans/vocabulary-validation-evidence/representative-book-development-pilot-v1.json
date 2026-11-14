@@ -29,6 +29,16 @@
         "sha256": "88d1c74f4c30859faa2e7f1900825fc3c4613faecc41f7c02fc3bd0e909768a7"
       },
       "checkpointExportHarnessSHA256": {
+        "A": "d7ca338de17412cac6c974073a0bac7edad9d612f6804f0b79439b08891e6579",
+        "B": "38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f",
+        "C": "38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f"
+      }
+    },
+    "analysisIdentityAmendment": {
+      "date": "2026-11-14",
+      "sourceCommit": "0aa7360138cf9c270fb681a38e15ffd1894858b3",
+      "reason": "The checkpoint-export parity repair changed exporter source and harness dependencies. Future pilot measurements use the repaired identity. Historical machine-only outputs retain their original harness hashes and require reexecution to be compared under the repaired harness.",
+      "supersededCheckpointExportHarnessSHA256": {
         "A": "bd5c8536256c75c589f7a125b70258c54e51e42849d068413dfff4ddc3f120dd",
         "B": "1c48d82f589d78befaf4366ff3d6e64be24a1de1d6003486439dfa519aa96242",
         "C": "1c48d82f589d78befaf4366ff3d6e64be24a1de1d6003486439dfa519aa96242"
