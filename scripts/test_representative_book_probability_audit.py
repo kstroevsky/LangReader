@@ -70,7 +70,9 @@ from serve_representative_book_probability_audit import (
     _reserve_allows_optional_diagnostic,
     append_jsonl,
     blind_item,
+    export_calibration_evidence,
     export_human_label_log,
+    import_calibration_evidence,
     next_item,
     read_jsonl,
     record_reviewer_qualification,
@@ -1175,6 +1177,114 @@ def test_diagnostic_judgment_ceiling_and_cli() -> None:
         )
 
 
+def test_calibration_transition_and_integrity() -> None:
+    frame = make_frame()
+    diagnostics = [
+        next(item["itemID"] for doc in frame["documents"]
+             if doc["language"] == language for item in doc["occurrences"])
+        for language in ("en", "de")
+    ]
+    parameters = {"seed": "calibration-transition", "quotas": {"en": 1, "de": 1},
+                  "diagnostic_ids": diagnostics}
+    pending = make_design(frame, **parameters)
+    frozen = make_design(frame, **parameters, forecast_seconds_per_judgment=1,
+                         adjudication_reserve_seconds=0)
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        calibration_state = directory / "calibration"
+        frozen_state = directory / "frozen"
+        register_reviewer(calibration_state, "expert", ["en", "de"], True)
+        start = __import__("time").time() - 35
+        record_timer_event(calibration_state, pending, "expert", "start", epoch_seconds=start)
+        for language, item_id in zip(("en", "de"), diagnostics):
+            save_submission(frame, pending, calibration_state, {
+                "reviewerID": "expert", "itemID": item_id, "queue": "diagnostic",
+                "pass": "first", "action": "approve", "lemma": "word", "pos": "noun",
+            })
+            record_reviewer_qualification(
+                frame, pending, calibration_state, reviewer_id="expert", language=language,
+                calibration_item_ids=[item_id],
+                calibration_result="passedKnownReferenceCalibration",
+                calibration_reference_sha256=digest({"reference": language}), limitations=[],
+            )
+        record_timer_event(calibration_state, pending, "expert", "pause",
+                           epoch_seconds=start + 20)
+        evidence = export_calibration_evidence(
+            frame, pending, calibration_state, directory / "calibration-evidence.json"
+        )
+        assert evidence["sourceHumanLabelLog"]["timerSummary"]["personSeconds"] == 20
+        assert import_calibration_evidence(frame, frozen, frozen_state, evidence) == evidence
+        assert import_calibration_evidence(frame, frozen, frozen_state, evidence) == evidence
+        assert next_item(frame, frozen, frozen_state, "expert",
+                         queue="diagnostic", review_pass="first")[0] is None
+        expect_error(lambda: save_submission(frame, frozen, frozen_state, {
+            "reviewerID": "expert", "itemID": diagnostics[0], "queue": "diagnostic",
+            "pass": "first", "action": "approve", "lemma": "word", "pos": "noun",
+        }), "already recorded during calibration")
+        offered, _ = next_item(frame, frozen, frozen_state, "expert",
+                               queue="probability", review_pass="first")
+        assert offered is not None
+        expect_error(lambda: record_reviewer_qualification(
+            frame, frozen, frozen_state, reviewer_id="expert", language="en",
+            calibration_item_ids=[diagnostics[0]],
+            calibration_result="passedKnownReferenceCalibration",
+            calibration_reference_sha256=digest({"reference": "en"}), limitations=[],
+        ), "already recorded")
+        log = export_human_label_log(frame, frozen, frozen_state, directory / "frozen-log.json")
+        assert log["calibrationEvidence"] == evidence
+        assert log["timerSummary"]["personSeconds"] == 20
+        assert len(log["timerEvents"]) == 2
+        assert log["qualifications"] == []
+
+        mismatched = copy.deepcopy(evidence)
+        mismatched["sourceHumanLabelLog"]["qualifications"][0]["status"] = "exploratory"
+        expect_error(lambda: import_calibration_evidence(
+            frame, frozen, directory / "tampered", mismatched
+        ), "modified")
+        replacement = copy.deepcopy(evidence)
+        replacement["sourceHumanLabelLog"]["qualifications"][0]["limitations"] = ["changed"]
+        replacement["calibrationEvidenceSHA256"] = digest({
+            key: value for key, value in replacement.items()
+            if key != "calibrationEvidenceSHA256"
+        })
+        expect_error(lambda: import_calibration_evidence(
+            frame, frozen, frozen_state, replacement
+        ), "modified")
+
+        recovered = directory / "interrupted"
+        append_jsonl(recovered / "reviewers.jsonl", evidence["sourceHumanLabelLog"]["reviewers"][0])
+        append_jsonl(recovered / "timer-events.jsonl", evidence["sourceHumanLabelLog"]["timerEvents"][0])
+        import_calibration_evidence(frame, frozen, recovered, evidence)
+        assert len(read_jsonl(recovered / "timer-events.jsonl")) == 2
+        recovered_log = export_human_label_log(frame, frozen, recovered, directory / "recovered.json")
+        for field in ("entries", "reviewers", "qualifications", "timerEvents", "calibrationEvidence"):
+            assert recovered_log[field] == log[field], field
+        assert recovered_log["timerSummary"]["personSeconds"] == log["timerSummary"]["personSeconds"]
+
+        confirmation = copy.deepcopy(frame)
+        confirmation["role"] = "confirmatory"
+        for doc in confirmation["documents"]:
+            doc["dataRole"] = "confirmatory"
+        confirmation["frameSHA256"] = digest({
+            key: value for key, value in confirmation.items() if key != "frameSHA256"
+        })
+        confirm_design = make_design(confirmation, seed="holdout-qualification",
+                                     quotas={"en": 1, "de": 1},
+                                     time_limit_person_seconds=1200,
+                                     forecast_seconds_per_judgment=1,
+                                     adjudication_reserve_seconds=0)
+        confirm_state = directory / "confirmatory"
+        import_calibration_evidence(confirmation, confirm_design, confirm_state, evidence)
+        assert read_jsonl(confirm_state / "timer-events.jsonl") == []
+        assert next_item(confirmation, confirm_design, confirm_state, "expert",
+                         queue="probability", review_pass="first")[0] is not None
+        confirm_log = export_human_label_log(
+            confirmation, confirm_design, confirm_state, directory / "confirm-log.json"
+        )
+        assert confirm_log["timerSummary"]["personSeconds"] == 0
+        assert confirm_log["calibrationEvidence"] == evidence
+
+
 def test_certificates_and_release_isolation() -> None:
     frame, design, human_log, reference = test_blind_review_and_seals()
     with tempfile.TemporaryDirectory() as raw:
@@ -1733,6 +1843,7 @@ def main() -> int:
     test_scheduled_output_integrity()
     test_concurrent_review_state_transactions()
     test_diagnostic_judgment_ceiling_and_cli()
+    test_calibration_transition_and_integrity()
     test_certificates_and_release_isolation()
     print("representative-book probability-audit tests passed")
     return 0

@@ -94,6 +94,48 @@ def first_pass_roster_seal(design: dict, submitted_first_ids: list[str]) -> dict
     return value
 
 
+def validate_calibration_evidence(evidence: dict, frame: dict, design: dict) -> dict:
+    """Verify immutable development calibration before reusing it for another design."""
+    from build_representative_book_probability_audit import validate_design
+
+    if not isinstance(evidence, dict) or evidence.get("schemaVersion") != SCHEMA \
+            or evidence.get("artifactKind") != "humanCalibrationEvidence":
+        raise ValueError("invalid calibration evidence")
+    expected = require_hash(evidence.get("calibrationEvidenceSHA256"), "calibrationEvidenceSHA256")
+    if digest({k: v for k, v in evidence.items() if k != "calibrationEvidenceSHA256"}) != expected:
+        raise ValueError("calibration evidence was modified after sealing")
+    source_frame = evidence.get("sourceFrame")
+    source_design = evidence.get("sourceDesign")
+    source_log = evidence.get("sourceHumanLabelLog")
+    if not all(isinstance(value, dict) for value in (source_frame, source_design, source_log)):
+        raise ValueError("calibration evidence lacks its source frame, design or label log")
+    validate_design(source_frame, source_design)
+    if source_design["role"] != "development" \
+            or source_frame["panel"] != frame["panel"] \
+            or source_frame["identityPolicy"] != frame["identityPolicy"]:
+        raise ValueError("calibration source is incompatible with the target audit")
+    if design["role"] == "development":
+        common = lambda value: {
+            key: item for key, item in value.items()
+            if key not in {"reviewBudget", "auditDesignSHA256"}
+        }
+        if source_frame != frame or common(source_design) != common(design) \
+                or source_design["reviewBudget"]["status"] != "calibrationRequired" \
+                or (design != source_design and design["reviewBudget"]["status"] != "frozen"):
+            raise ValueError("development calibration requires an unchanged frame and design selection")
+    if source_log.get("calibrationEvidence") is not None \
+            or any(row.get("queue") != "diagnostic" for row in source_log.get("entries", [])) \
+            or source_log.get("adjudications") \
+            or source_log.get("firstPassRosterSeal"):
+        raise ValueError("calibration source must contain only diagnostic review")
+    validate_human_label_log(source_log, source_frame, source_design)
+    if source_log["timerSummary"]["activeReviewers"]:
+        raise ValueError("pause all calibration sessions before sealing their evidence")
+    if not any(row.get("status") == "qualified" for row in source_log["qualifications"]):
+        raise ValueError("calibration evidence has no passed human qualification")
+    return source_log
+
+
 def identity(occ: dict, doc: dict) -> str:
     fields = (doc["documentID"], doc["sourceSHA256"], doc["sampledTextSHA256"],
               occ["sourceUnitNumber"], occ["sampledUnitIndex"],
@@ -525,7 +567,12 @@ def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
     }
     probability_ids = set(design.get("reviewOrder", []))
     diagnostic_ids = set(design.get("diagnosticIDs", []))
-    if design["role"] == "development" and sum(
+    calibration = value.get("calibrationEvidence")
+    source_log = validate_calibration_evidence(calibration, frame, design) if calibration is not None else None
+    prior_diagnostics = sum(
+        entry.get("queue") == "diagnostic" for entry in source_log["entries"]
+    ) if source_log is not None else 0
+    if design["role"] == "development" and prior_diagnostics + sum(
         entry.get("queue") == "diagnostic" for entry in value.get("entries", [])
     ) > 50:
         raise ValueError("development diagnostic judgment ceiling (50) exceeded")
@@ -542,6 +589,15 @@ def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
     if not isinstance(qualifications, list):
         raise ValueError("human-label log must preserve reviewer qualifications")
     qualification_by_reviewer_language: dict[tuple[str, str], dict] = {}
+    if source_log is not None:
+        for source_reviewer in source_log["reviewers"]:
+            reviewer = reviewers.get(source_reviewer["reviewerID"])
+            if reviewer is None or reviewer.get("languages") != source_reviewer["languages"] \
+                    or reviewer.get("ontologyAcknowledged") is not True:
+                raise ValueError("inherited calibration reviewer registration changed")
+        for prior in source_log["qualifications"]:
+            if prior["status"] == "qualified":
+                qualification_by_reviewer_language[(prior["reviewerID"], prior["language"])] = prior
     for qualification in qualifications:
         if qualification.get("schemaVersion") != 1 \
                 or qualification.get("artifactKind") != "humanReviewerQualification" \
@@ -614,6 +670,11 @@ def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
         queue = entry.get("queue")
         review_pass = entry.get("pass")
         item_id = entry.get("itemID")
+        if queue == "diagnostic" and source_log is not None and design["role"] == "development" and any(
+            prior["reviewerID"] == entry.get("reviewerID") and prior["itemID"] == item_id
+            for prior in source_log["entries"]
+        ):
+            raise ValueError("diagnostic judgment was already recorded during calibration")
         if entry.get("humanProvenance") is not True:
             raise ValueError("human-label entry lacks human provenance")
         if entry.get("frameSHA256") != frame["frameSHA256"] \
@@ -759,6 +820,10 @@ def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
                 or event.get("reviewerID") not in reviewers \
                 or not isinstance(event.get("epochSeconds"), (int, float)):
             raise ValueError("human-label log contains an invalid timer event")
+    if source_log is not None and design["role"] == "development":
+        source_events = source_log["timerEvents"]
+        if timer_events[:len(source_events)] != source_events:
+            raise ValueError("development timer history must include calibration time")
     expected_timer_summary = replay_timer_summary(
         timer_events,
         now=float(recorded_timer_summary["asOfEpochSeconds"]),

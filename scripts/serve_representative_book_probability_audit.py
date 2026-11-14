@@ -27,6 +27,7 @@ from representative_book_probability_audit_contract import (
     digest,
     human_reliability_summary,
     human_response_key,
+    validate_calibration_evidence,
     validate_frame,
     validate_frame_source_bundles,
     validate_human_label_log,
@@ -87,6 +88,36 @@ def append_jsonl(path: Path, value: dict) -> None:
         os.close(fd)
 
 
+def atomic_private_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                         delete=False) as output:
+            temporary = Path(output.name)
+            os.chmod(temporary, 0o600)
+            json.dump(value, output, ensure_ascii=False, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def imported_calibration(state_dir: Path) -> dict | None:
+    path = state_dir / "calibration-evidence.json"
+    if not path.is_file():
+        return None
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or digest({
+        key: entry for key, entry in value.items() if key != "calibrationEvidenceSHA256"
+    }) != value.get("calibrationEvidenceSHA256"):
+        raise ValueError("imported calibration evidence was modified")
+    return value
+
+
 @contextmanager
 def state_transaction(state_dir: Path):
     """Serialize review-state transactions across threads and local processes."""
@@ -113,6 +144,54 @@ def serialized_state_change(function):
             return function(*args, **kwargs)
 
     return wrapped
+
+
+@serialized_state_change
+def import_calibration_evidence(frame: dict, design: dict, state_dir: Path, evidence: dict) -> dict:
+    if design["role"] == "development" and design["reviewBudget"]["status"] != "frozen":
+        raise ValueError("development calibration import requires a frozen review budget")
+    source = validate_calibration_evidence(evidence, frame, design)
+    existing = imported_calibration(state_dir)
+    if existing is not None:
+        if existing != evidence:
+            raise ValueError("calibration evidence is immutable after import")
+        return existing
+    if any(read_jsonl(state_dir / name) for name in (
+        "submissions.jsonl", "qualifications.jsonl", "adjudications.jsonl"
+    )) or (state_dir / "first-pass-roster-seal.json").exists():
+        raise ValueError("import calibration before beginning frozen review")
+    reviewers = read_jsonl(state_dir / "reviewers.jsonl")
+    if reviewers != source["reviewers"][:len(reviewers)]:
+        raise ValueError("target registrations conflict with calibration")
+    expected_events = source["timerEvents"] if design["role"] == "development" else []
+    events = read_jsonl(state_dir / "timer-events.jsonl")
+    if events != expected_events[:len(events)]:
+        raise ValueError("target timer history conflicts with calibration")
+    # These are recoverable staging writes. The evidence marker commits the import last.
+    for reviewer in source["reviewers"][len(reviewers):]:
+        append_jsonl(state_dir / "reviewers.jsonl", reviewer)
+    for event in expected_events[len(events):]:
+        append_jsonl(state_dir / "timer-events.jsonl", event)
+    atomic_private_json(state_dir / "calibration-evidence.json", evidence)
+    return evidence
+
+
+@serialized_state_change
+def export_calibration_evidence(frame: dict, design: dict, state_dir: Path, output: Path) -> dict:
+    if design["role"] != "development" or design["reviewBudget"]["status"] != "calibrationRequired":
+        raise ValueError("calibration export requires a development design awaiting calibration")
+    source = export_human_label_log_unlocked(frame, design, state_dir)
+    evidence = {
+        "schemaVersion": 1,
+        "artifactKind": "humanCalibrationEvidence",
+        "sourceFrame": frame,
+        "sourceDesign": design,
+        "sourceHumanLabelLog": source,
+    }
+    evidence["calibrationEvidenceSHA256"] = digest(evidence)
+    validate_calibration_evidence(evidence, frame, design)
+    atomic_private_json(output, evidence)
+    return evidence
 
 
 def item_index(frame: dict) -> dict[str, tuple[dict, dict]]:
@@ -174,6 +253,12 @@ def record_reviewer_qualification(
     calibration_reference_sha256: str,
     limitations: list[str],
 ) -> dict:
+    evidence = imported_calibration(state_dir)
+    if evidence is not None and any(
+        row["reviewerID"] == reviewer_id and row["language"] == language
+        for row in evidence["sourceHumanLabelLog"]["qualifications"]
+    ):
+        raise ValueError("reviewer qualification was already recorded during calibration")
     reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
     reviewer = reviewers.get(reviewer_id)
     if reviewer is None or language not in reviewer.get("languages", []):
@@ -254,6 +339,14 @@ def reviewer_is_qualified(
     frame_sha256: str,
     audit_design_sha256: str,
 ) -> bool:
+    evidence = imported_calibration(state_dir)
+    if evidence is not None and any(
+        row["reviewerID"] == reviewer_id
+        and row["language"] == language
+        and row["status"] == "qualified"
+        for row in evidence["sourceHumanLabelLog"]["qualifications"]
+    ):
+        return True
     diagnostic_submission_hashes = {
         row["itemID"]: digest(row)
         for row in read_jsonl(state_dir / "submissions.jsonl")
@@ -476,7 +569,17 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
     if queue == "diagnostic":
         if review_pass != "first":
             raise ValueError("diagnostic review has only one human pass")
-        if design["role"] == "development" and sum(
+        evidence = imported_calibration(state_dir)
+        inherited_reviews = {
+            (row["reviewerID"], row["itemID"])
+            for row in evidence["sourceHumanLabelLog"]["entries"]
+            if row["queue"] == "diagnostic"
+        } if evidence is not None else set()
+        prior_count = sum(
+            row.get("queue") == "diagnostic"
+            for row in evidence["sourceHumanLabelLog"]["entries"]
+        ) if evidence is not None else 0
+        if design["role"] == "development" and prior_count + sum(
             row.get("queue") == "diagnostic" for row in submissions
         ) >= 50:
             return None, "Development campaign diagnostic judgment ceiling (50) reached."
@@ -522,7 +625,7 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
                 and row.get("itemID") == item_id
                 and row.get("reviewerID") == reviewer_id
                 for row in submissions
-            )
+            ) or (reviewer_id, item_id) in inherited_reviews
         else:
             already_completed = any(
                 row.get("queue") == "probability"
@@ -579,6 +682,13 @@ def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict)
     if reviewer is None or index[item_id][0]["language"] not in reviewer["languages"]:
         raise ValueError("reviewer is not registered/qualified for the item language")
     prior = read_jsonl(state_dir / "submissions.jsonl")
+    if queue == "diagnostic":
+        evidence = imported_calibration(state_dir)
+        if evidence is not None and design["role"] == "development" and any(
+            row["reviewerID"] == reviewer_id and row["itemID"] == item_id
+            for row in evidence["sourceHumanLabelLog"]["entries"]
+        ):
+            raise ValueError("diagnostic judgment was already recorded during calibration")
     if any(row.get("queue", "probability") == queue and row["reviewerID"] == reviewer_id and row["pass"] == review_pass and row["itemID"] == item_id for row in prior):
         raise ValueError("review submission is immutable and already exists")
     if queue == "probability" and any(row.get("queue", "probability") == queue and row["pass"] == review_pass and row["itemID"] == item_id for row in prior):
@@ -852,8 +962,7 @@ def seal_first_pass(design: dict, state_dir: Path) -> dict:
     return seal
 
 
-@serialized_state_change
-def export_human_label_log(frame: dict, design: dict, state_dir: Path, output: Path) -> dict:
+def export_human_label_log_unlocked(frame: dict, design: dict, state_dir: Path) -> dict:
     roster_path = state_dir / "first-pass-roster-seal.json"
     roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
     timer_events = read_jsonl(state_dir / "timer-events.jsonl")
@@ -871,12 +980,20 @@ def export_human_label_log(frame: dict, design: dict, state_dir: Path, output: P
         "timerSummary": review_timer_summary(timer_events, design),
         "firstPassRosterSeal": roster,
     }
+    evidence = imported_calibration(state_dir)
+    if evidence is not None:
+        validate_calibration_evidence(evidence, frame, design)
+        value["calibrationEvidence"] = evidence
     value["reliability"] = human_reliability_summary(value)
     value["humanLabelLogSHA256"] = digest(value)
     validate_human_label_log(value, frame, design)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(output, 0o600)
+    return value
+
+
+@serialized_state_change
+def export_human_label_log(frame: dict, design: dict, state_dir: Path, output: Path) -> dict:
+    value = export_human_label_log_unlocked(frame, design, state_dir)
+    atomic_private_json(output, value)
     return value
 
 
@@ -984,12 +1101,26 @@ def main() -> int:
     parser.add_argument("--qualification-limitation", action="append")
     parser.add_argument("--seal-first-pass", action="store_true")
     parser.add_argument("--export-human-log", type=Path)
+    parser.add_argument("--export-calibration", type=Path)
+    parser.add_argument("--import-calibration", type=Path)
     args = parser.parse_args()
     if args.host not in {"127.0.0.1", "::1", "localhost"}:
         raise ValueError("review interface may bind only to loopback")
     frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)
     validate_frame_source_bundles(frame, json.loads(args.bundle_index.read_text(encoding="utf-8")))
     design = json.loads(args.design.read_text(encoding="utf-8")); validate_design(frame, design)
+    existing_calibration = imported_calibration(args.state_dir)
+    if existing_calibration is not None:
+        validate_calibration_evidence(existing_calibration, frame, design)
+    if args.import_calibration:
+        evidence = json.loads(args.import_calibration.read_text(encoding="utf-8"))
+        imported = import_calibration_evidence(frame, design, args.state_dir, evidence)
+        print(f"imported calibration: {imported['calibrationEvidenceSHA256']}")
+        return 0
+    if args.export_calibration:
+        evidence = export_calibration_evidence(frame, design, args.state_dir, args.export_calibration)
+        print(f"sealed calibration: {evidence['calibrationEvidenceSHA256']}")
+        return 0
     if args.register_reviewer:
         languages = [value.strip() for value in (args.languages or "").split(",") if value.strip()]
         register_reviewer(args.state_dir, args.register_reviewer, languages, True)
