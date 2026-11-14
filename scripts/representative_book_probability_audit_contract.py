@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import random
 import time
 from pathlib import Path
 
@@ -66,6 +68,30 @@ def require_route(value: dict) -> str:
     if route not in ROUTES:
         raise ValueError(f"unsupported evidenceRoute: {route!r}")
     return route
+
+
+def select_second_review(design: dict, submitted_first_ids: list[str]) -> list[str]:
+    roster = sorted(set(submitted_first_ids))
+    if len(roster) != len(submitted_first_ids) or not set(roster) <= set(design["reviewOrder"]):
+        raise ValueError("invalid first-pass submission roster")
+    rng = random.Random(design["secondReview"]["seed"])
+    return sorted(rng.sample(roster, math.ceil(len(roster) / 5)))
+
+
+def first_pass_roster_seal(design: dict, submitted_first_ids: list[str]) -> dict:
+    roster = sorted(set(submitted_first_ids))
+    second = select_second_review(design, submitted_first_ids)
+    value = {
+        "schemaVersion": SCHEMA,
+        "artifactKind": "firstPassRosterSeal",
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "firstPassItemIDs": roster,
+        "secondReviewItemIDs": second,
+        "secondReviewCount": len(second),
+        "selectionPolicy": design["secondReview"],
+    }
+    value["rosterSealSHA256"] = digest(value)
+    return value
 
 
 def identity(occ: dict, doc: dict) -> str:
@@ -586,21 +612,13 @@ def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
         if first["reviewerID"] == second["reviewerID"]:
             raise ValueError("independent second review must use a distinct reviewer")
     roster = value.get("firstPassRosterSeal")
+    if first_entries and roster is None:
+        raise ValueError("probability first-pass labels require a sealed randomized roster")
     if roster is not None:
-        if roster.get("auditDesignSHA256") != design.get("auditDesignSHA256"):
-            raise ValueError("first-pass roster seal belongs to another audit design")
-        if digest({k: v for k, v in roster.items() if k != "rosterSealSHA256"}) != roster.get("rosterSealSHA256"):
-            raise ValueError("first-pass roster seal was modified")
-        actual_first = sorted(first_entries)
-        if roster.get("firstPassItemIDs") != actual_first:
-            raise ValueError("first-pass roster seal does not match submitted probability labels")
-        allowed_second = set(roster.get("secondReviewItemIDs", []))
-        actual_second = {
-            entry["itemID"]
-            for entry in value.get("entries", [])
-            if entry.get("queue") == "probability" and entry.get("pass") == "second"
-        }
-        if not actual_second <= allowed_second:
+        expected_roster = first_pass_roster_seal(design, sorted(first_entries))
+        if roster != expected_roster:
+            raise ValueError("first-pass roster seal differs from frozen randomized selection")
+        if not set(second_entries) <= set(expected_roster["secondReviewItemIDs"]):
             raise ValueError("second-review response lies outside the frozen randomized roster")
     seen_adjudications: set[str] = set()
     for adjudication in value.get("adjudications", []):

@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import random
 from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import Path
 
-from representative_book_probability_audit_contract import SCHEMA, digest, frame_from_templates, validate_frame
+from representative_book_probability_audit_contract import (
+    SCHEMA,
+    digest,
+    first_pass_roster_seal,
+    frame_from_templates,
+    select_second_review,
+    validate_frame,
+)
 
 
 def rational(value: Fraction) -> str:
@@ -177,32 +183,6 @@ def validate_design(frame: dict, design: dict) -> None:
     )
     if rebuilt != design:
         raise ValueError("audit design is not reproducible")
-
-
-def select_second_review(design: dict, submitted_first_ids: list[str]) -> list[str]:
-    roster = sorted(set(submitted_first_ids))
-    if len(roster) != len(submitted_first_ids) or not set(roster) <= set(design["reviewOrder"]):
-        raise ValueError("invalid first-pass submission roster")
-    rng = random.Random(design["secondReview"]["seed"])
-    return sorted(rng.sample(roster, math.ceil(len(roster) / 5)))
-
-
-def first_pass_roster_seal(design: dict, submitted_first_ids: list[str]) -> dict:
-    roster = sorted(set(submitted_first_ids))
-    if len(roster) != len(submitted_first_ids) or not set(roster) <= set(design["reviewOrder"]):
-        raise ValueError("invalid first-pass submission roster")
-    second = select_second_review(design, roster)
-    value = {
-        "schemaVersion": SCHEMA,
-        "artifactKind": "firstPassRosterSeal",
-        "auditDesignSHA256": design["auditDesignSHA256"],
-        "firstPassItemIDs": roster,
-        "secondReviewItemIDs": second,
-        "secondReviewCount": len(second),
-        "selectionPolicy": design["secondReview"],
-    }
-    value["rosterSealSHA256"] = digest(value)
-    return value
 
 
 def main() -> None:

@@ -44,6 +44,7 @@ from representative_book_probability_audit_contract import (
     MODES,
     certificate_identity,
     digest,
+    human_reliability_summary,
     resolved_human_labels,
     identity,
     validate_certificate,
@@ -773,6 +774,36 @@ def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
         assert len(human_log["qualifications"]) == 4
         assert all(row["status"] == "qualified" for row in human_log["qualifications"])
         assert resolved_human_labels(human_log, frozen_design)[first["itemID"]]["action"] == "cannotJudge"
+
+        missing_roster = copy.deepcopy(human_log)
+        missing_roster["firstPassRosterSeal"] = None
+        missing_roster["reliability"] = human_reliability_summary(missing_roster)
+        missing_roster["humanLabelLogSHA256"] = digest({
+            key: value for key, value in missing_roster.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(missing_roster, frame, frozen_design),
+            "require a sealed randomized roster",
+        )
+
+        forged_roster = copy.deepcopy(human_log)
+        forged_roster["firstPassRosterSeal"]["secondReviewItemIDs"] = []
+        forged_roster["firstPassRosterSeal"]["secondReviewCount"] = 0
+        forged_roster["firstPassRosterSeal"]["rosterSealSHA256"] = digest({
+            key: value for key, value in forged_roster["firstPassRosterSeal"].items()
+            if key != "rosterSealSHA256"
+        })
+        forged_roster["reliability"] = human_reliability_summary(forged_roster)
+        forged_roster["humanLabelLogSHA256"] = digest({
+            key: value for key, value in forged_roster.items()
+            if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(forged_roster, frame, frozen_design),
+            "differs from frozen randomized selection",
+        )
+
         tampered_qualification = copy.deepcopy(human_log)
         tampered_qualification["qualifications"][0]["limitations"] = ["tampered"]
         tampered_qualification["humanLabelLogSHA256"] = digest({
