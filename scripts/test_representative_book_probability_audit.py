@@ -1101,6 +1101,80 @@ def test_concurrent_review_state_transactions() -> None:
         assert save_submission(frame, design, state, response)["replayed"]
 
 
+def test_diagnostic_judgment_ceiling_and_cli() -> None:
+    frame = make_frame()
+    diagnostic_id = next(
+        item["itemID"] for doc in frame["documents"] if doc["language"] == "en"
+        for item in doc["occurrences"]
+    )
+    design = make_design(
+        frame, seed="judgment-ceiling", quotas={"en": 1, "de": 1},
+        diagnostic_ids=[diagnostic_id], forecast_seconds_per_judgment=1.0,
+        adjudication_reserve_seconds=0,
+    )
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        frame_path = directory / "frame.json"
+        ids_path = directory / "diagnostics.json"
+        design_path = directory / "design.json"
+        frame_path.write_text(json.dumps(frame), encoding="utf-8")
+        ids_path.write_text(json.dumps([diagnostic_id]), encoding="utf-8")
+        result = subprocess.run([
+            sys.executable, str(ROOT / "scripts/build_representative_book_probability_audit.py"),
+            "--frame", str(frame_path), "--seed", "judgment-ceiling",
+            "--en", "1", "--de", "1", "--diagnostic-ids", str(ids_path),
+            "--forecast-seconds-per-judgment", "1", "--adjudication-reserve-seconds", "0",
+            "--output", str(design_path),
+        ], cwd=ROOT, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(design_path.read_text(encoding="utf-8")) == design
+        ids_path.write_text(json.dumps({"itemID": diagnostic_id}), encoding="utf-8")
+        invalid = subprocess.run([
+            sys.executable, str(ROOT / "scripts/build_representative_book_probability_audit.py"),
+            "--frame", str(frame_path), "--seed", "judgment-ceiling",
+            "--en", "1", "--de", "1", "--diagnostic-ids", str(ids_path),
+            "--output", str(design_path),
+        ], cwd=ROOT, capture_output=True, text=True)
+        assert invalid.returncode != 0 and "diagnostic budget or uniqueness" in invalid.stderr
+
+        state = directory / "state"
+        for number in range(50):
+            reviewer = f"reviewer-{number}"
+            register_reviewer(state, reviewer, ["en"], True)
+            record_timer_event(state, design, reviewer, "start")
+            offered, _ = next_item(frame, design, state, reviewer, queue="diagnostic", review_pass="first")
+            assert offered is not None and offered["itemID"] == diagnostic_id
+            save_submission(frame, design, state, {
+                "reviewerID": reviewer, "itemID": diagnostic_id,
+                "queue": "diagnostic", "pass": "first",
+                "action": "approve", "lemma": "word", "pos": "noun",
+            })
+            record_timer_event(state, design, reviewer, "pause")
+        register_reviewer(state, "reviewer-50", ["en"], True)
+        record_timer_event(state, design, "reviewer-50", "start")
+        offered, message = next_item(
+            frame, design, state, "reviewer-50", queue="diagnostic", review_pass="first"
+        )
+        assert offered is None and "ceiling" in message
+        expect_error(lambda: save_submission(frame, design, state, {
+            "reviewerID": "reviewer-50", "itemID": diagnostic_id,
+            "queue": "diagnostic", "pass": "first",
+            "action": "approve", "lemma": "word", "pos": "noun",
+        }), "stale")
+        log = export_human_label_log(frame, design, state, directory / "human.json")
+        assert len(log["entries"]) == 50
+        forged = copy.deepcopy(log)
+        forged_entry = {**forged["entries"][0], "reviewerID": "reviewer-50"}
+        forged["entries"].append(forged_entry)
+        forged["humanLabelLogSHA256"] = digest({
+            key: value for key, value in forged.items() if key != "humanLabelLogSHA256"
+        })
+        expect_error(
+            lambda: validate_human_label_log(forged, frame, design),
+            "diagnostic judgment ceiling",
+        )
+
+
 def test_certificates_and_release_isolation() -> None:
     frame, design, human_log, reference = test_blind_review_and_seals()
     with tempfile.TemporaryDirectory() as raw:
@@ -1658,6 +1732,7 @@ def main() -> int:
     test_weighted_region_and_deterministic_outcomes()
     test_scheduled_output_integrity()
     test_concurrent_review_state_transactions()
+    test_diagnostic_judgment_ceiling_and_cli()
     test_certificates_and_release_isolation()
     print("representative-book probability-audit tests passed")
     return 0

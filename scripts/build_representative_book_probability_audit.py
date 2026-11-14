@@ -41,7 +41,8 @@ def make_design(
     if sum(quotas.values()) > max_slots or set(quotas) != {"en", "de"} or min(quotas.values()) < 0:
         raise ValueError("campaign slot ceiling or language policy violated")
     diagnostics = diagnostic_ids or []
-    if len(diagnostics) > max_diagnostics or len(set(diagnostics)) != len(diagnostics):
+    if not isinstance(diagnostics, list) or any(not isinstance(item, str) for item in diagnostics) \
+            or len(diagnostics) > max_diagnostics or len(set(diagnostics)) != len(diagnostics):
         raise ValueError("diagnostic budget or uniqueness violated")
     if role == "development":
         if time_limit_person_seconds not in (None, 5400):
@@ -198,6 +199,7 @@ def main() -> None:
     p.add_argument("--time-limit-person-seconds", type=int)
     p.add_argument("--forecast-seconds-per-judgment", type=float)
     p.add_argument("--adjudication-reserve-seconds", type=int)
+    p.add_argument("--diagnostic-ids", type=Path, help="private JSON array of frozen diagnostic item IDs")
     p.add_argument("--lambdas", type=Path, help="optional frozen binary lambda registry JSON")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--frame-output", type=Path)
@@ -219,6 +221,7 @@ def main() -> None:
         seed=args.seed,
         quotas={"en": args.en if args.en is not None else default,
                 "de": args.de if args.de is not None else default},
+        diagnostic_ids=json.loads(args.diagnostic_ids.read_text(encoding="utf-8")) if args.diagnostic_ids else None,
         time_limit_person_seconds=args.time_limit_person_seconds,
         forecast_seconds_per_judgment=args.forecast_seconds_per_judgment,
         adjudication_reserve_seconds=args.adjudication_reserve_seconds,

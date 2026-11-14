@@ -525,6 +525,10 @@ def validate_human_label_log(value: dict, frame: dict, design: dict) -> None:
     }
     probability_ids = set(design.get("reviewOrder", []))
     diagnostic_ids = set(design.get("diagnosticIDs", []))
+    if design["role"] == "development" and sum(
+        entry.get("queue") == "diagnostic" for entry in value.get("entries", [])
+    ) > 50:
+        raise ValueError("development diagnostic judgment ceiling (50) exceeded")
     seen: set[tuple[str, ...]] = set()
     first_entries: dict[str, dict] = {}
     second_entries: dict[str, dict] = {}

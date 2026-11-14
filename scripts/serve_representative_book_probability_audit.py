@@ -476,6 +476,10 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
     if queue == "diagnostic":
         if review_pass != "first":
             raise ValueError("diagnostic review has only one human pass")
+        if design["role"] == "development" and sum(
+            row.get("queue") == "diagnostic" for row in submissions
+        ) >= 50:
+            return None, "Development campaign diagnostic judgment ceiling (50) reached."
         if design["reviewBudget"].get("status") == "frozen":
             first_done = len({
                 row["itemID"]
