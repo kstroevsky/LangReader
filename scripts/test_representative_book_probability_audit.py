@@ -402,6 +402,155 @@ def test_equal_work_design() -> None:
     )
 
 
+def test_independent_probability_enumeration() -> None:
+    """Enumerate a small unequal-document frame independently of the design code."""
+    frame = make_frame()
+    translated = copy.deepcopy(frame["documents"][0])
+    translated["documentID"] = "en-trans-second-document"
+    translated["sourceSHA256"] = "e" * 64
+    translated["sampledTextSHA256"] = "f" * 64
+    translated["occurrences"] = translated["occurrences"][:1]
+    translated["occurrenceCount"] = 1
+    translated["occurrences"][0]["itemID"] = identity(translated["occurrences"][0], translated)
+    frame["documents"].append(translated)
+    english_only = next(doc for doc in frame["documents"] if doc["documentID"] == "en-only")
+    third = copy.deepcopy(english_only["occurrences"][0])
+    third["utf16Location"] = 24
+    third["contextFingerprint"] = digest(["en-only", 2])
+    third["itemID"] = identity(third, english_only)
+    english_only["occurrences"].append(third)
+    english_only["occurrenceCount"] = 3
+    frame["frameSHA256"] = digest({k: v for k, v in frame.items() if k != "frameSHA256"})
+    validate_frame(frame)
+
+    n = 3
+    binary_lambdas = {
+        contrast: {"en": 1, "de": 1}
+        for contrast in ("A-requested->B-requested", "B-requested->C-automatic")
+    }
+    design = make_design(
+        frame, seed="enumerated-unequal-documents", quotas={"en": n, "de": n},
+        lambdas=binary_lambdas,
+    )
+    validate_design(frame, design)
+    assert design == make_design(
+        frame, seed="enumerated-unequal-documents", quotas={"en": n, "de": n},
+        lambdas=binary_lambdas,
+    )
+    assert {row["residual"] for row in design["simultaneousFamily"]} == {-2, -1, 0, 1, 2}
+    assert design["cellAlpha"] == design["familywiseAlpha"] / len(design["simultaneousFamily"])
+
+    works = {doc["workFamilyID"] for doc in frame["documents"]}
+    population = {row["itemID"]: row for row in design["population"]}
+    by_language = {}
+    for language in ("en", "de"):
+        documents = [doc for doc in frame["documents"] if doc["language"] == language]
+        language_works = {doc["workFamilyID"] for doc in documents}
+        oracle = {}
+        for doc in documents:
+            language_doc_count = sum(
+                other["workFamilyID"] == doc["workFamilyID"] for other in documents
+            )
+            pooled_doc_count = sum(
+                other["workFamilyID"] == doc["workFamilyID"] for other in frame["documents"]
+            )
+            for item in doc["occurrences"]:
+                q = Fraction(1, len(language_works) * language_doc_count * len(doc["occurrences"]))
+                w = Fraction(1, len(works) * pooled_doc_count * len(doc["occurrences"]))
+                oracle[item["itemID"]] = (q, w)
+                row = population[item["itemID"]]
+                assert Fraction(row["q"]) == q
+                assert Fraction(row["w"]) == w
+                assert Fraction(row["kappa"]) == w / q
+        assert sum((q for q, _ in oracle.values()), Fraction()) == 1
+        by_language[language] = oracle
+
+        # Every ordered draw sequence is included, with its exact probability.
+        sequences = list(itertools.product(oracle, repeat=n))
+        sequence_mass = {
+            sequence: math.prod(oracle[item][0] for item in sequence)
+            for sequence in sequences
+        }
+        assert sum(sequence_mass.values(), Fraction()) == 1
+        for item, (q, _) in oracle.items():
+            inclusion = sum(
+                (mass for sequence, mass in sequence_mass.items() if item in sequence),
+                Fraction(),
+            )
+            assert inclusion == 1 - (1-q) ** n
+            assert math.isclose(
+                float(population[item]["inclusionProbability"]), float(inclusion), abs_tol=1e-12
+            )
+            for other, (q_other, _) in oracle.items():
+                if item == other:
+                    continue
+                joint = sum(
+                    (mass for sequence, mass in sequence_mass.items()
+                     if item in sequence and other in sequence), Fraction(),
+                )
+                assert joint == 1 - (1-q)**n - (1-q_other)**n + (1-q-q_other)**n
+            multiple = sum(
+                (mass for sequence, mass in sequence_mass.items() if sequence.count(item) >= 2),
+                Fraction(),
+            )
+            assert multiple == 1 - (1-q)**n - n*q*(1-q)**(n-1)
+
+        # The draw-mean expectation uses q for language and kappa for pooled.
+        outcomes = {
+            item: (-1 if index % 3 == 0 else 0 if index % 3 == 1 else 1)
+            for index, item in enumerate(oracle)
+        }
+        expected_language = sum(
+            (q * outcomes[item] for item, (q, _) in oracle.items()), Fraction()
+        )
+        expected_pooled = sum(
+            (w * outcomes[item] for item, (_, w) in oracle.items()), Fraction()
+        )
+        assert sum(
+            (mass * sum(outcomes[item] for item in sequence) / n
+             for sequence, mass in sequence_mass.items()), Fraction()
+        ) == expected_language
+        assert sum(
+            (mass * sum(Fraction(population[item]["kappa"]) * outcomes[item]
+                        for item in sequence) / n
+             for sequence, mass in sequence_mass.items()), Fraction()
+        ) == expected_pooled
+
+        # A fabricated λ=1 reference proxy must telescope back to the
+        # fixed-frame y estimate even when m is a poor or reversed proxy.
+        proxy = {item: 1 if index % 2 else -1 for index, item in enumerate(oracle)}
+        residual = {item: outcomes[item] - proxy[item] for item in oracle}
+        draws = [draw for draw in design["draws"] if draw["language"] == language]
+        rows = [population[item] for item in oracle]
+        region = joint_region(rows, draws, residual, design["cellAlpha"])
+        proxy_language = sum((q * proxy[item] for item, (q, _) in oracle.items()), Fraction())
+        proxy_pooled = sum((w * proxy[item] for item, (_, w) in oracle.items()), Fraction())
+        assert math.isclose(proxy_language + region["censusLanguageResidual"], expected_language)
+        assert math.isclose(proxy_pooled + region["censusPooledResidual"], expected_pooled)
+
+        missing = dict(residual)
+        missing[draws[0]["itemID"]] = None
+        region_missing = joint_region(rows, draws, missing, design["cellAlpha"])
+        assert region_missing["unknownDrawSlots"] == sum(
+            draw["itemID"] == draws[0]["itemID"] for draw in draws
+        )
+        for possible in range(-2, 3):
+            completed = {**residual, draws[0]["itemID"]: possible}
+            true_language = sum(
+                (q * completed[item] for item, (q, _) in oracle.items()), Fraction()
+            )
+            true_pooled = sum(
+                (w * completed[item] for item, (_, w) in oracle.items()), Fraction()
+            )
+            assert region_missing["languageResidualBounds"][0] - 1e-12 <= float(true_language) <= region_missing["languageResidualBounds"][1] + 1e-12
+            assert region_missing["pooledResidualBounds"][0] - 1e-12 <= float(true_pooled) <= region_missing["pooledResidualBounds"][1] + 1e-12
+
+    assert sum((w for oracle in by_language.values() for _, w in oracle.values()), Fraction()) == 1
+    assert Fraction(population[frame["documents"][0]["occurrences"][0]["itemID"]]["kappa"]) != Fraction(
+        population[frame["documents"][1]["occurrences"][0]["itemID"]]["kappa"]
+    )
+
+
 def test_development_feasibility_diagnostics() -> None:
     unique_a = {"status": "unique", "key": "a"}
     unique_b = {"status": "unique", "key": "b"}
@@ -2188,6 +2337,7 @@ def main() -> int:
     test_identity_and_frame()
     test_physical_sample_bundle_validation()
     test_equal_work_design()
+    test_independent_probability_enumeration()
     test_development_feasibility_diagnostics()
     test_reference_alignment_and_cache()
     test_exact_binomial_bounds()
