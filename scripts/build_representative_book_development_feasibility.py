@@ -496,10 +496,15 @@ def _transition_diagnostics(frame: dict, design: dict, reference: dict, predicti
     return results
 
 
-def _lemma_anchor_group_observation(records: list[dict]) -> dict:
+def _lemma_anchor_group_observation(records: list[dict], anchor_key: str) -> dict:
     """Describe emitted group support, without duplicating Core's resolution decision."""
     contexts_by_part = defaultdict(set)
-    has_assigned_member = False
+    assigned_parts = set()
+    anchor_fields = anchor_key.split("|", 3)
+    if (len(anchor_fields) != 4 or anchor_fields[0] != "anchor"
+            or anchor_fields[2] != "lemma" or not anchor_fields[1]
+            or not anchor_fields[3]):
+        raise ValueError("invalid resolved-lemma group anchor")
     for record in records:
         fingerprint = record.get("contextFingerprint")
         if not isinstance(fingerprint, str) or not 1 <= len(fingerprint) <= 16 or any(
@@ -523,10 +528,19 @@ def _lemma_anchor_group_observation(records: list[dict]) -> dict:
                 parts.add(analysis["partOfSpeech"])
         if len(parts) == 1:
             contexts_by_part[next(iter(parts))].add(fingerprint)
-        if record.get("finalLexicalKey") is not None:
+        final_key = record.get("finalLexicalKey")
+        if final_key is not None:
             if record.get("assessmentIdentityPolicy") != "fullInference":
                 raise ValueError("lemma-anchor group assignment lacks full inference")
-            has_assigned_member = True
+            identity = final_key.split("|") if isinstance(final_key, str) else []
+            if (len(identity) != 4 or identity[0] != anchor_fields[1]
+                    or identity[1] != anchor_fields[3]
+                    or identity[2] not in {
+                        "noun", "verb", "adjective", "adverb", "pronoun", "determiner",
+                        "preposition", "conjunction", "interjection", "particle", "other"
+                    }):
+                raise ValueError("lemma-anchor group assigned child identity mismatch")
+            assigned_parts.add(identity[2])
     maximum_contexts = max((len(contexts) for contexts in contexts_by_part.values()), default=0)
     return {
         "eligiblePartCount": (
@@ -537,7 +551,8 @@ def _lemma_anchor_group_observation(records: list[dict]) -> dict:
             "zero" if maximum_contexts == 0 else "one" if maximum_contexts == 1
             else "twoOrMore"
         ),
-        "hasAssignedMember": "yes" if has_assigned_member else "no",
+        "hasAssignedMember": "yes" if assigned_parts else "no",
+        "assignedParts": sorted(assigned_parts),
     }
 
 
@@ -566,6 +581,7 @@ def _unique_to_absent_diagnostics(
             "memberEligiblePOS", "groupEligiblePartCount",
             "groupMaximumDistinctContextsForOnePart", "groupHasAssignedMember",
             "stateAndContextSupport", "stateAndAssignedMember",
+            "stateAndChildCompatibility",
         )
     }
     lemma_ids = set()
@@ -699,7 +715,7 @@ def _unique_to_absent_diagnostics(
             if anchor_basis == "lemma":
                 if anchor_key not in lemma_group_cache:
                     lemma_group_cache[anchor_key] = _lemma_anchor_group_observation(
-                        by_anchor[anchor_key]
+                        by_anchor[anchor_key], anchor_key
                     )
                 observation = lemma_group_cache[anchor_key]
                 known_parts = usable_parts - {"unknown"}
@@ -707,6 +723,22 @@ def _unique_to_absent_diagnostics(
                     "none" if not known_parts else "one" if len(known_parts) == 1
                     else "conflicting"
                 )
+                selected_parts = set(observation["assignedParts"])
+                if not selected_parts:
+                    compatibility = "noAssignedChild"
+                else:
+                    if ((state == "resolvedSingle" and len(selected_parts) != 1)
+                            or (state == "resolvedSplit" and len(selected_parts) < 2)
+                            or state not in {"resolvedSingle", "resolvedSplit"}):
+                        raise ValueError("lemma-anchor group resolved state disagrees with children")
+                    if not known_parts:
+                        compatibility = "noUsableKnownPOS"
+                    elif len(known_parts) > 1:
+                        compatibility = "conflictingUsableKnownPOS"
+                    elif known_parts.isdisjoint(selected_parts):
+                        compatibility = "singleUsablePOSUnsupportedByChildren"
+                    else:
+                        compatibility = "singleUsablePOSMatchesChild"
                 lemma_attributes = {
                     "memberEligiblePOS": member_pos,
                     "groupEligiblePartCount": observation["eligiblePartCount"],
@@ -718,6 +750,7 @@ def _unique_to_absent_diagnostics(
                         f"{state}|{observation['maximumDistinctContextsForOnePart']}"
                     ),
                     "stateAndAssignedMember": f"{state}|{observation['hasAssignedMember']}",
+                    "stateAndChildCompatibility": f"{state}|{compatibility}",
                 }
                 for name, value in lemma_attributes.items():
                     lemma_dimensions[name][value].append(item_id)

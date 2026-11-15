@@ -603,7 +603,10 @@ def test_unique_to_absent_analysis_evidence() -> None:
                 }
                 record.update(
                     finalLexicalKey=None,
-                    resolutionState="resolvedSingle" if evidence_index == 2 else "unresolved",
+                    resolutionState=(
+                        "resolvedSingle" if evidence_index == 2 else
+                        "resolvedSplit" if evidence_index == 1 else "unresolved"
+                    ),
                     assessmentIdentityPolicy="directEvidenceOnly",
                     contextFingerprint=hashlib.sha256(
                         f"fixture-{index}-{ordinal}".encode("utf-8")
@@ -616,6 +619,41 @@ def test_unique_to_absent_analysis_evidence() -> None:
                     analyses=analyses,
                 )
                 records.append(record)
+            if index == 0:
+                for part in ("noun", "verb"):
+                    for peer_index in range(2):
+                        records.append({
+                            "sampledUnitIndex": 0,
+                            "utf16Location": 100 + (0 if part == "noun" else 30) + 10 * peer_index,
+                            "utf16Length": 4,
+                            "surface": "peer",
+                            "contextFingerprint": hashlib.sha256(
+                                f"split-peer-{part}-{peer_index}".encode("utf-8")
+                            ).hexdigest()[:16],
+                            "anchorKey": "anchor|en|lemma|word",
+                            "finalLexicalKey": f"en|word|{part}|",
+                            "resolutionState": "resolvedSplit",
+                            "assessmentIdentityPolicy": "fullInference",
+                            "providers": ["appleNaturalLanguage"],
+                            "analyses": [analysis("usable", part)],
+                        })
+            if index == 1:
+                for peer_index in range(2):
+                    records.append({
+                        "sampledUnitIndex": 0,
+                        "utf16Location": 100 + 10 * peer_index,
+                        "utf16Length": 4,
+                        "surface": "peer",
+                        "contextFingerprint": hashlib.sha256(
+                            f"assigned-peer-{peer_index}".encode("utf-8")
+                        ).hexdigest()[:16],
+                        "anchorKey": "anchor|de|lemma|word",
+                        "finalLexicalKey": "de|word|verb|",
+                        "resolutionState": "resolvedSingle",
+                        "assessmentIdentityPolicy": "fullInference",
+                        "providers": ["appleNaturalLanguage"],
+                        "analyses": [analysis("usable", "verb")],
+                    })
             export = {
                 "sourceSHA256": doc["sourceSHA256"],
                 "sampledTextSHA256": doc["sampledTextSHA256"],
@@ -666,9 +704,18 @@ def test_unique_to_absent_analysis_evidence() -> None:
         assert lemma["total"]["occurrenceCount"] == 4
         assert lemma["breakdowns"]["groupMaximumDistinctContextsForOnePart"][
             "zero"
-        ]["occurrenceCount"] == 3
+        ]["occurrenceCount"] == 2
         assert lemma["breakdowns"]["groupMaximumDistinctContextsForOnePart"][
-            "one"
+            "twoOrMore"
+        ]["occurrenceCount"] == 2
+        assert lemma["breakdowns"]["stateAndChildCompatibility"][
+            "resolvedSingle|singleUsablePOSUnsupportedByChildren"
+        ]["occurrenceCount"] == 1
+        assert lemma["breakdowns"]["stateAndChildCompatibility"][
+            "unresolved|noAssignedChild"
+        ]["occurrenceCount"] == 2
+        assert lemma["breakdowns"]["stateAndChildCompatibility"][
+            "resolvedSplit|noUsableKnownPOS"
         ]["occurrenceCount"] == 1
         for groups in lemma["breakdowns"].values():
             assert sum(row["occurrenceCount"] for row in groups.values()) == 4
@@ -741,30 +788,41 @@ def test_resolved_lemma_anchor_group_observation() -> None:
     first = record("noun", "first", assigned=True)
     second = record("noun", "second", assigned=True)
     conflict = record("verb", "third")
-    observed = _lemma_anchor_group_observation([first, second, conflict])
+    anchor = "anchor|en|lemma|example"
+    observed = _lemma_anchor_group_observation([first, second, conflict], anchor)
     assert observed == {
         "eligiblePartCount": "multiple",
         "maximumDistinctContextsForOnePart": "twoOrMore",
         "hasAssignedMember": "yes",
+        "assignedParts": ["noun"],
     }
-    repeated = _lemma_anchor_group_observation([first, first, conflict])
+    repeated = _lemma_anchor_group_observation([first, first, conflict], anchor)
     assert repeated["maximumDistinctContextsForOnePart"] == "one"
     ambiguous = copy.deepcopy(conflict)
     ambiguous["analyses"].append({
         "lemma": "example", "partOfSpeech": "noun",
         "confidence": "usable", "source": "validationFixture",
     })
-    assert _lemma_anchor_group_observation([ambiguous]) == {
+    assert _lemma_anchor_group_observation([ambiguous], anchor) == {
         "eligiblePartCount": "zero",
         "maximumDistinctContextsForOnePart": "zero",
         "hasAssignedMember": "no",
+        "assignedParts": [],
     }
+    verb_child = {**conflict, "finalLexicalKey": "en|example|verb|",
+                  "assessmentIdentityPolicy": "fullInference"}
+    assert _lemma_anchor_group_observation([first, verb_child], anchor)[
+        "assignedParts"
+    ] == ["noun", "verb"]
     for corrupted, message in (
         ({**first, "contextFingerprint": "not-hex"}, "context fingerprint"),
         ({**first, "analyses": [{}]}, "analysis evidence"),
         ({**first, "assessmentIdentityPolicy": "directEvidenceOnly"}, "full inference"),
+        ({**first, "finalLexicalKey": "de|example|noun|"}, "child identity mismatch"),
+        ({**first, "finalLexicalKey": "en|different|noun|"}, "child identity mismatch"),
+        ({**first, "finalLexicalKey": "en|example|unknown|"}, "child identity mismatch"),
     ):
-        expect_error(lambda: _lemma_anchor_group_observation([corrupted]), message)
+        expect_error(lambda: _lemma_anchor_group_observation([corrupted], anchor), message)
 
 
 def test_development_feasibility_diagnostics() -> None:
