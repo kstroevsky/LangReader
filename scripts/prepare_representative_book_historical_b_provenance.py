@@ -56,12 +56,22 @@ package struct VocabularyHistoricalBProvenance: Codable, Sendable {
     package let hyphenatedResolution: VocabularyHistoricalBAttempt?
     package let finalResolution: VocabularyHistoricalBAttempt
 }
+
+package struct VocabularyHistoricalBPOSObservation: Codable, Sendable {
+    package let unitIndex: Int
+    package let utf16Location: Int
+    package let utf16Length: Int
+    package let surface: String
+    package let appleHypotheses: [String: Double]?
+    package let analyses: [VocabularyMorphologicalAnalysis]
+}
 """, "B")
     source = replace_once(
         source,
         "        isCancelled: @escaping @Sendable () -> Bool = { false }\n    ) {",
         """        isCancelled: @escaping @Sendable () -> Bool = { false },
-        onHistoricalBProvenance: @escaping @Sendable (VocabularyHistoricalBProvenance) -> Void = { _ in }
+        onHistoricalBProvenance: @escaping @Sendable (VocabularyHistoricalBProvenance) -> Void = { _ in },
+        onHistoricalBPOS: @escaping @Sendable (VocabularyHistoricalBPOSObservation) -> Void = { _ in }
     ) {""",
         "B",
     )
@@ -72,6 +82,7 @@ package struct VocabularyHistoricalBProvenance: Codable, Sendable {
         """                buffer.store(Self.buildPage(
                     unitIndex: pageIndex,
                     onProvenance: onHistoricalBProvenance,
+                    onPOS: onHistoricalBPOS,
                     text: texts[pageIndex],""",
         "B",
     )
@@ -82,6 +93,7 @@ package struct VocabularyHistoricalBProvenance: Codable, Sendable {
         """    private static func buildPage(
         unitIndex: Int,
         onProvenance: @Sendable (VocabularyHistoricalBProvenance) -> Void,
+        onPOS: @Sendable (VocabularyHistoricalBPOSObservation) -> Void,
         text: String,""",
         "B",
     )
@@ -227,6 +239,55 @@ package struct VocabularyHistoricalBProvenance: Codable, Sendable {
         emit(branch: "isolatedFallback", memoHit: false,
              isolatedTaggedLemma: isolatedTaggedLemma, isolated: fallback, final: fallback)
         return fallback""",
+        "B",
+    )
+    source = replace_once(
+        source,
+        """            let partOfSpeech = analyses.first { $0.confidence.isUsable }?.partOfSpeech ?? .unknown""",
+        """            onPOS(VocabularyHistoricalBPOSObservation(
+                unitIndex: unitIndex,
+                utf16Location: range.location,
+                utf16Length: range.length,
+                surface: surface,
+                appleHypotheses: Dictionary(uniqueKeysWithValues: hypotheses.map {
+                    ($0.key, $0.value)
+                }),
+                analyses: analyses
+            ))
+            let partOfSpeech = analyses.first { $0.confidence.isUsable }?.partOfSpeech ?? .unknown""",
+        "B",
+    )
+    source = replace_once(
+        source,
+        """        for lineWrap in lineWraps {
+            let resolution = lineWrap.dehyphenatedResolution""",
+        """        for lineWrap in lineWraps {
+            let lineWrapAnalyses = [VocabularyMorphologicalAnalysis(
+                lemma: lineWrap.dehyphenatedResolution.value,
+                partOfSpeech: .unknown,
+                source: .appleNaturalLanguage,
+                confidence: .unavailable
+            )]
+            onPOS(VocabularyHistoricalBPOSObservation(
+                unitIndex: unitIndex,
+                utf16Location: lineWrap.occurrence.range.location,
+                utf16Length: lineWrap.occurrence.range.length,
+                surface: lineWrap.dehyphenated,
+                appleHypotheses: nil,
+                analyses: lineWrapAnalyses
+            ))
+            let resolution = lineWrap.dehyphenatedResolution""",
+        "B",
+    )
+    source = replace_once(
+        source,
+        """                analyses: [VocabularyMorphologicalAnalysis(
+                    lemma: displayLemma,
+                    partOfSpeech: .unknown,
+                    source: .appleNaturalLanguage,
+                    confidence: .unavailable
+                )],""",
+        """                analyses: lineWrapAnalyses,""",
         "B",
     )
     source = replace_once(

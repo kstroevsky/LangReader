@@ -12,6 +12,7 @@ import argparse
 from collections import Counter, defaultdict
 import hashlib
 import json
+import math
 from pathlib import Path
 import platform
 import re
@@ -23,6 +24,7 @@ import regex
 
 from prepare_representative_book_checkpoint_source import prepare_checkpoint_source
 from prepare_representative_book_historical_b_provenance import B_REVISION, instrument_historical_b
+from build_representative_book_development_feasibility import _lemma_anchor_group_observation
 from probe_representative_book_natural_language_routing import sha256, sampled_digest
 from representative_book_probability_audit_contract import (
     validate_frame,
@@ -275,9 +277,13 @@ def compile_probe(build_directory: Path) -> Path:
               str(REPO / "scripts/probe_representative_book_historical_b_provenance.swift"),
               "-o", str(build_directory / "historical-b-probe")], REPO),
         ]
-        for command, cwd in commands:
+        for stage, (command, cwd) in enumerate(commands, start=1):
             result = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
-            require(result.returncode == 0, "archived B probe compilation failed")
+            if result.returncode != 0:
+                diagnostic = build_directory / f"historical-b-compile-stage-{stage}.private.log"
+                diagnostic.write_text(result.stdout + result.stderr, encoding="utf-8")
+                raise EvidenceError(f"archived B probe compilation failed at stage {stage}; "
+                                    "see private compile diagnostic under .build")
     return build_directory / "historical-b-probe"
 
 
@@ -300,25 +306,49 @@ def by_occurrence(records: list[dict], observation: bool = False) -> dict[tuple,
 
 
 def replay_fidelity(case: dict, output: dict) -> tuple[dict, dict]:
-    """Require exactly one corresponding trace for every frozen B occurrence."""
+    """Verify the archived B projection, resolution and provider evidence."""
     doc = case["document"]
     expected = by_occurrence(case["exports"]["B"]["records"])
     observed = by_occurrence(output["records"])
     traces = by_occurrence(output["observations"], observation=True)
-    require(output.get("schemaVersion") == 1
+    pos_traces = by_occurrence(output["posObservations"], observation=True)
+    require(output.get("schemaVersion") == 2
             and output.get("checkpointRevision") == B_REVISION
             and output.get("sourceSHA256") == doc["sourceSHA256"]
             and output.get("sampledTextSHA256") == doc["sampledTextSHA256"],
             "probe source provenance mismatch")
-    require(expected.keys() == observed.keys() == traces.keys(),
+    require(expected.keys() == observed.keys() == traces.keys() == pos_traces.keys(),
             "historical B physical occurrence membership drift")
     for key, frozen in expected.items():
         actual = observed[key]
         trace = traces[key]
+        pos = pos_traces[key]
         require(frozen.get("physicalOccurrenceID") == f"u{key[0]}:{key[1]}:{key[2]}"
                 and frozen["surface"] == actual["surface"] == trace["surface"]
+                == pos["surface"]
                 and frozen.get("anchorKey") == actual["anchorKey"],
                 "historical B surface or anchor fidelity mismatch")
+        # The frozen exporter writes a projection of the Core analysis objects.
+        # Compare all occurrence-level analysis fields, retaining raw scores.
+        actual_analyses = pos.get("analyses")
+        require(isinstance(actual_analyses, list)
+                and isinstance(frozen.get("analyses"), list),
+                "historical B analysis inventory malformed")
+        projected = []
+        for item in actual_analyses:
+            require(isinstance(item, dict)
+                    and set(item).issuperset({"lemma", "partOfSpeech", "source", "confidence"}),
+                    "historical B POS analysis malformed")
+            projected.append({k: item[k] for k in (
+                "lemma", "partOfSpeech", "source", "confidence", "rawScore"
+            ) if k in item})
+        require(projected == frozen["analyses"],
+                "historical B occurrence POS/analysis fidelity mismatch")
+        require(pos.get("appleHypotheses") is None if trace["branch"] == "lineWrap"
+                else isinstance(pos.get("appleHypotheses"), dict),
+                "historical B POS observation branch mismatch")
+        if trace["branch"] != "lineWrap":
+            validate_provider_hypotheses(pos)
         require(0 <= key[0] < len(case["texts"]), "probe sampled-unit range invalid")
         utf16 = case["texts"][key[0]].encode("utf-16-le")
         require(2 * (key[1] + key[2]) <= len(utf16), "probe UTF-16 range invalid")
@@ -363,6 +393,43 @@ def replay_fidelity(case: dict, output: dict) -> tuple[dict, dict]:
     return expected, traces
 
 
+def validate_provider_hypotheses(pos: dict) -> None:
+    """Verify B's version-bound 0.65 / 0.20 confidence policy from raw scores."""
+    hypotheses = pos["appleHypotheses"]
+    require(all(isinstance(key, str) and key and type(value) in (int, float)
+                and math.isfinite(value) and value >= 0
+                for key, value in hypotheses.items()),
+            "historical B provider hypotheses malformed")
+    ordered = sorted(hypotheses.items(), key=lambda row: (-row[1], row[0]))
+    analyses = pos["analyses"]
+    if not ordered:
+        require(len(analyses) == 1
+                and analyses[0]["confidence"] == "unavailable"
+                and analyses[0]["partOfSpeech"] == "unknown"
+                and analyses[0]["source"] == "appleNaturalLanguage"
+                and analyses[0].get("rawScore") is None,
+                "historical B empty hypothesis classification mismatch")
+        return
+    leading = ordered[0][1]
+    runner_up = ordered[1][1] if len(ordered) > 1 else 0
+    usable = leading >= 0.65 and leading - runner_up >= 0.20
+    require(len(analyses) == min(len(ordered), 2),
+            "historical B hypothesis analysis count mismatch")
+    historical_tags = {
+        "Noun": "noun", "Verb": "verb", "Adjective": "adjective",
+        "Adverb": "adverb", "Pronoun": "pronoun", "Determiner": "determiner",
+        "Preposition": "preposition", "Conjunction": "conjunction",
+        "Interjection": "interjection", "Particle": "particle",
+        "OtherWord": "unknown",
+    }
+    for index, (analysis, (tag, score)) in enumerate(zip(analyses, ordered)):
+        require(analysis["source"] == "appleNaturalLanguage"
+                and analysis.get("rawScore") == score
+                and analysis["partOfSpeech"] == historical_tags.get(tag, "other")
+                and analysis["confidence"] == ("usable" if index == 0 and usable else "insufficient"),
+                "historical B hypothesis score/classification mismatch")
+
+
 def verified_memo_sources(traces: dict[tuple, dict]) -> dict[tuple, dict]:
     """Rebuild archived B's single-worker, cross-unit surface memo from full traces."""
     cached = {}
@@ -394,11 +461,11 @@ def tag_form(surface: str, tagged_lemma: str | None) -> str:
     return "matchingSurface" if normalized_tag == normalized_surface else "differentWord"
 
 
-def unique_to_absent_surface_losses(case: dict, frozen_b: dict) -> tuple[set[tuple], dict]:
+def unique_to_absent_anchor_losses(case: dict, frozen_b: dict) -> tuple[dict, dict]:
     """Match the existing feasibility report's physical-identity projection."""
     frozen_a = by_occurrence(case["exports"]["A"]["records"])
     frame = by_occurrence(case["document"]["occurrences"])
-    losses = set()
+    losses = {"surface": set(), "lemma": set()}
     categories = Counter()
     for key, item in frame.items():
         a_rows = [frozen_a[key]] if key in frozen_a else []
@@ -416,12 +483,79 @@ def unique_to_absent_surface_losses(case: dict, frozen_b: dict) -> tuple[set[tup
                         and anchor_fields[2] in {"surface", "lemma"},
                         "invalid loss anchor")
                 categories[anchor_fields[2]] += 1
-                if anchor_fields[2] == "surface":
-                    losses.add(key)
+                losses[anchor_fields[2]].add(key)
             else:
                 require(not b_rows, "multiple B rows for one physical occurrence")
                 categories["notEmitted"] += 1
     return losses, dict(categories)
+
+
+def unique_to_absent_surface_losses(case: dict, frozen_b: dict) -> tuple[set[tuple], dict]:
+    losses, categories = unique_to_absent_anchor_losses(case, frozen_b)
+    return losses["surface"], categories
+
+
+def provider_state(pos: dict) -> str:
+    """Summarize observed provider scores under historical B's threshold rule."""
+    hypotheses = pos["appleHypotheses"]
+    if hypotheses is None:
+        return "lineWrapNoProvider"
+    if not hypotheses:
+        return "noHypotheses"
+    scores = sorted(hypotheses.values(), reverse=True)
+    if scores[0] < 0.65:
+        return "leadingBelowThreshold"
+    if scores[0] - (scores[1] if len(scores) > 1 else 0) < 0.20:
+        return "insufficientMargin"
+    leading_part = pos["analyses"][0]["partOfSpeech"]
+    return "usableUnknownPOS" if leading_part == "unknown" else "usableKnownPOS"
+
+
+def classify_lemma_residuals(frozen_b: dict, pos_traces: dict,
+                             losses: set[tuple]) -> dict:
+    """Describe the source-traced POS path for lost resolved-lemma anchors."""
+    groups = defaultdict(list)
+    for record in frozen_b.values():
+        groups[record["anchorKey"]].append(record)
+    states = Counter()
+    child_compatibility = Counter()
+    provider = Counter()
+    state_provider = Counter()
+    for key in losses:
+        record = frozen_b[key]
+        state = record.get("resolutionState") or "missing"
+        pos = pos_traces[key]
+        group = _lemma_anchor_group_observation(groups[record["anchorKey"]],
+                                                 record["anchorKey"])
+        children = set(group["assignedParts"])
+        known = {row["partOfSpeech"] for row in pos["analyses"]
+                 if row["confidence"] in {"usable", "strong"}
+                 and row["partOfSpeech"] != "unknown"}
+        if not children:
+            compatibility = "noAssignedChild"
+        elif not known:
+            compatibility = "noUsableKnownPOS"
+        elif len(known) > 1:
+            compatibility = "conflictingUsableKnownPOS"
+        elif known.isdisjoint(children):
+            compatibility = "singleUsablePOSUnsupportedByChildren"
+        else:
+            compatibility = "singleUsablePOSMatchesChild"
+        if state == "resolvedSingle":
+            require(len(children) == 1, "resolved-single B child count mismatch")
+        elif state == "resolvedSplit":
+            require(len(children) >= 2, "resolved-split B child count mismatch")
+        states[state] += 1
+        child_compatibility[(state, compatibility)] += 1
+        observation = provider_state(pos)
+        provider[observation] += 1
+        state_provider[(state, observation)] += 1
+    return {
+        "states": dict(states),
+        "childCompatibility": {"|".join(k): count for k, count in child_compatibility.items()},
+        "providerScoreStates": dict(provider),
+        "stateProviderScoreStates": {"|".join(k): count for k, count in state_provider.items()},
+    }
 
 
 def classify(case: dict, traces: dict, losses: set[tuple]) -> dict:
@@ -469,8 +603,12 @@ def run_probe(cases: list[dict], executable: Path, report_dir: Path) -> list[dic
                 "historical B provenance runner failed")
         output = read_json(private_output)
         frozen, traces = replay_fidelity(case, output)
-        losses, categories = unique_to_absent_surface_losses(case, frozen)
-        detail = classify(case, traces, losses)
+        pos_traces = by_occurrence(output["posObservations"], observation=True)
+        losses, categories = unique_to_absent_anchor_losses(case, frozen)
+        detail = classify(case, traces, losses["surface"])
+        detail["lemmaResidualPOS"] = classify_lemma_residuals(
+            frozen, pos_traces, losses["lemma"]
+        )
         detail["uniqueToAbsent"] = categories
         results.append(detail)
     return results
@@ -482,6 +620,10 @@ def aggregate(details: list[dict]) -> dict:
     tag_presence = Counter()
     tag_forms = Counter()
     memo_seed_forms = Counter()
+    lemma_states = Counter()
+    lemma_child_compatibility = Counter()
+    lemma_provider = Counter()
+    lemma_state_provider = Counter()
     by_language = defaultdict(Counter)
     by_format = defaultdict(Counter)
     for detail in details:
@@ -490,6 +632,11 @@ def aggregate(details: list[dict]) -> dict:
         tag_presence.update(detail["tagPresence"])
         tag_forms.update(detail["tagForms"])
         memo_seed_forms.update(detail["memoSeedForms"])
+        lemma = detail["lemmaResidualPOS"]
+        lemma_states.update(lemma["states"])
+        lemma_child_compatibility.update(lemma["childCompatibility"])
+        lemma_provider.update(lemma["providerScoreStates"])
+        lemma_state_provider.update(lemma["stateProviderScoreStates"])
         by_language[detail["language"]].update(detail["branches"])
         by_format[detail["sourceFormat"]].update(detail["branches"])
     categories = Counter()
@@ -505,6 +652,12 @@ def aggregate(details: list[dict]) -> dict:
             "tagPresence": dict(sorted(tag_presence.items())),
             "tagForms": dict(sorted(tag_forms.items())),
             "memoSeedForms": dict(sorted(memo_seed_forms.items())),
+            "lemmaResidualPOS": {
+                "states": dict(sorted(lemma_states.items())),
+                "childCompatibility": dict(sorted(lemma_child_compatibility.items())),
+                "providerScoreStates": dict(sorted(lemma_provider.items())),
+                "stateProviderScoreStates": dict(sorted(lemma_state_provider.items())),
+            },
             "branchesByLanguage": {k: dict(sorted(v.items())) for k, v in sorted(by_language.items())},
             "branchesByFormat": {k: dict(sorted(v.items())) for k, v in sorted(by_format.items())}}
 
@@ -538,7 +691,11 @@ def main() -> None:
     require(sum(summary["tagForms"].values()) == EXPECTED_EXACT_SURFACE_LOSSES
             and sum(summary["memoSeedForms"].values()) == summary["branches"].get("memoHit", 0),
             "historical B tag or memo-seed accounting mismatch")
-    private = {"schemaVersion": 1, "kind": "historical-b-upstream-development-only",
+    require(sum(summary["lemmaResidualPOS"]["states"].values()) == EXPECTED_LEMMA_LOSSES
+            and sum(summary["lemmaResidualPOS"]["childCompatibility"].values()) == EXPECTED_LEMMA_LOSSES
+            and sum(summary["lemmaResidualPOS"]["providerScoreStates"].values()) == EXPECTED_LEMMA_LOSSES,
+            "historical B source-traced POS accounting mismatch")
+    private = {"schemaVersion": 2, "kind": "historical-b-upstream-development-only",
                "checkpointRevision": B_REVISION,
                "probeExecutableSHA256": sha256(executable),
                "instrumentationSHA256": sha256(REPO / "scripts/prepare_representative_book_historical_b_provenance.py"),

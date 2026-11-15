@@ -12,9 +12,13 @@ from probe_representative_book_historical_b_provenance import (
     aggregate,
     by_occurrence,
     classify,
+    classify_lemma_residuals,
+    provider_state,
     replay_fidelity,
     tag_form,
+    unique_to_absent_anchor_losses,
     unique_to_absent_surface_losses,
+    validate_provider_hypotheses,
     verified_memo_sources,
 )
 
@@ -39,6 +43,8 @@ class HistoricalBProvenanceTests(unittest.TestCase):
             "exports": {"A": {"records": []}, "B": {"records": []}},
         }
         spans = ((0, 5, "walks"), (5, 2, "😀"), (7, 8, "rücken"))
+        unavailable = {"lemma": "word", "partOfSpeech": "unknown",
+                       "source": "appleNaturalLanguage", "confidence": "unavailable"}
         for start, length, surface in spans:
             row = {
                 "sampledUnitIndex": 0,
@@ -49,6 +55,7 @@ class HistoricalBProvenanceTests(unittest.TestCase):
                 "anchorKey": "anchor|de|lemma|walking" if start == 5
                 else f"anchor|de|surface|{start}",
                 "finalLexicalKey": "lex|emoji" if start == 5 else None,
+                "analyses": [unavailable],
             }
             self.case["exports"]["B"]["records"].append(row)
             self.case["exports"]["A"]["records"].append({
@@ -58,7 +65,7 @@ class HistoricalBProvenanceTests(unittest.TestCase):
         unresolved = {"value": "", "state": "unresolved", "source": None}
         resolved = {"value": "", "state": "resolved", "source": "naturalLanguage"}
         self.output = {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "checkpointRevision": B_REVISION,
             "sourceSHA256": self.case["document"]["sourceSHA256"],
             "sampledTextSHA256": self.case["document"]["sampledTextSHA256"],
@@ -82,6 +89,12 @@ class HistoricalBProvenanceTests(unittest.TestCase):
                  "isolatedResolution": unresolved,
                  "hyphenatedResolution": resolved, "finalResolution": unresolved},
             ],
+            "posObservations": [
+                {"unitIndex": 0, "utf16Location": start, "utf16Length": length,
+                 "surface": surface, "appleHypotheses": None if start == 7 else {},
+                 "analyses": [{**unavailable, "features": []}]}
+                for start, length, surface in spans
+            ],
         }
 
     def test_replay_uses_full_export_beyond_selected_frame(self) -> None:
@@ -96,6 +109,8 @@ class HistoricalBProvenanceTests(unittest.TestCase):
         losses, counts = unique_to_absent_surface_losses(self.case, frozen)
         self.assertEqual(losses, {(0, 0, 5)})
         self.assertEqual(counts, {"uniqueToAbsent": 1, "surface": 1})
+        losses_by_anchor, _ = unique_to_absent_anchor_losses(self.case, frozen)
+        self.assertEqual(losses_by_anchor, {"surface": {(0, 0, 5)}, "lemma": set()})
 
     def test_duplicate_a_record_is_rejected(self) -> None:
         self.case["exports"]["A"]["records"].append(
@@ -124,6 +139,60 @@ class HistoricalBProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "source provenance mismatch"):
             replay_fidelity(self.case, self.output)
 
+    def test_replay_rejects_pos_drift_or_missing_pos_trace(self) -> None:
+        self.output["posObservations"][0]["analyses"][0]["partOfSpeech"] = "noun"
+        with self.assertRaisesRegex(EvidenceError, "POS/analysis fidelity mismatch"):
+            replay_fidelity(self.case, self.output)
+        self.output["posObservations"].pop()
+        with self.assertRaisesRegex(EvidenceError, "membership drift"):
+            replay_fidelity(self.case, self.output)
+
+    def test_provider_hypotheses_recheck_archived_confidence_thresholds(self) -> None:
+        pos = {"appleHypotheses": {"Noun": 0.77, "Verb": 0.12},
+               "analyses": [
+                   {"source": "appleNaturalLanguage", "partOfSpeech": "noun",
+                    "confidence": "usable", "rawScore": 0.77},
+                   {"source": "appleNaturalLanguage", "partOfSpeech": "verb",
+                    "confidence": "insufficient", "rawScore": 0.12},
+               ]}
+        validate_provider_hypotheses(pos)
+        self.assertEqual(provider_state(pos), "usableKnownPOS")
+        pos["appleHypotheses"]["Verb"] = 0.60
+        self.assertEqual(provider_state(pos), "insufficientMargin")
+        with self.assertRaisesRegex(EvidenceError, "score/classification mismatch"):
+            validate_provider_hypotheses(pos)
+        pos["appleHypotheses"]["Verb"] = 0.12
+        pos["analyses"][0]["partOfSpeech"] = "adjective"
+        with self.assertRaisesRegex(EvidenceError, "score/classification mismatch"):
+            validate_provider_hypotheses(pos)
+        pos["analyses"][0]["partOfSpeech"] = "noun"
+        pos["appleHypotheses"]["Verb"] = float("nan")
+        with self.assertRaisesRegex(EvidenceError, "hypotheses malformed"):
+            validate_provider_hypotheses(pos)
+
+    def test_resolved_lemma_pos_classification_uses_assigned_children(self) -> None:
+        anchor = "anchor|en|lemma|walk"
+
+        def record(part: str, key: str | None) -> dict:
+            return {"anchorKey": anchor, "finalLexicalKey": key,
+                    "resolutionState": "resolvedSingle", "assessmentIdentityPolicy": "fullInference",
+                    "contextFingerprint": "abc123", "analyses": [{
+                        "lemma": "walk", "partOfSpeech": part, "confidence": "usable",
+                        "source": "appleNaturalLanguage",
+                    }]}
+
+        frozen = {
+            (0, 0, 4): record("verb", "en|walk|verb|0"),
+            (0, 10, 4): record("noun", None),
+        }
+        pos = {(0, 10, 4): {"appleHypotheses": {"Noun": 0.82},
+                              "analyses": frozen[(0, 10, 4)]["analyses"]}}
+        detail = classify_lemma_residuals(frozen, pos, {(0, 10, 4)})
+        self.assertEqual(detail["childCompatibility"], {
+            "resolvedSingle|singleUsablePOSUnsupportedByChildren": 1,
+        })
+        self.assertEqual(detail["providerScoreStates"], {"usableKnownPOS": 1})
+
     def test_replay_rejects_malformed_line_wrap(self) -> None:
         self.case["texts"] = ["walks😀rü-\nckan"]
         with self.assertRaisesRegex(EvidenceError, "line-wrap/source span mismatch"):
@@ -146,6 +215,7 @@ class HistoricalBProvenanceTests(unittest.TestCase):
         self.case["exports"]["B"]["records"][1]["physicalOccurrenceID"] = "u0:5:1"
         self.output["records"][1]["utf16Length"] = 1
         self.output["observations"][1]["utf16Length"] = 1
+        self.output["posObservations"][1]["utf16Length"] = 1
         with self.assertRaisesRegex(EvidenceError, "surrogate pair"):
             replay_fidelity(self.case, self.output)
 
@@ -211,6 +281,10 @@ class HistoricalBProvenanceTests(unittest.TestCase):
             "tagPresence": {"isolatedFallback|missing": 1},
             "tagForms": {"isolatedFallback|missing": 1},
             "memoSeedForms": {},
+            "lemmaResidualPOS": {"states": {"unresolved": 1},
+                                 "childCompatibility": {"unresolved|noAssignedChild": 1},
+                                 "providerScoreStates": {"noHypotheses": 1},
+                                 "stateProviderScoreStates": {"unresolved|noHypotheses": 1}},
         }])
         self.assertEqual(summary["verifiedFrameOccurrences"], 2)
         self.assertEqual(summary["verifiedEmittedBOccurrences"], 3)

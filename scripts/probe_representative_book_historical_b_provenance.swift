@@ -27,6 +27,29 @@ private final class ObservationBuffer: @unchecked Sendable {
     }
 }
 
+private final class POSObservationBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [VocabularyHistoricalBPOSObservation] = []
+
+    func append(_ entry: VocabularyHistoricalBPOSObservation) {
+        lock.lock()
+        entries.append(entry)
+        lock.unlock()
+    }
+
+    func snapshot() -> [VocabularyHistoricalBPOSObservation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.sorted {
+            if $0.unitIndex != $1.unitIndex { return $0.unitIndex < $1.unitIndex }
+            if $0.utf16Location != $1.utf16Location {
+                return $0.utf16Location < $1.utf16Location
+            }
+            return $0.utf16Length < $1.utf16Length
+        }
+    }
+}
+
 private struct ObservedOccurrence: Encodable {
     let sampledUnitIndex: Int
     let utf16Location: Int
@@ -42,6 +65,7 @@ private struct ProvenanceOutput: Encodable {
     let sampledTextSHA256: String
     let records: [ObservedOccurrence]
     let observations: [VocabularyHistoricalBProvenance]
+    let posObservations: [VocabularyHistoricalBPOSObservation]
 }
 
 @main
@@ -59,11 +83,13 @@ private enum HistoricalBProvenanceCLI {
             )
         }
         let buffer = ObservationBuffer()
+        let posBuffer = POSObservationBuffer()
         guard let index = VocabularyDocumentLemmaIndex(
             texts: bundle.sampledTexts,
             language: NLLanguage(rawValue: bundle.languageCode),
             maximumWorkerCount: 1,
-            onHistoricalBProvenance: { buffer.append($0) }
+            onHistoricalBProvenance: { buffer.append($0) },
+            onHistoricalBPOS: { posBuffer.append($0) }
         ) else {
             throw RepresentativeBookCheckpointExportError.invalid(
                 "historical B provenance index could not build"
@@ -84,12 +110,13 @@ private enum HistoricalBProvenanceCLI {
             )
         }
         let output = ProvenanceOutput(
-            schemaVersion: 1,
+            schemaVersion: 2,
             checkpointRevision: "ac321721cdd52d966cc859040106feb544a67735",
             sourceSHA256: bundle.sourceSHA256,
             sampledTextSHA256: bundle.sampledTextSHA256,
             records: records,
-            observations: buffer.snapshot()
+            observations: buffer.snapshot(),
+            posObservations: posBuffer.snapshot()
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
