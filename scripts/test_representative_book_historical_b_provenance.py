@@ -11,8 +11,11 @@ from probe_representative_book_historical_b_provenance import (
     EvidenceError,
     aggregate,
     by_occurrence,
+    classify,
     replay_fidelity,
+    tag_form,
     unique_to_absent_surface_losses,
+    verified_memo_sources,
 )
 
 
@@ -146,6 +149,57 @@ class HistoricalBProvenanceTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "surrogate pair"):
             replay_fidelity(self.case, self.output)
 
+    def test_tag_form_classifies_recorded_text_independently_of_resolution(self) -> None:
+        self.assertEqual(tag_form("Äpfel", "a\u0308pfel"), "matchingSurface")
+        self.assertEqual(tag_form("Walking", "walking"), "matchingSurface")
+        self.assertEqual(tag_form("walking", "walk"), "differentWord")
+        self.assertEqual(tag_form("walking", None), "missing")
+        self.assertEqual(tag_form("walking", "two words"), "notSingleWord")
+        self.assertEqual(tag_form("walking", "a" * 41), "notSingleWord")
+
+    def test_memo_origins_follow_isolated_fallback_across_units(self) -> None:
+        unresolved = {"value": "walking", "state": "unresolved", "source": None}
+        isolated = {
+            "surface": "walking", "branch": "isolatedFallback",
+            "isolatedResolution": unresolved, "isolatedTaggedLemma": "walking",
+        }
+        contextual = {
+            "surface": "walking", "branch": "contextualResolved",
+            "finalResolution": {"value": "walk", "state": "resolved", "source": "naturalLanguage"},
+        }
+        memo = {"surface": "walking", "branch": "memoHit", "finalResolution": unresolved}
+        traces = {(0, 1, 7): isolated, (0, 20, 7): contextual, (1, 0, 7): memo}
+        self.assertIs(verified_memo_sources(traces)[(1, 0, 7)], isolated)
+        traces[(1, 0, 7)] = {**memo, "finalResolution": contextual["finalResolution"]}
+        with self.assertRaisesRegex(EvidenceError, "differs from its isolated seed"):
+            verified_memo_sources(traces)
+        with self.assertRaisesRegex(EvidenceError, "no isolated seed"):
+            verified_memo_sources({(0, 0, 7): memo})
+
+    def test_classify_counts_memo_origin_only_for_selected_losses(self) -> None:
+        unresolved = {"value": "walking", "state": "unresolved", "source": None}
+        isolated = {
+            "surface": "walking", "branch": "isolatedFallback",
+            "isolatedResolution": unresolved, "isolatedTaggedLemma": "walking",
+            "finalResolution": unresolved,
+        }
+        memo = {
+            "surface": "walking", "branch": "memoHit",
+            "contextualTaggedLemma": "walking", "finalResolution": unresolved,
+        }
+        traces = {(0, 0, 7): isolated, (1, 0, 7): memo}
+        case = {"document": {"documentID": "synthetic", "sourceFormat": "epub",
+                             "language": "en", "occurrences": [{}, {}]}}
+        detail = classify(case, traces, set(traces))
+        self.assertEqual(detail["tagForms"], {
+            "isolatedFallback|matchingSurface": 1,
+            "memoHit|matchingSurface": 1,
+        })
+        self.assertEqual(detail["memoSeedForms"], {
+            "matchingSurface|matchingSurface|unresolved": 1,
+        })
+        self.assertEqual(classify(case, traces, {(0, 0, 7)})["memoSeedForms"], {})
+
     def test_aggregate_omits_private_document_identity(self) -> None:
         summary = aggregate([{
             "documentID": "private-document-identity", "frameOccurrences": 2,
@@ -155,11 +209,14 @@ class HistoricalBProvenanceTests(unittest.TestCase):
             "branches": {"isolatedFallback": 1},
             "resolutionRoutes": {"isolatedFallback|unresolved|none": 1},
             "tagPresence": {"isolatedFallback|missing": 1},
+            "tagForms": {"isolatedFallback|missing": 1},
+            "memoSeedForms": {},
         }])
         self.assertEqual(summary["verifiedFrameOccurrences"], 2)
         self.assertEqual(summary["verifiedEmittedBOccurrences"], 3)
         self.assertEqual(summary["branchesByLanguage"], {"de": {"isolatedFallback": 1}})
         self.assertEqual(summary["branchesByFormat"], {"epub": {"isolatedFallback": 1}})
+        self.assertEqual(summary["tagForms"], {"isolatedFallback|missing": 1})
         self.assertNotIn("private-document-identity", str(summary))
 
 

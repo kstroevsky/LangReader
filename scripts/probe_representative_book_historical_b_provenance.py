@@ -17,6 +17,9 @@ import platform
 import re
 import subprocess
 import tempfile
+import unicodedata
+
+import regex
 
 from prepare_representative_book_checkpoint_source import prepare_checkpoint_source
 from prepare_representative_book_historical_b_provenance import B_REVISION, instrument_historical_b
@@ -41,7 +44,13 @@ EXPECTED_UNIQUE_TO_ABSENT = 46130
 EXPECTED_EXACT_SURFACE_LOSSES = 39864
 EXPECTED_LEMMA_LOSSES = 6266
 EXPECTED_HISTORICAL_CONTEXT_DIFFERENCES = 13
-HISTORICAL_LINE_WRAP_PATTERN = re.compile(r"[‐‑‒–—-]\s+")
+HISTORICAL_LINE_WRAP_PATTERN = re.compile(r"[‐-‒–—-]\s+")
+# Tag-shape categories use the archived word-token syntax. NFC and Unicode
+# lowercasing are an observational text comparison independent of the Swift
+# resolver's locale-specific decision.
+SINGLE_WORD_PATTERN = regex.compile(
+    r"\p{L}[\p{L}\p{M}]*(?:['’–—-](?=\p{L})\p{L}[\p{L}\p{M}]*)*"
+)
 FROZEN_FRAME_SHA256 = "47e36ff9da76fbcb0269b2d3fefe6d9c16ae0b3b816904921cb12118cb1938d9"
 NOVEMBER_SCHEDULE_SHA256 = "724a100feb3a52ce69a290f656232aeadb976a3602d6d63d9d79b6fdeeadc88d"
 
@@ -350,7 +359,39 @@ def replay_fidelity(case: dict, output: dict) -> tuple[dict, dict]:
                     and trace.get("isolatedResolution") is not None
                     and trace.get("hyphenatedResolution") is not None,
                     "line-wrap trace inconsistent")
+    verified_memo_sources(traces)
     return expected, traces
+
+
+def verified_memo_sources(traces: dict[tuple, dict]) -> dict[tuple, dict]:
+    """Rebuild archived B's single-worker, cross-unit surface memo from full traces."""
+    cached = {}
+    origins = {}
+    for key, trace in sorted(traces.items()):
+        branch = trace["branch"]
+        surface = trace["surface"]
+        if branch == "isolatedFallback":
+            cached[surface] = trace
+        elif branch == "memoHit":
+            origin = cached.get(surface)
+            require(origin is not None, "historical B memo hit has no isolated seed")
+            require(origin["isolatedResolution"] == trace["finalResolution"],
+                    "historical B memo hit differs from its isolated seed")
+            origins[key] = origin
+    return origins
+
+
+def tag_form(surface: str, tagged_lemma: str | None) -> str:
+    """Classify recorded tag text without inferring provider correctness."""
+    if tagged_lemma is None:
+        return "missing"
+    require(isinstance(tagged_lemma, str), "invalid tagged-lemma observation")
+    if (len(regex.findall(r"\X", tagged_lemma)) > 40
+            or SINGLE_WORD_PATTERN.fullmatch(tagged_lemma) is None):
+        return "notSingleWord"
+    normalized_tag = unicodedata.normalize("NFC", tagged_lemma).lower()
+    normalized_surface = unicodedata.normalize("NFC", surface).lower()
+    return "matchingSurface" if normalized_tag == normalized_surface else "differentWord"
 
 
 def unique_to_absent_surface_losses(case: dict, frozen_b: dict) -> tuple[set[tuple], dict]:
@@ -387,6 +428,9 @@ def classify(case: dict, traces: dict, losses: set[tuple]) -> dict:
     branches = Counter()
     states = Counter()
     tagged = Counter()
+    tag_forms = Counter()
+    memo_seed_forms = Counter()
+    memo_sources = verified_memo_sources(traces)
     for key in losses:
         trace = traces[key]
         branches[trace["branch"]] += 1
@@ -395,6 +439,12 @@ def classify(case: dict, traces: dict, losses: set[tuple]) -> dict:
         label = (trace.get("isolatedTaggedLemma") if trace["branch"] in {"isolatedFallback", "lineWrap"}
                  else trace.get("contextualTaggedLemma"))
         tagged[(trace["branch"], "missing" if label is None else "present")] += 1
+        form = tag_form(trace["surface"], label)
+        tag_forms[(trace["branch"], form)] += 1
+        if trace["branch"] == "memoHit":
+            origin = memo_sources[key]
+            seed_form = tag_form(origin["surface"], origin.get("isolatedTaggedLemma"))
+            memo_seed_forms[(form, seed_form, origin["isolatedResolution"]["state"])] += 1
     return {"documentID": case["document"]["documentID"],
             "sourceFormat": case["document"]["sourceFormat"],
             "language": case["document"]["language"],
@@ -403,7 +453,9 @@ def classify(case: dict, traces: dict, losses: set[tuple]) -> dict:
             "surfaceAnchorLosses": len(losses),
             "branches": dict(branches),
             "resolutionRoutes": {"|".join(k): n for k, n in states.items()},
-            "tagPresence": {"|".join(k): n for k, n in tagged.items()}}
+            "tagPresence": {"|".join(k): n for k, n in tagged.items()},
+            "tagForms": {"|".join(k): n for k, n in tag_forms.items()},
+            "memoSeedForms": {"|".join(k): n for k, n in memo_seed_forms.items()}}
 
 
 def run_probe(cases: list[dict], executable: Path, report_dir: Path) -> list[dict]:
@@ -428,12 +480,16 @@ def aggregate(details: list[dict]) -> dict:
     routes = Counter()
     states = Counter()
     tag_presence = Counter()
+    tag_forms = Counter()
+    memo_seed_forms = Counter()
     by_language = defaultdict(Counter)
     by_format = defaultdict(Counter)
     for detail in details:
         routes.update(detail["branches"])
         states.update(detail["resolutionRoutes"])
         tag_presence.update(detail["tagPresence"])
+        tag_forms.update(detail["tagForms"])
+        memo_seed_forms.update(detail["memoSeedForms"])
         by_language[detail["language"]].update(detail["branches"])
         by_format[detail["sourceFormat"]].update(detail["branches"])
     categories = Counter()
@@ -447,6 +503,8 @@ def aggregate(details: list[dict]) -> dict:
             "branches": dict(sorted(routes.items())),
             "resolutionRoutes": dict(sorted(states.items())),
             "tagPresence": dict(sorted(tag_presence.items())),
+            "tagForms": dict(sorted(tag_forms.items())),
+            "memoSeedForms": dict(sorted(memo_seed_forms.items())),
             "branchesByLanguage": {k: dict(sorted(v.items())) for k, v in sorted(by_language.items())},
             "branchesByFormat": {k: dict(sorted(v.items())) for k, v in sorted(by_format.items())}}
 
@@ -477,6 +535,9 @@ def main() -> None:
             and summary["uniqueToAbsent"].get("notEmitted", 0) == 0
             and summary["exactSurfaceUniqueToAbsentLosses"] == EXPECTED_EXACT_SURFACE_LOSSES,
             "reproduced development loss population mismatch")
+    require(sum(summary["tagForms"].values()) == EXPECTED_EXACT_SURFACE_LOSSES
+            and sum(summary["memoSeedForms"].values()) == summary["branches"].get("memoHit", 0),
+            "historical B tag or memo-seed accounting mismatch")
     private = {"schemaVersion": 1, "kind": "historical-b-upstream-development-only",
                "checkpointRevision": B_REVISION,
                "probeExecutableSHA256": sha256(executable),
