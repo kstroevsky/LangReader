@@ -351,6 +351,119 @@ final class VocabularyDocumentLemmaIndexXCTests: XCTestCase {
         XCTAssertTrue(residual.canonicalKey.contains("|residual|direct|"))
     }
 
+    func testResolvedSingleProjectionInheritsMissingAndInsufficientEvidenceButRetainsKnownConflict() throws {
+        let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
+            texts: [
+                "noun-first record remains",
+                "noun-second record survives",
+                "bare record here",
+                "weak record appears",
+                "conflict record persists",
+                "mixed record continues"
+            ],
+            language: .english,
+            maximumWorkerCount: 1,
+            resolutionProvider: { surface, _, _ in
+                surface == "record"
+                    ? .resolved(lemma: "record", source: .naturalLanguage)
+                    : .unresolved(surface: surface)
+            },
+            analysisProvider: { request in
+                guard request.surface == "record" else { return [] }
+                let noun = VocabularyMorphologicalAnalysis(
+                    lemma: "record", partOfSpeech: .noun,
+                    source: .validationFixture, confidence: .usable
+                )
+                let verb = VocabularyMorphologicalAnalysis(
+                    lemma: "record", partOfSpeech: .verb,
+                    source: .validationFixture, confidence: .usable
+                )
+                if request.context.contains("noun-") { return [noun] }
+                if request.context.contains("weak") {
+                    return [VocabularyMorphologicalAnalysis(
+                        lemma: "record", partOfSpeech: .noun,
+                        source: .validationFixture, confidence: .insufficient
+                    )]
+                }
+                if request.context.contains("conflict") { return [verb] }
+                if request.context.contains("mixed") { return [noun, verb] }
+                return []
+            }
+        ))
+
+        let records = index.lexicalSummaries().filter { $0.lemmaKey == "record" }
+        let noun = try XCTUnwrap(records.first { $0.assessmentPolicy == .fullInference })
+        let residual = try XCTUnwrap(records.first { $0.assessmentPolicy == .directEvidenceOnly })
+        let anchor = VocabularyLexicalAnchorID(language: "en", basis: .resolvedLemma("record"))
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(noun.canonicalKey, "en|record|noun|")
+        XCTAssertEqual(noun.resolutionState, .resolvedSingle)
+        XCTAssertEqual(noun.occurrenceCount, 5)
+        XCTAssertEqual(residual.resolutionState, .resolvedSingle)
+        XCTAssertEqual(residual.occurrenceCount, 1)
+        XCTAssertEqual(residual.canonicalKey, anchor.canonicalKey + "|residual|direct|4")
+        XCTAssertEqual(residual.representativeRange.unitIndex, 4)
+        XCTAssertEqual(noun.reconciliationDiagnostics?.residualOccurrenceCount, 1)
+    }
+
+    func testResolvedSplitProjectionKeepsUnsupportedAndAmbiguousPOSAsSeparateResiduals() throws {
+        let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
+            texts: [
+                "noun-one record remains",
+                "noun-two record survives",
+                "verb-one record this",
+                "verb-two record that",
+                "bare record here",
+                "adjective-only record now",
+                "mixed record again"
+            ],
+            language: .english,
+            maximumWorkerCount: 1,
+            resolutionProvider: { surface, _, _ in
+                surface == "record"
+                    ? .resolved(lemma: "record", source: .naturalLanguage)
+                    : .unresolved(surface: surface)
+            },
+            analysisProvider: { request in
+                guard request.surface == "record" else { return [] }
+                let part: VocabularyPartOfSpeech
+                if request.context.contains("mixed") {
+                    return [.init(lemma: "record", partOfSpeech: .noun,
+                                  source: .validationFixture, confidence: .usable),
+                            .init(lemma: "record", partOfSpeech: .verb,
+                                  source: .validationFixture, confidence: .usable)]
+                }
+                if request.context.contains("noun-") { part = .noun }
+                else if request.context.contains("verb-") { part = .verb }
+                else if request.context.contains("adjective-") { part = .adjective }
+                else { return [] }
+                return [VocabularyMorphologicalAnalysis(
+                    lemma: "record", partOfSpeech: part,
+                    source: .validationFixture, confidence: .usable
+                )]
+            }
+        ))
+
+        let records = index.lexicalSummaries().filter { $0.lemmaKey == "record" }
+        let children = records.filter { $0.assessmentPolicy == .fullInference }
+        let residuals = records.filter { $0.assessmentPolicy == .directEvidenceOnly }
+        let anchor = VocabularyLexicalAnchorID(language: "en", basis: .resolvedLemma("record"))
+        XCTAssertEqual(children.count, 2)
+        XCTAssertEqual(Set(children.map(\.canonicalKey)), ["en|record|noun|", "en|record|verb|"])
+        XCTAssertTrue(children.allSatisfy {
+            $0.resolutionState == .resolvedSplit && $0.occurrenceCount == 2
+        })
+        XCTAssertEqual(residuals.count, 3)
+        XCTAssertEqual(Set(residuals.map(\.canonicalKey)), Set((4...6).map {
+            anchor.canonicalKey + "|residual|direct|\($0)"
+        }))
+        XCTAssertEqual(Set(residuals.map(\.representativeRange.unitIndex)), [4, 5, 6])
+        XCTAssertTrue(residuals.allSatisfy {
+            $0.resolutionState == .resolvedSplit && $0.occurrenceCount == 1
+        })
+        XCTAssertTrue(records.allSatisfy { $0.reconciliationDiagnostics?.residualOccurrenceCount == 3 })
+    }
+
     func testAmbiguousAnchorCreatesOccurrenceScopedDirectEvidenceUnits() throws {
         let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
             texts: [
