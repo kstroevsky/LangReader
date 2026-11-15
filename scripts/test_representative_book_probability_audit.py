@@ -34,6 +34,7 @@ from build_representative_book_probability_audit import (
 )
 from build_representative_book_development_automated_report import build_report as build_automated_report
 from build_representative_book_development_feasibility import (
+    _lambda_one_synthetic_precision,
     _possible_differences,
     _split_claim_preflight,
     _split_event_diagnostics,
@@ -683,6 +684,42 @@ def test_development_feasibility_diagnostics() -> None:
             "A-requested->B-requested"
         ]["mixed20PercentUnknown"]["languages"].values()
     }
+
+    # A separately regenerated binary-proxy design retains the actual frozen
+    # sample while extending the residual family. Its fabricated outcomes never
+    # become a registered lambda, review record or human-gold fixture.
+    proxy_reference = make_reference(frame)
+    ref_item = next(
+        item for document in proxy_reference["documents"] for item in document["items"]
+        if item["itemID"] == ids[0]
+    )
+    ref_item.update(alignment="exactUnique", mappedLemma="probe", mappedPOS="noun")
+    proxy_reference["referenceOutputSHA256"] = digest({
+        key: value for key, value in proxy_reference.items() if key != "referenceOutputSHA256"
+    })
+    validate_reference_output(proxy_reference, frame)
+    proxy_predictions = copy.deepcopy(predictions)
+    probe_language = population[ids[0]]["language"]
+    proxy_predictions[ids[0]]["A-requested"] = {
+        "status": "unique", "key": lexical_key(probe_language, "probe", "noun")
+    }
+    unchanged_design = copy.deepcopy(design)
+    hypothetical = _lambda_one_synthetic_precision(
+        frame, design, proxy_reference, proxy_predictions
+    )
+    assert design == unchanged_design
+    assert hypothetical["registeredAuditDesignSHA256"] == design["auditDesignSHA256"]
+    assert hypothetical["hypotheticalAuditDesignSHA256"] != design["auditDesignSHA256"]
+    assert hypothetical["hypotheticalFamilyCellCount"] > len(design["simultaneousFamily"])
+    assert hypothetical["registeredDesignSeed"] == design["seed"]
+    assert hypothetical["monteCarloTrialCount"] == 0
+    assert hypothetical["monteCarloUncertainty"] is None
+    assert hypothetical["scenarios"]["A-requested->B-requested"]["mixed"][
+        "languages"
+    ][probe_language]["proxyTerm"] < 0
+    for scenario in hypothetical["scenarios"]["B-requested->C-automatic"].values():
+        assert scenario["pooledBounds"] == [0.0, 0.0]
+        assert all(lang["basis"] == "deterministicFullFrame" for lang in scenario["languages"].values())
 
     english_only = copy.deepcopy(frame)
     english_only["documents"] = [

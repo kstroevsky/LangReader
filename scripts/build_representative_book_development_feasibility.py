@@ -17,12 +17,16 @@ from pathlib import Path
 from statistics import NormalDist
 
 from analyze_representative_book_probability_audit import (
+    RESIDUALS,
+    _correctness,
     _deterministic_difference,
     _load_predictions,
     joint_region,
     precision_preflight,
 )
 from build_representative_book_development_automated_report import build_report
+from build_representative_book_probability_audit import make_design
+from representative_book_lexical_identity import lexical_key
 from representative_book_probability_audit_contract import MODES, digest
 
 CONTRASTS = (("A-requested", "B-requested"), ("B-requested", "C-automatic"))
@@ -254,6 +258,176 @@ def _synthetic_precision(design: dict, predictions: dict) -> dict:
                 "languages": language_results,
             }
     return result
+
+
+def _lambda_one_synthetic_precision(
+    frame: dict, design: dict, reference: dict, predictions: dict
+) -> dict:
+    """Separate hypothetical binary-reference design on the same frozen draws.
+
+    The registered lambda-zero design and its feasibility artifact are untouched.
+    Invented outcomes are used only for precision sensitivity, never as labels.
+    """
+    hypothetical_lambdas = {
+        f"{left}->{right}": {"en": 1, "de": 1}
+        for left, right in CONTRASTS
+    }
+    candidate = make_design(
+        frame,
+        seed=design["seed"],
+        quotas=design["quotas"],
+        diagnostic_ids=design["diagnosticIDs"],
+        time_limit_person_seconds=design["timeLimitPersonSeconds"],
+        forecast_seconds_per_judgment=design["reviewBudget"]["forecastSecondsPerJudgment"],
+        adjudication_reserve_seconds=design["reviewBudget"]["adjudicationReserveSeconds"],
+        lambdas=hypothetical_lambdas,
+    )
+    if (candidate["population"] != design["population"]
+            or candidate["draws"] != design["draws"]
+            or candidate["reviewOrder"] != design["reviewOrder"]):
+        raise ValueError("hypothetical reference design changed the frozen sample")
+
+    reference_items = {
+        item["itemID"]: item
+        for document in reference["documents"]
+        for item in document["items"]
+    }
+    documents = {document["documentID"]: document for document in frame["documents"]}
+    by_language = {
+        language: [row for row in design["population"] if row["language"] == language]
+        for language in ("en", "de")
+    }
+    draws = {
+        language: [row for row in design["draws"] if row["language"] == language]
+        for language in ("en", "de")
+    }
+    result = {}
+    for left, right in CONTRASTS:
+        contrast = f"{left}->{right}"
+        result[contrast] = {}
+        for scenario in ("favorLeft", "favorRight", "mixed", "mixed20PercentUnknown"):
+            languages = {}
+            pooled_low = pooled_high = 0.0
+            for language in ("en", "de"):
+                population = by_language[language]
+                if not population or not draws[language]:
+                    languages[language] = {"status": "notMeasured"}
+                    continue
+                outcomes = {}
+                proxy = {}
+                fully_determined = True
+                for row in population:
+                    item_id = row["itemID"]
+                    possibilities = _possible_differences(
+                        predictions[item_id][left], predictions[item_id][right]
+                    )
+                    fully_determined = (
+                        fully_determined and possibilities is not None
+                        and len(possibilities) == 1
+                    )
+                    outcomes[item_id] = (
+                        None if possibilities is None else _synthetic_difference(
+                            possibilities, item_id,
+                            "mixed" if scenario.startswith("mixed") else scenario,
+                        )
+                    )
+                    machine = reference_items[item_id]
+                    mapped_key = (
+                        lexical_key(
+                            documents[row["documentID"]]["language"],
+                            machine["mappedLemma"], machine["mappedPOS"],
+                        )
+                        if machine["alignment"] == "exactUnique" else None
+                    )
+                    proxy[item_id] = (
+                        _correctness(predictions[item_id][right], mapped_key)
+                        - _correctness(predictions[item_id][left], mapped_key)
+                        if mapped_key is not None else 0
+                    )
+                if fully_determined:
+                    language_point = float(sum(
+                        Fraction(row["q"]) * outcomes[row["itemID"]]
+                        for row in population
+                    ))
+                    pooled_point = float(sum(
+                        Fraction(row["w"]) * outcomes[row["itemID"]]
+                        for row in population
+                    ))
+                    pooled_low += pooled_point
+                    pooled_high += pooled_point
+                    languages[language] = {
+                        "bounds": [language_point, language_point],
+                        "proxyTerm": float(sum(
+                            Fraction(row["q"]) * proxy[row["itemID"]]
+                            for row in population
+                        )),
+                        "unknownDrawSlots": 0,
+                        "basis": "deterministicFullFrame",
+                    }
+                    continue
+                sampled = {draw["itemID"]: outcomes[draw["itemID"]] for draw in draws[language]}
+                if scenario == "mixed20PercentUnknown":
+                    for item_id in sampled:
+                        possibilities = _possible_differences(
+                            predictions[item_id][left], predictions[item_id][right]
+                        )
+                        if possibilities is not None and len(possibilities) > 1 and (
+                            int(hashlib.sha256(("synthetic-unknown-v1|" + item_id).encode()).hexdigest(), 16) % 5
+                        ) == 0:
+                            sampled[item_id] = None
+                residual = {
+                    item_id: None if outcome is None else outcome - proxy[item_id]
+                    for item_id, outcome in sampled.items()
+                }
+                region = joint_region(
+                    population, draws[language], residual,
+                    candidate["cellAlpha"], RESIDUALS,
+                )
+                language_proxy = float(sum(
+                    Fraction(row["q"]) * proxy[row["itemID"]] for row in population
+                ))
+                pooled_proxy = float(sum(
+                    Fraction(row["w"]) * proxy[row["itemID"]] for row in population
+                ))
+                low, high = region["pooledResidualBounds"]
+                pooled_low += pooled_proxy + low
+                pooled_high += pooled_proxy + high
+                lang_low, lang_high = region["languageResidualBounds"]
+                languages[language] = {
+                    "bounds": [max(-1.0, language_proxy + lang_low),
+                               min(1.0, language_proxy + lang_high)],
+                    "proxyTerm": language_proxy,
+                    "unknownDrawSlots": region["unknownDrawSlots"],
+                    "basis": "hypotheticalBinaryProxyJointCP",
+                }
+            bounds = [max(-1.0, pooled_low), min(1.0, pooled_high)]
+            result[contrast][scenario] = {
+                "pooledBounds": bounds,
+                "pooledWidth": bounds[1] - bounds[0],
+                "languages": languages,
+            }
+
+    artifact = {
+        "artifactKind": "hypotheticalLambdaOneDevelopmentSensitivity",
+        "role": "development",
+        "humanGoldUsed": False,
+        "releaseEvidenceAuthorized": False,
+        "syntheticScenarioPolicy": "deterministic-feasible-extremes-and-hash-mixed-v1",
+        "syntheticScenarioCountPerContrast": 4,
+        "monteCarloTrialCount": 0,
+        "monteCarloUncertainty": None,
+        "registeredDesignSeed": design["seed"],
+        "frameSHA256": frame["frameSHA256"],
+        "registeredAuditDesignSHA256": design["auditDesignSHA256"],
+        "referenceOutputSHA256": reference["referenceOutputSHA256"],
+        "hypotheticalAuditDesignSHA256": candidate["auditDesignSHA256"],
+        "hypotheticalFamilyCellCount": len(candidate["simultaneousFamily"]),
+        "hypotheticalCellAlpha": candidate["cellAlpha"],
+        "method": "bonferroni-joint-coefficient-residual-cp-v1",
+        "scenarios": result,
+    }
+    artifact["hypotheticalSensitivitySHA256"] = digest(artifact)
+    return artifact
 
 
 def _transition_diagnostics(frame: dict, design: dict, reference: dict, predictions: dict) -> dict:
@@ -678,17 +852,37 @@ def main() -> None:
     for name in ("frame", "design", "reference", "scheduled-run-manifest", "pre-output-certificate"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--lambda-one-output", type=Path,
+                        help="separate private hypothetical binary-reference sensitivity")
     args = parser.parse_args()
+    if args.lambda_one_output and args.lambda_one_output.resolve() == args.output.resolve():
+        parser.error("hypothetical sensitivity must have a separate output path")
     load = lambda path: json.loads(path.read_text(encoding="utf-8"))
+    frame = load(args.frame)
+    design = load(args.design)
+    reference = load(args.reference)
+    manifest = load(args.scheduled_run_manifest)
     report = build_feasibility_report(
-        load(args.frame), load(args.design), load(args.reference),
-        load(args.scheduled_run_manifest), load(args.pre_output_certificate),
+        frame, design, reference, manifest, load(args.pre_output_certificate),
+    )
+    hypothetical = (
+        _lambda_one_synthetic_precision(
+            frame, design, reference, _load_predictions(frame, manifest)
+        )
+        if args.lambda_one_output else None
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(
         json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
         encoding="utf-8",
     )
+    if hypothetical is not None:
+        args.lambda_one_output.parent.mkdir(parents=True, exist_ok=True)
+        args.lambda_one_output.write_text(
+            json.dumps(hypothetical, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        print(f"wrote private hypothetical binary sensitivity: {args.lambda_one_output}")
     print(f"wrote private machine-only development feasibility: {args.output}")
 
 
