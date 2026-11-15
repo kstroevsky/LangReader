@@ -511,7 +511,8 @@ def _unique_to_absent_diagnostics(
         name: defaultdict(list) for name in (
             "resolutionState", "assessmentIdentityPolicy", "providerObservation",
             "recordMultiplicity", "language", "sourceFormat", "workFamily", "document",
-            "statePolicyProvider",
+            "statePolicyProvider", "analysisConfidence", "analysisConfidenceSignature",
+            "usableAnalysisPOS", "statePolicyConfidence",
         )
     }
     counted = set()
@@ -557,20 +558,72 @@ def _unique_to_absent_diagnostics(
                 ):
                     raise ValueError("invalid unique-to-absent provider evidence")
                 provider_observation = "+".join(sorted(set(providers))) or "noneObserved"
+                analyses = record.get("analyses")
+                if not isinstance(analyses, list):
+                    raise ValueError("invalid unique-to-absent analyses inventory")
+                confidences = set()
+                analysis_sources = set()
+                usable_parts = set()
+                for analysis in analyses:
+                    if not isinstance(analysis, dict) or not isinstance(analysis.get("lemma"), str):
+                        raise ValueError("invalid unique-to-absent analysis evidence")
+                    confidence = analysis.get("confidence")
+                    source = analysis.get("source")
+                    part = analysis.get("partOfSpeech")
+                    score = analysis.get("rawScore")
+                    if (not isinstance(confidence, str)
+                            or confidence not in {"unavailable", "insufficient", "usable", "strong"}
+                            or not isinstance(source, str)
+                            or source not in {"appleNaturalLanguage", "deterministicMorphology",
+                                              "lexicalAttestation", "validationFixture"}
+                            or not isinstance(part, str)
+                            or part not in {"noun", "verb", "adjective", "adverb", "pronoun",
+                                            "determiner", "preposition", "conjunction",
+                                            "interjection", "particle", "other", "unknown"}
+                            or (score is not None and
+                                (isinstance(score, bool) or not isinstance(score, (int, float))
+                                 or not math.isfinite(score)))):
+                        raise ValueError("invalid unique-to-absent analysis evidence")
+                    confidences.add(confidence)
+                    analysis_sources.add(source)
+                    if confidence in {"usable", "strong"}:
+                        usable_parts.add(part)
+                if set(providers) != analysis_sources or len(providers) != len(set(providers)):
+                    raise ValueError("unique-to-absent providers disagree with analyses")
+                confidence_signature = "+".join(sorted(confidences)) or "noAnalyses"
+                if "strong" in confidences:
+                    analysis_confidence = "strongObserved"
+                elif "usable" in confidences:
+                    analysis_confidence = "usableObserved"
+                elif confidences == {"insufficient", "unavailable"}:
+                    analysis_confidence = "mixedUnavailableInsufficient"
+                elif confidences:
+                    analysis_confidence = next(iter(confidences)) + "Only"
+                else:
+                    analysis_confidence = "noAnalyses"
+                usable_pos = ("knownPOS" if usable_parts - {"unknown"} else
+                              "unknownPOSOnly" if usable_parts else "noneUsable")
             else:
                 state = "noRecord" if not matched else "multipleRecords"
                 policy = state
                 provider_observation = "notAttributable"
+                analysis_confidence = state
+                confidence_signature = state
+                usable_pos = state
             attributes = {
                 "resolutionState": state,
                 "assessmentIdentityPolicy": policy,
                 "providerObservation": provider_observation,
+                "analysisConfidence": analysis_confidence,
+                "analysisConfidenceSignature": confidence_signature,
+                "usableAnalysisPOS": usable_pos,
                 "recordMultiplicity": "zero" if not matched else "one" if len(matched) == 1 else "multiple",
                 "language": population[item_id]["language"],
                 "sourceFormat": document["sourceFormat"],
                 "workFamily": document["workFamilyID"],
                 "document": document["documentID"],
                 "statePolicyProvider": f"{state}|{policy}|{provider_observation}",
+                "statePolicyConfidence": f"{state}|{policy}|{analysis_confidence}",
             }
             for name, value in attributes.items():
                 dimensions[name][value].append(item_id)

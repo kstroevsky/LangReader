@@ -557,6 +557,147 @@ def test_independent_probability_enumeration() -> None:
     )
 
 
+def test_unique_to_absent_analysis_evidence() -> None:
+    frame = make_frame()
+    design = make_design(frame, seed="analysis-evidence-test", quotas={"en": 3, "de": 3})
+    absent = {"status": "absent", "key": None}
+    predictions = {
+        item["itemID"]: {
+            **{mode: absent.copy() for mode in MODES},
+            "A-requested": {"status": "unique", "key": "synthetic"},
+        }
+        for doc in frame["documents"] for item in doc["occurrences"]
+    }
+
+    def analysis(confidence: str, part: str = "noun") -> dict:
+        return {
+            "lemma": "word", "partOfSpeech": part,
+            "source": "appleNaturalLanguage", "rawScore": None,
+            "confidence": confidence,
+        }
+
+    evidence = [
+        [analysis("unavailable", "unknown")],
+        [analysis("insufficient")],
+        [analysis("usable"), analysis("insufficient", "verb")],
+        [analysis("strong")],
+        [analysis("unavailable", "unknown"), analysis("insufficient")],
+        [analysis("usable", "unknown")],
+        [],
+    ]
+    with tempfile.TemporaryDirectory() as temporary:
+        runs = []
+        exports = []
+        for index, doc in enumerate(frame["documents"]):
+            records = []
+            for ordinal, occurrence in enumerate(doc["occurrences"]):
+                evidence_index = index * 2 + ordinal
+                if evidence_index >= len(evidence):
+                    continue
+                analyses = evidence[evidence_index]
+                record = {
+                    field: occurrence[field] for field in (
+                        "sampledUnitIndex", "utf16Location", "utf16Length", "surface"
+                    )
+                }
+                record.update(
+                    finalLexicalKey=None,
+                    resolutionState="resolvedSingle" if evidence_index == 2 else "unresolved",
+                    assessmentIdentityPolicy="directEvidenceOnly",
+                    providers=sorted({row["source"] for row in analyses}),
+                    analyses=analyses,
+                )
+                records.append(record)
+            export = {
+                "sourceSHA256": doc["sourceSHA256"],
+                "sampledTextSHA256": doc["sampledTextSHA256"],
+                "records": records,
+            }
+            exports.append(export)
+            output = Path(temporary) / f"{index}.json"
+            output.write_text(json.dumps(export), encoding="utf-8")
+            runs.append({
+                "mode": "B-requested", "status": "validOutput",
+                "documentID": doc["documentID"], "outputPath": str(output),
+                "outputSHA256": hashlib.sha256(output.read_bytes()).hexdigest(),
+            })
+
+        manifest = {"runs": runs}
+        result = _unique_to_absent_diagnostics(frame, design, manifest, predictions)
+        assert result["total"]["occurrenceCount"] == 8
+        confidence = result["breakdowns"]["analysisConfidence"]
+        assert {name: summary["occurrenceCount"] for name, summary in confidence.items()} == {
+            "unavailableOnly": 1,
+            "insufficientOnly": 1,
+            "usableObserved": 2,
+            "strongObserved": 1,
+            "mixedUnavailableInsufficient": 1,
+            "noAnalyses": 1,
+            "noRecord": 1,
+        }
+        assert result["breakdowns"]["analysisConfidenceSignature"][
+            "insufficient+usable"
+        ]["occurrenceCount"] == 1
+        assert result["breakdowns"]["usableAnalysisPOS"]["knownPOS"][
+            "occurrenceCount"
+        ] == 2
+        assert result["breakdowns"]["usableAnalysisPOS"]["unknownPOSOnly"][
+            "occurrenceCount"
+        ] == 1
+        assert result["breakdowns"]["statePolicyConfidence"][
+            "resolvedSingle|directEvidenceOnly|usableObserved"
+        ]["occurrenceCount"] == 1
+        for dimension in ("analysisConfidence", "analysisConfidenceSignature", "usableAnalysisPOS",
+                          "statePolicyConfidence"):
+            assert sum(
+                row["occurrenceCount"] for row in result["breakdowns"][dimension].values()
+            ) == 8
+        assert result["providerAvailabilityEstablished"] is False
+        assert result["causalReasonEstablished"] is False
+
+        first = Path(runs[0]["outputPath"])
+        original_analysis = exports[0]["records"][0]["analyses"][0]
+        for field, bad_value, message in (
+            ("analyses", None, "analyses inventory"),
+            ("analyses", [{}], "analysis evidence"),
+            ("analyses", [{**original_analysis, "confidence": "invalid"}], "analysis evidence"),
+            ("analyses", [{**original_analysis, "partOfSpeech": "invalid"}], "analysis evidence"),
+            ("analyses", [{**original_analysis, "rawScore": "invalid"}], "analysis evidence"),
+            ("analyses", [{**original_analysis, "source": []}], "analysis evidence"),
+            ("providers", ["deterministicMorphology"], "providers disagree with analyses"),
+            ("providers", ["appleNaturalLanguage", "appleNaturalLanguage"],
+             "providers disagree with analyses"),
+        ):
+            corrupted = copy.deepcopy(exports[0])
+            corrupted["records"][0][field] = bad_value
+            first.write_text(json.dumps(corrupted), encoding="utf-8")
+            malformed_manifest = copy.deepcopy(manifest)
+            malformed_manifest["runs"][0]["outputSHA256"] = hashlib.sha256(
+                first.read_bytes()
+            ).hexdigest()
+            expect_error(
+                lambda: _unique_to_absent_diagnostics(
+                    frame, design, malformed_manifest, predictions
+                ),
+                message,
+            )
+
+        duplicated = copy.deepcopy(exports[0])
+        duplicated["records"].append(copy.deepcopy(duplicated["records"][0]))
+        first.write_text(json.dumps(duplicated), encoding="utf-8")
+        duplicate_manifest = copy.deepcopy(manifest)
+        duplicate_manifest["runs"][0]["outputSHA256"] = hashlib.sha256(
+            first.read_bytes()
+        ).hexdigest()
+        duplicate_result = _unique_to_absent_diagnostics(
+            frame, design, duplicate_manifest, predictions
+        )
+        assert duplicate_result["breakdowns"]["analysisConfidence"]["multipleRecords"][
+            "occurrenceCount"
+        ] == 1
+        assert "unavailableOnly" not in duplicate_result["breakdowns"]["analysisConfidence"]
+
+
 def test_development_feasibility_diagnostics() -> None:
     unique_a = {"status": "unique", "key": "a"}
     unique_b = {"status": "unique", "key": "b"}
@@ -622,6 +763,9 @@ def test_development_feasibility_diagnostics() -> None:
             record.update(
                 finalLexicalKey=None, resolutionState="unresolved",
                 assessmentIdentityPolicy="directEvidenceOnly", providers=["appleNaturalLanguage"],
+                analyses=[{"lemma": "word", "partOfSpeech": "unknown",
+                           "source": "appleNaturalLanguage", "rawScore": None,
+                           "confidence": "unavailable"}],
             )
             output = Path(temporary) / f"{doc['documentID']}.json"
             export = {
@@ -641,6 +785,12 @@ def test_development_feasibility_diagnostics() -> None:
         assert loss["breakdowns"]["resolutionState"]["unresolved"]["occurrenceCount"] == 1
         assert loss["breakdowns"]["resolutionState"]["noRecord"]["occurrenceCount"] == 1
         assert loss["breakdowns"]["providerObservation"]["appleNaturalLanguage"][
+            "occurrenceCount"
+        ] == 1
+        assert loss["breakdowns"]["analysisConfidence"]["unavailableOnly"][
+            "occurrenceCount"
+        ] == 1
+        assert loss["breakdowns"]["analysisConfidence"]["noRecord"][
             "occurrenceCount"
         ] == 1
         assert len(loss["breakdowns"]["document"]) == 2
@@ -2672,6 +2822,7 @@ def main() -> int:
     test_physical_sample_bundle_validation()
     test_equal_work_design()
     test_independent_probability_enumeration()
+    test_unique_to_absent_analysis_evidence()
     test_development_feasibility_diagnostics()
     test_reference_alignment_and_cache()
     test_offline_reference_rejects_model_drift_before_reusing_cache()

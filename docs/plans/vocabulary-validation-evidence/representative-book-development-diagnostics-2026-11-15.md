@@ -17,8 +17,14 @@ The private `feasibility-triage-v3-private.json` records 70,104 eligible ordinar
 | `resolvedSingle` | 219 |
 | `resolvedSplit` | 399 |
 | `directEvidenceOnly` | 46,130 |
+| B analysis with usable confidence | 39,950 |
+| B analysis with insufficient confidence only | 6,180 |
+| Usable B analysis with known POS | 39,935 |
+| Usable B analysis with unknown POS only | 15 |
 
-All 46,130 observations report `appleNaturalLanguage` as the provider observation. This field identifies the observed provider, **not** successful availability, actual returned analyses, or the causal reason for any absence. The state and policy fields describe emitted output. The private report expressly leaves causal reason and provider availability unestablished. Accordingly, the large unresolved count merits an isolated controlled provider/projection probe before choosing an algorithmic remedy. The existing 1,469 A and 47,599 B/C absent assignments and the two adverse source dispositions remain in their denominators.
+All 46,130 observations report `appleNaturalLanguage` as the provider observation. The new analysis inventory check on those exact matched B records finds 39,950 with `usable` confidence, 6,180 with `insufficient` confidence only, and zero with `unavailable`, empty analyses, missing records, or duplicate records. Among the usable-confidence losses, 39,379 are `unresolved`, 344 `ambiguous`, 219 `resolvedSingle`, and eight `resolvedSplit`, all with `directEvidenceOnly` identity policy. The private `feasibility-confidence-trace-private.json` is a new ignored output derived from the unchanged historical exports. Its existing diagnostics and totals match `feasibility-triage-v3-private.json` exactly after excluding the newly added confidence/POS dimensions and report digest.
+
+Provider observation identifies an analysis source. Usable analysis confidence describes emitted linguistic evidence, while the final assignment reflects reconciliation and identity-policy decisions. The checked-in counts show that many lost assignments had usable B POS evidence, but the available output does not establish the causal reason for direct-only membership or actual runtime provider capability. The private report leaves those claims unestablished. A controlled final-member projection trace remains the next investigation before choosing an algorithmic remedy. The existing 1,469 A and 47,599 B/C absent assignments and the two adverse source dispositions remain in their denominators.
 
 The sampled-text B requested, C requested, and C automatic outputs agree on status/key for all 70,104 eligible occurrences. Their routing and semantic-identity claims require separate production Document-language and provider probes. The 50-document confirmatory holdout is unopened.
 
