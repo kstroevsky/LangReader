@@ -82,6 +82,7 @@ python3 ./scripts/build_representative_book_development_pilot_evidence.py --chec
 python3 ./scripts/run_representative_book_checkpoint_exports.py --self-test
 python3 ./scripts/test_representative_book_checkpoint_language_routing.py
 python3 ./scripts/test_representative_book_source_bound_language_parity.py
+python3 ./scripts/test_representative_book_multi_unit_language_parity.py
 python3 ./scripts/run_swift_xctest_filter.py --self-test
 python3 ./scripts/run_representative_book_invariant_suite.py --self-test
 python3 ./scripts/validate_representative_book_scenario_registry.py
