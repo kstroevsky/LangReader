@@ -34,6 +34,7 @@ from build_representative_book_probability_audit import (
 )
 from build_representative_book_development_automated_report import build_report as build_automated_report
 from build_representative_book_development_feasibility import (
+    _lemma_anchor_group_observation,
     _lambda_one_synthetic_precision,
     _possible_differences,
     _split_claim_preflight,
@@ -604,6 +605,9 @@ def test_unique_to_absent_analysis_evidence() -> None:
                     finalLexicalKey=None,
                     resolutionState="resolvedSingle" if evidence_index == 2 else "unresolved",
                     assessmentIdentityPolicy="directEvidenceOnly",
+                    contextFingerprint=hashlib.sha256(
+                        f"fixture-{index}-{ordinal}".encode("utf-8")
+                    ).hexdigest()[:16],
                     anchorKey=(
                         f"anchor|{doc['language']}|"
                         f"{'surface' if evidence_index in {0, 3, 5} else 'lemma'}|word"
@@ -658,6 +662,16 @@ def test_unique_to_absent_analysis_evidence() -> None:
         assert result["breakdowns"]["anchorBasisStateConfidence"][
             "lemma|resolvedSingle|usableObserved"
         ]["occurrenceCount"] == 1
+        lemma = result["resolvedLemmaAnchorLosses"]
+        assert lemma["total"]["occurrenceCount"] == 4
+        assert lemma["breakdowns"]["groupMaximumDistinctContextsForOnePart"][
+            "zero"
+        ]["occurrenceCount"] == 3
+        assert lemma["breakdowns"]["groupMaximumDistinctContextsForOnePart"][
+            "one"
+        ]["occurrenceCount"] == 1
+        for groups in lemma["breakdowns"].values():
+            assert sum(row["occurrenceCount"] for row in groups.values()) == 4
         for dimension in ("analysisConfidence", "analysisConfidenceSignature", "usableAnalysisPOS",
                           "statePolicyConfidence", "anchorBasis", "anchorBasisStateConfidence"):
             assert sum(
@@ -710,6 +724,47 @@ def test_unique_to_absent_analysis_evidence() -> None:
             "occurrenceCount"
         ] == 1
         assert "unavailableOnly" not in duplicate_result["breakdowns"]["analysisConfidence"]
+
+
+def test_resolved_lemma_anchor_group_observation() -> None:
+    def record(part: str, context: str, assigned: bool = False) -> dict:
+        return {
+            "contextFingerprint": hashlib.sha256(context.encode("utf-8")).hexdigest()[:16],
+            "analyses": [{
+                "lemma": "example", "partOfSpeech": part,
+                "confidence": "usable", "source": "validationFixture",
+            }],
+            "finalLexicalKey": "en|example|noun|" if assigned else None,
+            "assessmentIdentityPolicy": "fullInference" if assigned else "directEvidenceOnly",
+        }
+
+    first = record("noun", "first", assigned=True)
+    second = record("noun", "second", assigned=True)
+    conflict = record("verb", "third")
+    observed = _lemma_anchor_group_observation([first, second, conflict])
+    assert observed == {
+        "eligiblePartCount": "multiple",
+        "maximumDistinctContextsForOnePart": "twoOrMore",
+        "hasAssignedMember": "yes",
+    }
+    repeated = _lemma_anchor_group_observation([first, first, conflict])
+    assert repeated["maximumDistinctContextsForOnePart"] == "one"
+    ambiguous = copy.deepcopy(conflict)
+    ambiguous["analyses"].append({
+        "lemma": "example", "partOfSpeech": "noun",
+        "confidence": "usable", "source": "validationFixture",
+    })
+    assert _lemma_anchor_group_observation([ambiguous]) == {
+        "eligiblePartCount": "zero",
+        "maximumDistinctContextsForOnePart": "zero",
+        "hasAssignedMember": "no",
+    }
+    for corrupted, message in (
+        ({**first, "contextFingerprint": "not-hex"}, "context fingerprint"),
+        ({**first, "analyses": [{}]}, "analysis evidence"),
+        ({**first, "assessmentIdentityPolicy": "directEvidenceOnly"}, "full inference"),
+    ):
+        expect_error(lambda: _lemma_anchor_group_observation([corrupted]), message)
 
 
 def test_development_feasibility_diagnostics() -> None:
@@ -2841,6 +2896,7 @@ def main() -> int:
     test_equal_work_design()
     test_independent_probability_enumeration()
     test_unique_to_absent_analysis_evidence()
+    test_resolved_lemma_anchor_group_observation()
     test_development_feasibility_diagnostics()
     test_reference_alignment_and_cache()
     test_offline_reference_rejects_model_drift_before_reusing_cache()

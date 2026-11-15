@@ -32,6 +32,18 @@ Provider observation identifies an analysis source. Usable analysis confidence d
 
 The emitted `anchorKey` distinguishes 39,864 exact-surface anchors from 6,266 resolved-lemma anchors among these losses. Of the 39,864 surface-anchor losses, 35,711 carry usable analysis. The Core reconciler's exact-surface branch deliberately leaves such anchors unresolved even when POS evidence exists, because the anchor has no trustworthy resolved lemma. This identifies an explicit resolution boundary affecting those emitted surface members. It does not identify why each original occurrence remained on a surface anchor, nor explain the 6,266 lost resolved-lemma members. The new ignored private `feasibility-anchor-trace-private.json` reproduces the prior confidence-trace metrics exactly while adding anchor-basis and joint resolution/confidence breakdowns. The next controlled probes should trace lemma-anchor selection/promotion and group support, plus final-member residual assignment under independently known synthetic fixtures.
 
+An additional ignored private `feasibility-lemma-group-trace-private.json` joins each of the **6,266** resolved-lemma losses to all emitted B members sharing its Document-local lexical anchor. It counts each member's unambiguous usable known POS and distinct context fingerprints using the same eligibility criterion as the Core reconciler. The observed groups have the following support and assignment characteristics.
+
+| Emitted B group observation for lost resolved-lemma members | Occurrences |
+| --- | ---: |
+| `unresolved`, no eligible known-POS context | 1,229 |
+| `unresolved`, one distinct eligible context at most | 4,042 |
+| `ambiguous`, one distinct eligible context at most | 377 |
+| `resolvedSingle`, two or more eligible contexts and an assigned peer | 219 |
+| `resolvedSplit`, two or more eligible contexts and an assigned peer | 399 |
+
+Across these 6,266 losses, **4,237** members have one usable known POS and **2,029** have none. The same-anchor group has no assigned peer for 5,648 lost members and an assigned peer for 618. The 618 latter losses are residual members of a resolved group, where member-level eligibility and compatibility with the selected POS require a separate controlled trace. In the 5,648 unresolved or ambiguous cases, observed context support remains below two for any one POS. Context support alone is descriptive because independent attestation, strong-context evidence, and resolution conflicts also affect Core decisions. The added group dimensions leave every prior private-report field unchanged except its recomputed digest. No causal provider-availability claim follows from these observations.
+
 The sampled-text B requested, C requested, and C automatic outputs agree on status/key for all 70,104 eligible occurrences. Their routing and semantic-identity claims require separate production Document-language and provider probes. The 50-document confirmatory holdout is unopened.
 
 ## Two adverse development PDFs

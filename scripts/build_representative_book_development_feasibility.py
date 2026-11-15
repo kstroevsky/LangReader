@@ -496,6 +496,51 @@ def _transition_diagnostics(frame: dict, design: dict, reference: dict, predicti
     return results
 
 
+def _lemma_anchor_group_observation(records: list[dict]) -> dict:
+    """Describe emitted group support, without duplicating Core's resolution decision."""
+    contexts_by_part = defaultdict(set)
+    has_assigned_member = False
+    for record in records:
+        fingerprint = record.get("contextFingerprint")
+        if not isinstance(fingerprint, str) or not 1 <= len(fingerprint) <= 16 or any(
+            character not in "0123456789abcdef" for character in fingerprint
+        ):
+            raise ValueError("invalid lemma-anchor group context fingerprint")
+        analyses = record.get("analyses")
+        if not isinstance(analyses, list):
+            raise ValueError("invalid lemma-anchor group analyses inventory")
+        parts = set()
+        for analysis in analyses:
+            if not isinstance(analysis, dict) or analysis.get("confidence") not in {
+                "unavailable", "insufficient", "usable", "strong"
+            } or analysis.get("partOfSpeech") not in {
+                "noun", "verb", "adjective", "adverb", "pronoun", "determiner",
+                "preposition", "conjunction", "interjection", "particle", "other", "unknown"
+            }:
+                raise ValueError("invalid lemma-anchor group analysis evidence")
+            if (analysis["confidence"] in {"usable", "strong"}
+                    and analysis["partOfSpeech"] != "unknown"):
+                parts.add(analysis["partOfSpeech"])
+        if len(parts) == 1:
+            contexts_by_part[next(iter(parts))].add(fingerprint)
+        if record.get("finalLexicalKey") is not None:
+            if record.get("assessmentIdentityPolicy") != "fullInference":
+                raise ValueError("lemma-anchor group assignment lacks full inference")
+            has_assigned_member = True
+    maximum_contexts = max((len(contexts) for contexts in contexts_by_part.values()), default=0)
+    return {
+        "eligiblePartCount": (
+            "zero" if not contexts_by_part else "one" if len(contexts_by_part) == 1
+            else "multiple"
+        ),
+        "maximumDistinctContextsForOnePart": (
+            "zero" if maximum_contexts == 0 else "one" if maximum_contexts == 1
+            else "twoOrMore"
+        ),
+        "hasAssignedMember": "yes" if has_assigned_member else "no",
+    }
+
+
 def _unique_to_absent_diagnostics(
     frame: dict, design: dict, manifest: dict, predictions: dict
 ) -> dict:
@@ -516,6 +561,14 @@ def _unique_to_absent_diagnostics(
             "anchorBasisStateConfidence",
         )
     }
+    lemma_dimensions = {
+        name: defaultdict(list) for name in (
+            "memberEligiblePOS", "groupEligiblePartCount",
+            "groupMaximumDistinctContextsForOnePart", "groupHasAssignedMember",
+            "stateAndContextSupport", "stateAndAssignedMember",
+        )
+    }
+    lemma_ids = set()
     counted = set()
     for run in manifest["runs"]:
         if run["mode"] != "B-requested" or run["status"] != "validOutput":
@@ -534,11 +587,15 @@ def _unique_to_absent_diagnostics(
         if not isinstance(records, list):
             raise ValueError("unique-to-absent output lacks an occurrence inventory")
         by_range = defaultdict(list)
+        by_anchor = defaultdict(list)
         for record in records:
             if not isinstance(record, dict):
                 raise ValueError("invalid unique-to-absent occurrence record")
             by_range[(record.get("sampledUnitIndex"), record.get("utf16Location"),
                       record.get("utf16Length"))].append(record)
+            if isinstance(record.get("anchorKey"), str):
+                by_anchor[record["anchorKey"]].append(record)
+        lemma_group_cache = {}
         for occurrence in document["occurrences"]:
             item_id = occurrence["itemID"]
             if item_id not in lost_ids:
@@ -639,6 +696,32 @@ def _unique_to_absent_diagnostics(
             }
             for name, value in attributes.items():
                 dimensions[name][value].append(item_id)
+            if anchor_basis == "lemma":
+                if anchor_key not in lemma_group_cache:
+                    lemma_group_cache[anchor_key] = _lemma_anchor_group_observation(
+                        by_anchor[anchor_key]
+                    )
+                observation = lemma_group_cache[anchor_key]
+                known_parts = usable_parts - {"unknown"}
+                member_pos = (
+                    "none" if not known_parts else "one" if len(known_parts) == 1
+                    else "conflicting"
+                )
+                lemma_attributes = {
+                    "memberEligiblePOS": member_pos,
+                    "groupEligiblePartCount": observation["eligiblePartCount"],
+                    "groupMaximumDistinctContextsForOnePart": (
+                        observation["maximumDistinctContextsForOnePart"]
+                    ),
+                    "groupHasAssignedMember": observation["hasAssignedMember"],
+                    "stateAndContextSupport": (
+                        f"{state}|{observation['maximumDistinctContextsForOnePart']}"
+                    ),
+                    "stateAndAssignedMember": f"{state}|{observation['hasAssignedMember']}",
+                }
+                for name, value in lemma_attributes.items():
+                    lemma_dimensions[name][value].append(item_id)
+                lemma_ids.add(item_id)
             counted.add(item_id)
     if counted != lost_ids:
         raise ValueError("unique-to-absent loss inventory does not cover eligible outputs")
@@ -651,6 +734,16 @@ def _unique_to_absent_diagnostics(
                 label: _mass_summary(ids, population) for label, ids in sorted(groups.items())
             }
             for name, groups in dimensions.items()
+        },
+        "resolvedLemmaAnchorLosses": {
+            "total": _mass_summary(sorted(lemma_ids), population),
+            "breakdowns": {
+                name: {
+                    label: _mass_summary(ids, population)
+                    for label, ids in sorted(groups.items())
+                }
+                for name, groups in lemma_dimensions.items()
+            },
         },
         "providerAvailabilityEstablished": False,
         "causalReasonEstablished": False,
