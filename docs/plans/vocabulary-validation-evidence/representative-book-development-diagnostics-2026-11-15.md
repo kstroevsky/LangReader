@@ -21,10 +21,16 @@ The private `feasibility-triage-v3-private.json` records 70,104 eligible ordinar
 | B analysis with insufficient confidence only | 6,180 |
 | Usable B analysis with known POS | 39,935 |
 | Usable B analysis with unknown POS only | 15 |
+| B exact-surface anchor | 39,864 |
+| B exact-surface anchor with usable analysis | 35,711 |
+| B resolved-lemma anchor | 6,266 |
+| B resolved-lemma anchor with usable analysis | 4,239 |
 
 All 46,130 observations report `appleNaturalLanguage` as the provider observation. The new analysis inventory check on those exact matched B records finds 39,950 with `usable` confidence, 6,180 with `insufficient` confidence only, and zero with `unavailable`, empty analyses, missing records, or duplicate records. Among the usable-confidence losses, 39,379 are `unresolved`, 344 `ambiguous`, 219 `resolvedSingle`, and eight `resolvedSplit`, all with `directEvidenceOnly` identity policy. The private `feasibility-confidence-trace-private.json` is a new ignored output derived from the unchanged historical exports. Its existing diagnostics and totals match `feasibility-triage-v3-private.json` exactly after excluding the newly added confidence/POS dimensions and report digest.
 
 Provider observation identifies an analysis source. Usable analysis confidence describes emitted linguistic evidence, while the final assignment reflects reconciliation and identity-policy decisions. The checked-in counts show that many lost assignments had usable B POS evidence, but the available output does not establish the causal reason for direct-only membership or actual runtime provider capability. The private report leaves those claims unestablished. A controlled final-member projection trace remains the next investigation before choosing an algorithmic remedy. The existing 1,469 A and 47,599 B/C absent assignments and the two adverse source dispositions remain in their denominators.
+
+The emitted `anchorKey` distinguishes 39,864 exact-surface anchors from 6,266 resolved-lemma anchors among these losses. Of the 39,864 surface-anchor losses, 35,711 carry usable analysis. The Core reconciler's exact-surface branch deliberately leaves such anchors unresolved even when POS evidence exists, because the anchor has no trustworthy resolved lemma. This identifies an explicit resolution boundary affecting those emitted surface members. It does not identify why each original occurrence remained on a surface anchor, nor explain the 6,266 lost resolved-lemma members. The new ignored private `feasibility-anchor-trace-private.json` reproduces the prior confidence-trace metrics exactly while adding anchor-basis and joint resolution/confidence breakdowns. The next controlled probes should trace lemma-anchor selection/promotion and group support, plus final-member residual assignment under independently known synthetic fixtures.
 
 The sampled-text B requested, C requested, and C automatic outputs agree on status/key for all 70,104 eligible occurrences. Their routing and semantic-identity claims require separate production Document-language and provider probes. The 50-document confirmatory holdout is unopened.
 

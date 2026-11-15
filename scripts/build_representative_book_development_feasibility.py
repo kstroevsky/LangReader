@@ -512,7 +512,8 @@ def _unique_to_absent_diagnostics(
             "resolutionState", "assessmentIdentityPolicy", "providerObservation",
             "recordMultiplicity", "language", "sourceFormat", "workFamily", "document",
             "statePolicyProvider", "analysisConfidence", "analysisConfidenceSignature",
-            "usableAnalysisPOS", "statePolicyConfidence",
+            "usableAnalysisPOS", "statePolicyConfidence", "anchorBasis",
+            "anchorBasisStateConfidence",
         )
     }
     counted = set()
@@ -590,6 +591,14 @@ def _unique_to_absent_diagnostics(
                         usable_parts.add(part)
                 if set(providers) != analysis_sources or len(providers) != len(set(providers)):
                     raise ValueError("unique-to-absent providers disagree with analyses")
+                anchor_key = record.get("anchorKey")
+                anchor_fields = anchor_key.split("|", 3) if isinstance(anchor_key, str) else []
+                if (len(anchor_fields) != 4 or anchor_fields[0] != "anchor"
+                        or anchor_fields[1] != document["language"]
+                        or anchor_fields[2] not in {"lemma", "surface"}
+                        or not anchor_fields[3]):
+                    raise ValueError("invalid unique-to-absent lexical anchor")
+                anchor_basis = anchor_fields[2]
                 confidence_signature = "+".join(sorted(confidences)) or "noAnalyses"
                 if "strong" in confidences:
                     analysis_confidence = "strongObserved"
@@ -610,6 +619,7 @@ def _unique_to_absent_diagnostics(
                 analysis_confidence = state
                 confidence_signature = state
                 usable_pos = state
+                anchor_basis = state
             attributes = {
                 "resolutionState": state,
                 "assessmentIdentityPolicy": policy,
@@ -617,6 +627,7 @@ def _unique_to_absent_diagnostics(
                 "analysisConfidence": analysis_confidence,
                 "analysisConfidenceSignature": confidence_signature,
                 "usableAnalysisPOS": usable_pos,
+                "anchorBasis": anchor_basis,
                 "recordMultiplicity": "zero" if not matched else "one" if len(matched) == 1 else "multiple",
                 "language": population[item_id]["language"],
                 "sourceFormat": document["sourceFormat"],
@@ -624,6 +635,7 @@ def _unique_to_absent_diagnostics(
                 "document": document["documentID"],
                 "statePolicyProvider": f"{state}|{policy}|{provider_observation}",
                 "statePolicyConfidence": f"{state}|{policy}|{analysis_confidence}",
+                "anchorBasisStateConfidence": f"{anchor_basis}|{state}|{analysis_confidence}",
             }
             for name, value in attributes.items():
                 dimensions[name][value].append(item_id)

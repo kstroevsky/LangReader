@@ -604,6 +604,10 @@ def test_unique_to_absent_analysis_evidence() -> None:
                     finalLexicalKey=None,
                     resolutionState="resolvedSingle" if evidence_index == 2 else "unresolved",
                     assessmentIdentityPolicy="directEvidenceOnly",
+                    anchorKey=(
+                        f"anchor|{doc['language']}|"
+                        f"{'surface' if evidence_index in {0, 3, 5} else 'lemma'}|word"
+                    ),
                     providers=sorted({row["source"] for row in analyses}),
                     analyses=analyses,
                 )
@@ -647,8 +651,15 @@ def test_unique_to_absent_analysis_evidence() -> None:
         assert result["breakdowns"]["statePolicyConfidence"][
             "resolvedSingle|directEvidenceOnly|usableObserved"
         ]["occurrenceCount"] == 1
+        assert {name: row["occurrenceCount"] for name, row in
+                result["breakdowns"]["anchorBasis"].items()} == {
+            "surface": 3, "lemma": 4, "noRecord": 1,
+        }
+        assert result["breakdowns"]["anchorBasisStateConfidence"][
+            "lemma|resolvedSingle|usableObserved"
+        ]["occurrenceCount"] == 1
         for dimension in ("analysisConfidence", "analysisConfidenceSignature", "usableAnalysisPOS",
-                          "statePolicyConfidence"):
+                          "statePolicyConfidence", "anchorBasis", "anchorBasisStateConfidence"):
             assert sum(
                 row["occurrenceCount"] for row in result["breakdowns"][dimension].values()
             ) == 8
@@ -664,6 +675,9 @@ def test_unique_to_absent_analysis_evidence() -> None:
             ("analyses", [{**original_analysis, "partOfSpeech": "invalid"}], "analysis evidence"),
             ("analyses", [{**original_analysis, "rawScore": "invalid"}], "analysis evidence"),
             ("analyses", [{**original_analysis, "source": []}], "analysis evidence"),
+            ("anchorKey", None, "lexical anchor"),
+            ("anchorKey", "anchor|fr|surface|word", "lexical anchor"),
+            ("anchorKey", "anchor|en|unsupported|word", "lexical anchor"),
             ("providers", ["deterministicMorphology"], "providers disagree with analyses"),
             ("providers", ["appleNaturalLanguage", "appleNaturalLanguage"],
              "providers disagree with analyses"),
@@ -763,6 +777,7 @@ def test_development_feasibility_diagnostics() -> None:
             record.update(
                 finalLexicalKey=None, resolutionState="unresolved",
                 assessmentIdentityPolicy="directEvidenceOnly", providers=["appleNaturalLanguage"],
+                anchorKey=f"anchor|{doc['language']}|surface|word",
                 analyses=[{"lemma": "word", "partOfSpeech": "unknown",
                            "source": "appleNaturalLanguage", "rawScore": None,
                            "confidence": "unavailable"}],
@@ -791,6 +806,9 @@ def test_development_feasibility_diagnostics() -> None:
             "occurrenceCount"
         ] == 1
         assert loss["breakdowns"]["analysisConfidence"]["noRecord"][
+            "occurrenceCount"
+        ] == 1
+        assert loss["breakdowns"]["anchorBasis"]["surface"][
             "occurrenceCount"
         ] == 1
         assert len(loss["breakdowns"]["document"]) == 2
