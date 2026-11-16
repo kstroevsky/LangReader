@@ -15,6 +15,17 @@ private struct FrozenLanguageBundle: Decodable {
 private enum NaturalLanguageRoutingProbe {
     static func main() throws {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first == "--pdfkit-failure" {
+            guard arguments.count == 4 else {
+                throw ProbeError.invalid("expected PDF source, expected SHA-256 and private output")
+            }
+            try diagnosePDFKitFailure(
+                sourceURL: URL(fileURLWithPath: arguments[1]),
+                expectedSHA256: arguments[2],
+                outputURL: URL(fileURLWithPath: arguments[3])
+            )
+            return
+        }
         guard arguments.count == 3 else {
             throw ProbeError.invalid("expected source, frozen bundle and private output")
         }
@@ -88,6 +99,54 @@ private enum NaturalLanguageRoutingProbe {
             output["completeDocumentCharacterCount"] = length
             output["epubAuxiliaryRegionDetection"] = windows
         }
+        let bytes = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
+        try bytes.write(to: outputURL, options: .atomic)
+    }
+
+    private static func diagnosePDFKitFailure(
+        sourceURL: URL,
+        expectedSHA256: String,
+        outputURL: URL
+    ) throws {
+        guard sourceURL.pathExtension.lowercased() == "pdf",
+              sha256(try Data(contentsOf: sourceURL)) == expectedSHA256 else {
+            throw ProbeError.invalid("PDF source format or frozen digest differs")
+        }
+        guard let document = PDFDocument(url: sourceURL), document.pageCount > 0 else {
+            throw ProbeError.invalid("PDFKit cannot open the frozen development PDF")
+        }
+        var readablePages = 0
+        var presentPages = 0
+        var totalUTF16 = 0
+        var longestPageUTF16 = 0
+        var firstPageUTF16 = 0
+        var lastPageUTF16 = 0
+        for index in 0..<document.pageCount {
+            let page = document.page(at: index)
+            if page != nil { presentPages += 1 }
+            let text = (page?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let length = text.utf16.count
+            if length > 0 { readablePages += 1 }
+            totalUTF16 += length
+            longestPageUTF16 = max(longestPageUTF16, length)
+            if index == 0 { firstPageUTF16 = length }
+            if index == document.pageCount - 1 { lastPageUTF16 = length }
+        }
+        let output: [String: Any] = [
+            "sourceSHA256": expectedSHA256,
+            "sourceExtraction": "PDFKit PDFPage.string trimmed of whitespace",
+            "opened": true,
+            "pageCount": document.pageCount,
+            "presentPageCount": presentPages,
+            "readablePageCount": readablePages,
+            "totalExtractedUTF16": totalUTF16,
+            "longestPageUTF16": longestPageUTF16,
+            "firstPageUTF16": firstPageUTF16,
+            "lastPageUTF16": lastPageUTF16,
+            "isEncrypted": document.isEncrypted,
+            "isLocked": document.isLocked,
+            "metadataFieldCount": document.documentAttributes?.count ?? 0,
+        ]
         let bytes = try JSONSerialization.data(withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
         try bytes.write(to: outputURL, options: .atomic)
     }

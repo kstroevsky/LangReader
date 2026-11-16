@@ -189,6 +189,25 @@ def compare(records: list[dict], executable: Path, report_dir: Path) -> list[dic
                 )
         else:
             detail["probeStatus"] = "retainedExtractionFailure"
+            if record["format"] != "pdf":
+                details.append(detail)
+                continue
+            private_output = report_dir / f"{record['documentID']}.pdfkit.json"
+            result = subprocess.run(
+                [str(executable), "--pdfkit-failure", str(record["source"]),
+                 record["sourceSHA256"], str(private_output)],
+                cwd=REPO, capture_output=True, text=True,
+            )
+            require(result.returncode == 0 and private_output.is_file(),
+                    "frozen PDFKit failure diagnosis could not complete")
+            observed = read_json(private_output)
+            require(observed["sourceSHA256"] == detail["sourceSHA256"],
+                    "PDFKit failure diagnosis source identity differs")
+            require(observed["opened"] and observed["pageCount"] > 0 and
+                    observed["presentPageCount"] == observed["pageCount"] and
+                    0 <= observed["readablePageCount"] <= observed["presentPageCount"],
+                    "PDFKit failure diagnosis has invalid page accounting")
+            detail["pdfkitFailureDiagnosis"] = observed
         details.append(detail)
     return details
 
@@ -202,6 +221,13 @@ def aggregate(details: list[dict]) -> dict:
         tally = groups.setdefault(group, Counter())
         if row["probeStatus"] != "completed":
             outcome = row["probeStatus"]
+            diagnosis = row.get("pdfkitFailureDiagnosis")
+            if diagnosis is not None:
+                tally["pdfkitFailureDiagnosed"] += 1
+                counts["pdfkitFailureDiagnosed"] += 1
+                if diagnosis["readablePageCount"] == 0:
+                    tally["pdfkitFailureZeroReadablePages"] += 1
+                    counts["pdfkitFailureZeroReadablePages"] += 1
         else:
             full = row["completeDocument"]
             sample = row["frozenSample"]

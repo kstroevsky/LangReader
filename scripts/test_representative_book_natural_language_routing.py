@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from probe_representative_book_natural_language_routing import (
-    EvidenceError, REPO, aggregate, development_inputs, sampled_digest, sha256,
+    EvidenceError, REPO, aggregate, compare, development_inputs, sampled_digest, sha256,
 )
 
 
@@ -169,6 +170,39 @@ class NaturalLanguageRoutingEvidenceTests(unittest.TestCase):
         self.assertEqual(result["overall"]["fullResolvedDifferentFromDeclared"], 1)
         self.assertEqual(result["overall"]["historicalCDriftOnCurrentHost"], 1)
         self.assertNotIn("private-document-id", json.dumps(result))
+
+    def test_pdfkit_failure_diagnosis_preserves_adverse_denominator(self) -> None:
+        rows = [
+            {"documentID": "private-source", "declaredLanguage": "en", "format": "pdf",
+             "probeStatus": "retainedExtractionFailure",
+             "pdfkitFailureDiagnosis": {
+                 "sourceSHA256": "private-hash", "pageCount": 1200,
+                 "readablePageCount": 0,
+             }},
+            {"declaredLanguage": "de", "format": "pdf",
+             "probeStatus": "retainedExtractionFailure"},
+        ]
+        summary = aggregate(rows)
+        self.assertEqual(summary["overall"]["documents"], 2)
+        self.assertEqual(summary["overall"]["retainedExtractionFailure"], 2)
+        self.assertEqual(summary["overall"]["pdfkitFailureDiagnosed"], 1)
+        self.assertEqual(summary["overall"]["pdfkitFailureZeroReadablePages"], 1)
+        self.assertNotIn("private-source", json.dumps(summary))
+        self.assertNotIn("private-hash", json.dumps(summary))
+        self.assertNotIn("1200", json.dumps(summary))
+
+    def test_non_pdf_extraction_failure_skips_pdfkit_diagnosis(self) -> None:
+        source = {
+            "documentID": "synthetic-failure", "declaredLanguage": "de",
+            "format": "epub", "disposition": "extractionFailure",
+            "sourceSHA256": "synthetic-hash", "source": self.root / "missing.epub",
+        }
+        with mock.patch("probe_representative_book_natural_language_routing.subprocess.run") as run:
+            details = compare([source], self.root / "unused-probe", self.root)
+        run.assert_not_called()
+        self.assertEqual(aggregate(details)["overall"], {
+            "documents": 1, "retainedExtractionFailure": 1,
+        })
 
 
 if __name__ == "__main__":
