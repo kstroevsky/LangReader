@@ -1039,12 +1039,14 @@ def test_development_feasibility_diagnostics() -> None:
             {"physicalOccurrenceID": f"physical-{index}", "anchorKey": "test-anchor",
              "finalLexicalKey": f"key-{index}", "resolutionState": "resolvedSplit",
              "assessmentIdentityPolicy": "fullInference", "sourceUnitNumber": index,
+             "sampledUnitIndex": index - 1,
              "utf16Location": 4, "utf16Length": 2}
             for index in (1, 2)
         ]
 
         def manifest_for(events, inventory=None):
-            output.write_text(json.dumps({"sourceUnitKind": "page", "splitEvents": events, "records": (
+            output.write_text(json.dumps({"sourceUnitKind": "page", "sampledUnitNumbers": [1, 2],
+                "splitEvents": events, "records": (
                 records if inventory is None else inventory
             )}), encoding="utf-8")
             return {"runs": [{
@@ -1066,6 +1068,15 @@ def test_development_feasibility_diagnostics() -> None:
         assert split["B-requested"]["bySourceFormat"] == {
             frame["documents"][0]["sourceFormat"]: 1
         }
+        legacy_a = manifest_for([], records + records[:1])
+        legacy_a["runs"][0]["mode"] = "A-requested"
+        assert _split_event_diagnostics(frame, legacy_a)["A-requested"]["actualEmittedEvents"] == 0
+        forbidden_a = manifest_for([event])
+        forbidden_a["runs"][0]["mode"] = "A-requested"
+        expect_error(
+            lambda: _split_event_diagnostics(frame, forbidden_a),
+            "checkpoint A unexpectedly emitted split events",
+        )
         same_event_other_mode = manifest_for([event])
         same_event_other_mode["runs"].append({
             **same_event_other_mode["runs"][0], "mode": "C-requested"
@@ -1088,7 +1099,8 @@ def test_development_feasibility_diagnostics() -> None:
             for record in records
         ]
         expanded_output.write_text(json.dumps({
-            "sourceUnitKind": "page", "splitEvents": [event], "records": expanded_records,
+            "sourceUnitKind": "page", "sampledUnitNumbers": [11, 12],
+            "splitEvents": [event], "records": expanded_records,
         }), encoding="utf-8")
         expanded_run = {
             **first_run, "outputPath": str(expanded_output),
@@ -1116,6 +1128,18 @@ def test_development_feasibility_diagnostics() -> None:
                 {**records[0], "utf16Location": None}, records[1],
             ])),
             "lacks stable source occurrence identity",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([event], [
+                {**records[0], "sampledUnitIndex": 1}, records[1],
+            ])),
+            "contradicts sampled source-unit mapping",
+        )
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([event], [
+                {**records[0], "sampledUnitIndex": None}, records[1],
+            ])),
+            "contradicts sampled source-unit mapping",
         )
         expect_error(
             lambda: _split_event_diagnostics(frame, manifest_for([event], records[:1])),

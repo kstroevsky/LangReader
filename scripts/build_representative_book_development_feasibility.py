@@ -838,6 +838,17 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
             records = export.get("records")
             if not isinstance(records, list):
                 raise ValueError("split-event output has invalid occurrence inventory")
+            if mode == "A-requested":
+                # Historical A can assign several POS keys to one physical
+                # occurrence. It has no reconciliation split events.
+                if events:
+                    raise ValueError("checkpoint A unexpectedly emitted split events")
+                continue
+            sampled_units = export.get("sampledUnitNumbers")
+            if (not isinstance(sampled_units, list) or not sampled_units
+                    or any(type(unit) is not int or unit < 0 for unit in sampled_units)
+                    or len(set(sampled_units)) != len(sampled_units)):
+                raise ValueError("split-event output has invalid sampled source units")
             occurrences = {}
             for record in records:
                 if not isinstance(record, dict) or not isinstance(record.get("physicalOccurrenceID"), str):
@@ -881,6 +892,10 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                             or type(location) is not int or location < 0
                             or type(length) is not int or length <= 0):
                         raise ValueError("split event member lacks stable source occurrence identity")
+                    sampled_index = occurrence.get("sampledUnitIndex")
+                    if (type(sampled_index) is not int or not 0 <= sampled_index < len(sampled_units)
+                            or sampled_units[sampled_index] != unit):
+                        raise ValueError("split event member contradicts sampled source-unit mapping")
                     stable_members[member] = (run["documentID"], unit, location, length)
                 if len(set(stable_members.values())) != len(members):
                     raise ValueError("split event has duplicate stable source occurrence identity")
