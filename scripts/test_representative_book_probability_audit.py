@@ -1038,7 +1038,8 @@ def test_development_feasibility_diagnostics() -> None:
         records = [
             {"physicalOccurrenceID": f"physical-{index}", "anchorKey": "test-anchor",
              "finalLexicalKey": f"key-{index}", "resolutionState": "resolvedSplit",
-             "assessmentIdentityPolicy": "fullInference"}
+             "assessmentIdentityPolicy": "fullInference", "sourceUnitNumber": index,
+             "utf16Location": 4, "utf16Length": 2}
             for index in (1, 2)
         ]
 
@@ -1080,6 +1081,42 @@ def test_development_feasibility_diagnostics() -> None:
         assert overlapping["B-requested"]["uniquePhysicalOccurrencesInEvents"] == 2
         assert overlapping["B-requested"]["physicalSupportReusedAcrossEvents"] == 2
         assert overlapping["B-requested"]["eventsWithOverlappingPhysicalSupport"] == 1
+        first_run = manifest_for([event])["runs"][0]
+        expanded_output = Path(temporary) / "expanded-split.json"
+        expanded_records = [
+            {**record, "sourceUnitNumber": record["sourceUnitNumber"] + 10}
+            for record in records
+        ]
+        expanded_output.write_text(json.dumps({
+            "sourceUnitKind": "page", "splitEvents": [event], "records": expanded_records,
+        }), encoding="utf-8")
+        expanded_run = {
+            **first_run, "outputPath": str(expanded_output),
+            "outputSHA256": hashlib.sha256(expanded_output.read_bytes()).hexdigest(),
+        }
+        disjoint = _split_event_diagnostics(frame, {"runs": [first_run, expanded_run]})
+        assert disjoint["B-requested"]["actualEmittedEvents"] == 2
+        assert disjoint["B-requested"]["uniquePhysicalOccurrencesInEvents"] == 4
+        assert disjoint["B-requested"]["physicalSupportReusedAcrossEvents"] == 0
+        paired_disjoint = _split_event_diagnostics(frame, {
+            "runs": [first_run, expanded_run,
+                     {**first_run, "mode": "C-requested"},
+                     {**expanded_run, "mode": "C-requested"}],
+        })
+        assert paired_disjoint["crossModeComparisons"]["B-requested->C-requested"] == {
+            "sameCompleteEventPartition": 2, "onlyInLeft": 0, "onlyInRight": 0,
+        }
+        overlapping_runs = _split_event_diagnostics(frame, {
+            "runs": [first_run, {**first_run}],
+        })
+        assert overlapping_runs["B-requested"]["physicalSupportReusedAcrossEvents"] == 2
+        assert overlapping_runs["B-requested"]["uniquePhysicalOccurrencesInEvents"] == 2
+        expect_error(
+            lambda: _split_event_diagnostics(frame, manifest_for([event], [
+                {**records[0], "utf16Location": None}, records[1],
+            ])),
+            "lacks stable source occurrence identity",
+        )
         expect_error(
             lambda: _split_event_diagnostics(frame, manifest_for([event], records[:1])),
             "references missing physical occurrence",

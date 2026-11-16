@@ -820,7 +820,9 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
         states = Counter()
         event_member_sizes = []
         signatures = set()
-        unique_support_count = 0
+        # Physical IDs are scoped to one sampled bundle. Multiple disjoint
+        # bundles of a document can contain the same local physical ID.
+        seen_source_occurrences = set()
         overlapping_support_count = 0
         events_with_shared_support = 0
         for run in manifest["runs"]:
@@ -845,7 +847,6 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                     raise ValueError("split-event output has duplicate physical occurrence identity")
                 occurrences[physical_id] = record
             seen = set()
-            seen_physical = set()
             for event in events:
                 if not isinstance(event, dict):
                     raise ValueError("invalid split event")
@@ -870,6 +871,19 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                     raise ValueError("split event references missing physical occurrence")
                 if any(occurrences[member].get("anchorKey") != anchor for member in members):
                     raise ValueError("split event member belongs to another anchor")
+                stable_members = {}
+                for member in members:
+                    occurrence = occurrences[member]
+                    unit = occurrence.get("sourceUnitNumber")
+                    location = occurrence.get("utf16Location")
+                    length = occurrence.get("utf16Length")
+                    if (type(unit) is not int or unit < 0
+                            or type(location) is not int or location < 0
+                            or type(length) is not int or length <= 0):
+                        raise ValueError("split event member lacks stable source occurrence identity")
+                    stable_members[member] = (run["documentID"], unit, location, length)
+                if len(set(stable_members.values())) != len(members):
+                    raise ValueError("split event has duplicate stable source occurrence identity")
                 assignments = []
                 child_keys = set()
                 for child in children:
@@ -905,19 +919,20 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
                     raise ValueError("split event has invalid provider provenance")
                 per_provider_set["+".join(sorted(providers)) or "none"] += 1
                 signatures.add((
-                    run["documentID"], anchor, tuple(sorted(members)),
-                    tuple(sorted((child["lexicalKey"], tuple(sorted(child["assignedPhysicalOccurrenceIDs"])))
+                    run["documentID"], anchor, tuple(sorted(stable_members.values())),
+                    tuple(sorted((child["lexicalKey"], tuple(sorted(
+                        stable_members[member] for member in child["assignedPhysicalOccurrenceIDs"])))
                                  for child in children)),
-                    tuple(sorted(residuals)),
+                    tuple(sorted(stable_members[member] for member in residuals)),
                 ))
-                repeated = set(members) & seen_physical
+                source_support = set(stable_members.values())
+                repeated = source_support & seen_source_occurrences
                 overlapping_support_count += len(repeated)
                 events_with_shared_support += bool(repeated)
-                seen_physical.update(members)
+                seen_source_occurrences.update(source_support)
                 seen.add(decision_id)
                 states[state] += 1
                 event_member_sizes.append(len(members))
-            unique_support_count += len(seen_physical)
             doc = documents[run["documentID"]]
             per_document[run["documentID"]] += len(events)
             per_work[doc["workFamilyID"]] += len(events)
@@ -955,7 +970,7 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
             "eventMemberCountRange": [
                 min(event_member_sizes), max(event_member_sizes)
             ] if event_member_sizes else None,
-            "uniquePhysicalOccurrencesInEvents": unique_support_count,
+            "uniquePhysicalOccurrencesInEvents": len(seen_source_occurrences),
             "physicalSupportReusedAcrossEvents": overlapping_support_count,
             "eventsWithOverlappingPhysicalSupport": events_with_shared_support,
             "hypotheticalClaimPreflight": _split_claim_preflight(count) if candidate_mode else None,
