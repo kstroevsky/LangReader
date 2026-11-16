@@ -22,6 +22,11 @@ from generate_vocabulary_preparation_fixtures import (
     source_blocks,
 )
 from run_representative_book_checkpoint_exports import export_bundles
+from test_representative_book_full_document_scope_gap import (
+    make_gap_sources,
+    scope_gap_report,
+    verify_modes,
+)
 from test_representative_book_source_bound_language_parity import (
     REPO,
     compile_probe,
@@ -85,17 +90,20 @@ def check_multi_unit_scope(fixture: dict, bundle: dict, probe: dict) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--report-json", type=Path, help="save multi-unit four-mode results")
+    parser.add_argument("--scope-gap-report-json", type=Path,
+                        help="save controlled complete-document versus sampled-text divergence")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="leafreader-multi-unit-language-") as raw:
         directory = Path(raw)
         fixtures = make_sources(directory)
+        scope_gap_fixtures = make_gap_sources(directory)
         build = directory / "build"
         build.mkdir()
         executable = compile_probe(build)
         bundles = []
         probes = {}
-        for fixture in fixtures:
+        for index, fixture in enumerate(fixtures + scope_gap_fixtures):
             source = fixture["path"]
             assert source.stat().st_size == fixture["byte_count"], fixture["alias"]
             assert hash_bytes(source.read_bytes()) == fixture["sha256"], fixture["alias"]
@@ -105,7 +113,8 @@ def main() -> None:
             run([str(executable), str(source), alias, fixture["language"], str(bundle_path), str(probe_path)])
             bundle = json.loads(bundle_path.read_text())
             probes[alias] = json.loads(probe_path.read_text())
-            check_multi_unit_scope(fixture, bundle, probes[alias])
+            if index < len(fixtures):
+                check_multi_unit_scope(fixture, bundle, probes[alias])
             bundles.append(bundle_path)
 
         outputs = directory / "exports"
@@ -128,6 +137,15 @@ def main() -> None:
                 + ", ".join(f"{row['mode']}={row['recordCount']}" for row in selected)
             )
 
+        scope_gap_rows = []
+        for fixture, path in zip(scope_gap_fixtures, bundles[len(fixtures):]):
+            bundle = json.loads(path.read_text())
+            assert bundle["sourceSHA256"] == fixture["sha256"]
+            scope_gap_rows.extend(
+                verify_modes(fixture["language"], bundle, probes[fixture["alias"]], outputs)
+            )
+        assert len(scope_gap_rows) == 8
+
         # This controlled German PDF emits actual split partitions in the
         # measured Apple NLP runtime, so compare their membership across B/C.
         positive_alias = "multi-unit-de-pdf"
@@ -145,6 +163,12 @@ def main() -> None:
         assert positive_splits == split_partitions(exported("C-automatic"))
 
         assert len(fixtures) == 4 and len(rows) == 16
+        if args.scope_gap_report_json:
+            args.scope_gap_report_json.parent.mkdir(parents=True, exist_ok=True)
+            args.scope_gap_report_json.write_text(
+                json.dumps(scope_gap_report(scope_gap_fixtures, scope_gap_rows), indent=2, sort_keys=True)
+                + "\n"
+            )
         if args.report_json:
             args.report_json.parent.mkdir(parents=True, exist_ok=True)
             args.report_json.write_text(json.dumps({
@@ -163,7 +187,7 @@ def main() -> None:
                 "host": platform.platform(),
                 "rows": rows,
             }, indent=2, sort_keys=True) + "\n")
-    print("controlled multi-unit source-bound four-mode language parity passed (16 mode rows)")
+    print("controlled multi-unit parity passed (16 matching + 8 scope-gap mode rows)")
 
 
 if __name__ == "__main__":
