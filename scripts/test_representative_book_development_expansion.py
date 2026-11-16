@@ -78,6 +78,39 @@ def exercise(builder: Path, bundler: Path, root: Path, language: str, fmt: str) 
     assert expanded_bundle["developmentExpansion"] == provenance
     assert expanded_bundle["sampledUnitNumbers"] == expansion_source["sampledUnitNumbers"]
 
+    cumulative_options = [
+        *expansion_options,
+        "--expansion-prior-bundle", expanded_bundle_path,
+        "--expansion-prior-sha256", digest(expanded_bundle_path),
+    ]
+    cumulative_annotations = []
+    for iteration in range(2):
+        annotation = root / f"{alias}-cumulative-{iteration}.json"
+        run(*base_command, "--alias", f"{alias}-cumulative", "--template", annotation,
+            "--metadata", root / f"{alias}-cumulative-{iteration}-metadata.json",
+            *cumulative_options)
+        cumulative_annotations.append(annotation)
+    assert cumulative_annotations[0].read_bytes() == cumulative_annotations[1].read_bytes()
+
+    cumulative = json.loads(cumulative_annotations[0].read_text())
+    cumulative_source = cumulative["source"]
+    used_units = set(baseline["sampledUnitNumbers"] + expanded_bundle["sampledUnitNumbers"])
+    assert set(cumulative_source["sampledUnitNumbers"]).isdisjoint(used_units)
+    assert cumulative["candidateSelectionPolicyVersion"] == (
+        "representative-book-ordinary-occurrence-development-expansion-v2"
+    )
+    cumulative_provenance = cumulative_source["developmentExpansion"]
+    assert cumulative_provenance["excludedUnitNumbers"] == sorted(used_units)
+    assert cumulative_provenance["priorBundleSHA256"] == digest(expanded_bundle_path)
+    assert cumulative_provenance["priorDocumentAlias"] == expanded_bundle["documentAlias"]
+    assert cumulative_provenance["priorSampledTextSHA256"] == expanded_bundle["sampledTextSHA256"]
+    assert cumulative_provenance["priorSampledUnitNumbers"] == expanded_bundle["sampledUnitNumbers"]
+    cumulative_bundle_path = root / f"{alias}-cumulative-bundle.json"
+    run(bundler, cumulative_annotations[0], source, cumulative_bundle_path)
+    cumulative_bundle = json.loads(cumulative_bundle_path.read_text())
+    assert cumulative_bundle["developmentExpansion"] == cumulative_provenance
+    assert cumulative_bundle["sampledUnitNumbers"] == cumulative_source["sampledUnitNumbers"]
+
     # The expansion options are all required, and the confirmatory panel cannot use them.
     invalid_cases = [
         ["--expansion-baseline-bundle", baseline_bundle, "--expansion-seed", "seed"],
@@ -86,6 +119,11 @@ def exercise(builder: Path, bundler: Path, root: Path, language: str, fmt: str) 
         [*expansion_options, "--data-role", "confirmatory"],
         [*expansion_options, "--panel", "representative"],
         [*expansion_options, "--sample-units", str(baseline["sourceUnitCount"])],
+        [*expansion_options, "--expansion-prior-bundle", expanded_bundle_path],
+        [*expansion_options, "--expansion-prior-sha256", digest(expanded_bundle_path)],
+        [*expansion_options, "--expansion-prior-bundle", expanded_bundle_path,
+         "--expansion-prior-sha256", "0" * 64],
+        [*cumulative_options, "--sample-units", str(baseline["sourceUnitCount"])],
     ]
 
     tampered = json.loads(baseline_bundle.read_text())
@@ -99,6 +137,21 @@ def exercise(builder: Path, bundler: Path, root: Path, language: str, fmt: str) 
         "--expansion-baseline-bundle", tampered_path,
         "--expansion-baseline-sha256", digest(tampered_path),
         "--expansion-seed", "synthetic-predeclared-seed-v1",
+    ])
+
+    tampered_prior = json.loads(expanded_bundle_path.read_text())
+    tampered_prior["sampledUnitNumbers"] = baseline["sampledUnitNumbers"]
+    tampered_prior_path = root / f"{alias}-tampered-prior.json"
+    tampered_prior_path.write_text(json.dumps(tampered_prior))
+    invalid_cases.append([
+        *expansion_options,
+        "--expansion-prior-bundle", tampered_prior_path,
+        "--expansion-prior-sha256", digest(tampered_prior_path),
+    ])
+    invalid_cases.append([
+        *expansion_options,
+        "--expansion-prior-bundle", baseline_bundle,
+        "--expansion-prior-sha256", digest(baseline_bundle),
     ])
 
     for index, extra in enumerate(invalid_cases):

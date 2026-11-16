@@ -8,6 +8,10 @@ private struct DevelopmentExpansion: Codable {
     let baselineSourceUnitCount: Int
     let excludedUnitNumbers: [Int]
     let seed: String
+    let priorBundleSHA256: String?
+    let priorDocumentAlias: String?
+    let priorSampledTextSHA256: String?
+    let priorSampledUnitNumbers: [Int]?
 }
 
 private struct AnnotationTemplate: Decodable {
@@ -105,16 +109,30 @@ private enum RepresentativeBookSampleBundleCLI {
                 throw BundleError.invalid("sampled source text changed since annotation generation")
             }
             if let expansion = annotation.source.developmentExpansion {
+                let isCumulative = expansion.priorBundleSHA256 != nil
+                let expectedPolicy = isCumulative
+                    ? "representative-book-ordinary-occurrence-development-expansion-v2"
+                    : "representative-book-ordinary-occurrence-development-expansion-v1"
+                let priorUnits = expansion.priorSampledUnitNumbers ?? []
                 guard annotation.panel == "ordinaryOccurrence",
                       annotation.source.dataRole == "development",
                       annotation.candidateSelectionPolicyVersion
-                        == "representative-book-ordinary-occurrence-development-expansion-v1",
+                        == expectedPolicy,
                       annotation.source.sourceUnitCount == expansion.baselineSourceUnitCount,
                       expansion.baselineDocumentAlias != annotation.source.alias,
                       !expansion.excludedUnitNumbers.isEmpty,
                       Set(expansion.excludedUnitNumbers).count == expansion.excludedUnitNumbers.count,
                       expansion.excludedUnitNumbers.allSatisfy({ $0 > 0 && $0 <= expansion.baselineSourceUnitCount }),
-                      Set(expansion.excludedUnitNumbers).isDisjoint(with: annotation.source.sampledUnitNumbers) else {
+                      Set(expansion.excludedUnitNumbers).isDisjoint(with: annotation.source.sampledUnitNumbers),
+                      (isCumulative
+                        ? expansion.priorDocumentAlias != nil
+                          && expansion.priorSampledTextSHA256 != nil
+                          && !priorUnits.isEmpty
+                          && Set(priorUnits).count == priorUnits.count
+                          && Set(priorUnits).isSubset(of: Set(expansion.excludedUnitNumbers))
+                        : expansion.priorDocumentAlias == nil
+                          && expansion.priorSampledTextSHA256 == nil
+                          && expansion.priorSampledUnitNumbers == nil) else {
                     throw BundleError.invalid("development expansion provenance is inconsistent")
                 }
             }

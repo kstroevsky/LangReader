@@ -7,6 +7,7 @@ private let challengePolicyVersion = "representative-book-challenge-v3"
 private let representativePolicyVersion = "representative-book-representative-v2"
 private let ordinaryOccurrencePolicyVersion = "representative-book-ordinary-occurrence-v2"
 private let developmentExpansionPolicyVersion = "representative-book-ordinary-occurrence-development-expansion-v1"
+private let cumulativeExpansionPolicyVersion = "representative-book-ordinary-occurrence-development-expansion-v2"
 private let defaultOrdinaryWindowUTF16Length = 800
 
 private enum CandidatePanel: String, Codable {
@@ -45,6 +46,10 @@ private struct DevelopmentExpansion: Codable {
     let baselineSourceUnitCount: Int
     let excludedUnitNumbers: [Int]
     let seed: String
+    let priorBundleSHA256: String?
+    let priorDocumentAlias: String?
+    let priorSampledTextSHA256: String?
+    let priorSampledUnitNumbers: [Int]?
 }
 
 private struct BaselineBundle: Decodable {
@@ -62,6 +67,7 @@ private struct BaselineBundle: Decodable {
     let sampledTexts: [String]
     let dataRole: String
     let containsExtractedProse: Bool
+    let developmentExpansion: DevelopmentExpansion?
 }
 
 private struct HumanAnnotationPass: Codable {
@@ -154,7 +160,7 @@ private enum ToolError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--ordinary-window-utf16-length <n>] [--max-anchors <n>] [--max-occurrences <n>] [--expansion-baseline-bundle <development-bundle.json> --expansion-baseline-sha256 <pinned-raw-sha256> --expansion-seed <predeclared-seed>] | --self-test"
+            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--ordinary-window-utf16-length <n>] [--max-anchors <n>] [--max-occurrences <n>] [--expansion-baseline-bundle <development-bundle.json> --expansion-baseline-sha256 <pinned-raw-sha256> --expansion-seed <predeclared-seed> [--expansion-prior-bundle <development-expansion-bundle.json> --expansion-prior-sha256 <pinned-raw-sha256>]] | --self-test"
         case .invalid(let message):
             return message
         }
@@ -177,6 +183,8 @@ private struct Options {
     let expansionBaselineBundle: URL?
     let expansionBaselineSHA256: String?
     let expansionSeed: String?
+    let expansionPriorBundle: URL?
+    let expansionPriorSHA256: String?
 }
 
 private func sha256(_ data: Data) -> String {
@@ -475,9 +483,15 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
     let expansionBaselineBundle = values["--expansion-baseline-bundle"]
     let expansionBaselineSHA256 = values["--expansion-baseline-sha256"]
     let expansionSeed = values["--expansion-seed"]
+    let expansionPriorBundle = values["--expansion-prior-bundle"]
+    let expansionPriorSHA256 = values["--expansion-prior-sha256"]
     guard (expansionBaselineBundle == nil) == (expansionSeed == nil),
           (expansionBaselineBundle == nil) == (expansionBaselineSHA256 == nil) else {
         throw ToolError.invalid("development expansion requires a baseline bundle, its pinned SHA-256 and a seed")
+    }
+    guard (expansionPriorBundle == nil) == (expansionPriorSHA256 == nil),
+          expansionPriorBundle == nil || expansionBaselineBundle != nil else {
+        throw ToolError.invalid("cumulative expansion requires a prior bundle, pinned SHA-256 and historical baseline")
     }
     if let expansionSeed {
         guard panel == .ordinaryOccurrence, dataRole == "development",
@@ -489,6 +503,12 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
               expansionBaselineSHA256.count == 64,
               expansionBaselineSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw ToolError.invalid("development expansion requires a pinned lowercase hexadecimal SHA-256")
+        }
+        if let expansionPriorSHA256 {
+            guard expansionPriorSHA256.count == 64,
+                  expansionPriorSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+                throw ToolError.invalid("cumulative expansion requires a pinned lowercase hexadecimal SHA-256")
+            }
         }
     }
 
@@ -530,7 +550,9 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
         maxOccurrences: maxOccurrences,
         expansionBaselineBundle: expansionBaselineBundle.map { URL(fileURLWithPath: $0) },
         expansionBaselineSHA256: expansionBaselineSHA256,
-        expansionSeed: expansionSeed
+        expansionSeed: expansionSeed,
+        expansionPriorBundle: expansionPriorBundle.map { URL(fileURLWithPath: $0) },
+        expansionPriorSHA256: expansionPriorSHA256
     )
 }
 
@@ -587,13 +609,78 @@ private func loadDevelopmentExpansion(
           }) else {
         throw ToolError.invalid("development expansion baseline does not match historical source-unit selection")
     }
+    var excludedUnits = Set(baseline.sampledUnitNumbers)
+    var priorBundle: BaselineBundle?
+    if let priorPath = options.expansionPriorBundle,
+       let priorSHA256 = options.expansionPriorSHA256 {
+        let priorData = try Data(contentsOf: priorPath)
+        guard sha256(priorData) == priorSHA256 else {
+            throw ToolError.invalid("cumulative expansion prior bundle differs from its pinned SHA-256")
+        }
+        let prior = try JSONDecoder().decode(BaselineBundle.self, from: priorData)
+        guard prior.schemaVersion == 2,
+              prior.panel == "ordinaryOccurrence",
+              prior.candidateSelectionPolicyVersion == developmentExpansionPolicyVersion,
+              prior.dataRole == "development",
+              prior.containsExtractedProse,
+              prior.sourceSHA256 == sourceSHA256,
+              prior.languageCode == baseline.languageCode,
+              prior.documentFormat == baseline.documentFormat,
+              prior.sourceUnitKind == baseline.sourceUnitKind,
+              prior.sourceUnitCount == baseline.sourceUnitCount,
+              prior.documentAlias != options.alias,
+              prior.documentAlias != baseline.documentAlias,
+              !prior.sampledUnitNumbers.isEmpty,
+              Set(prior.sampledUnitNumbers).count == prior.sampledUnitNumbers.count,
+              prior.sampledUnitNumbers.allSatisfy({ $0 > 0 && $0 <= baseline.sourceUnitCount }),
+              Set(prior.sampledUnitNumbers).isDisjoint(with: excludedUnits),
+              prior.sampledTexts.count == prior.sampledUnitNumbers.count,
+              prior.sampledTexts.allSatisfy({ !$0.isEmpty }),
+              sha256(Data(prior.sampledTexts.joined(separator: "\n\u{001E}\n").utf8))
+                == prior.sampledTextSHA256,
+              let provenance = prior.developmentExpansion,
+              provenance.priorBundleSHA256 == nil,
+              provenance.priorDocumentAlias == nil,
+              provenance.priorSampledTextSHA256 == nil,
+              provenance.priorSampledUnitNumbers == nil,
+              !provenance.seed.isEmpty,
+              provenance.baselineBundleSHA256 == expectedSHA256,
+              provenance.baselineDocumentAlias == baseline.documentAlias,
+              provenance.baselineSampledTextSHA256 == baseline.sampledTextSHA256,
+              provenance.baselineSourceUnitCount == baseline.sourceUnitCount,
+              provenance.excludedUnitNumbers == baseline.sampledUnitNumbers.sorted() else {
+            throw ToolError.invalid("cumulative expansion prior bundle has inconsistent baseline, source or exclusions")
+        }
+        let priorSelectionSeed = "\(developmentExpansionPolicyVersion)|\(provenance.seed)|\(expectedSHA256)"
+        let verifiedPrior = try RepresentativeBookSourceSupport.sample(
+            sourceURL: options.source,
+            requestedCount: prior.sampledUnitNumbers.count,
+            selectionSeed: priorSelectionSeed,
+            excludedUnitNumbers: excludedUnits
+        )
+        guard verifiedPrior.sourceUnitCount == baseline.sourceUnitCount,
+              verifiedPrior.sampledUnitNumbers == prior.sampledUnitNumbers else {
+            throw ToolError.invalid("cumulative expansion prior unit selection cannot be reproduced")
+        }
+        guard zip(verifiedPrior.sampledTexts, prior.sampledTexts).allSatisfy({ fullText, sampledText in
+            fullText.contains(sampledText)
+        }) else {
+            throw ToolError.invalid("cumulative expansion prior sampled text differs from source")
+        }
+        excludedUnits.formUnion(prior.sampledUnitNumbers)
+        priorBundle = prior
+    }
     return DevelopmentExpansion(
         baselineBundleSHA256: expectedSHA256,
         baselineDocumentAlias: baseline.documentAlias,
         baselineSampledTextSHA256: baseline.sampledTextSHA256,
         baselineSourceUnitCount: baseline.sourceUnitCount,
-        excludedUnitNumbers: baseline.sampledUnitNumbers.sorted(),
-        seed: seed
+        excludedUnitNumbers: excludedUnits.sorted(),
+        seed: seed,
+        priorBundleSHA256: priorBundle == nil ? nil : options.expansionPriorSHA256,
+        priorDocumentAlias: priorBundle?.documentAlias,
+        priorSampledTextSHA256: priorBundle?.sampledTextSHA256,
+        priorSampledUnitNumbers: priorBundle?.sampledUnitNumbers
     )
 }
 
@@ -618,7 +705,11 @@ private func build(_ options: Options) throws {
     let expansion = try loadDevelopmentExpansion(options: options, sourceSHA256: sourceSHA256)
     let ordinarySelectionSeed: String?
     if let expansion {
-        ordinarySelectionSeed = "\(developmentExpansionPolicyVersion)|\(expansion.seed)|\(expansion.baselineBundleSHA256)"
+        if let priorSHA256 = expansion.priorBundleSHA256 {
+            ordinarySelectionSeed = "\(cumulativeExpansionPolicyVersion)|\(expansion.seed)|\(expansion.baselineBundleSHA256)|\(priorSHA256)"
+        } else {
+            ordinarySelectionSeed = "\(developmentExpansionPolicyVersion)|\(expansion.seed)|\(expansion.baselineBundleSHA256)"
+        }
     } else {
         ordinarySelectionSeed = options.panel == .ordinaryOccurrence
             ? "\(ordinaryOccurrencePolicyVersion)|\(options.alias)"
@@ -686,8 +777,12 @@ private func build(_ options: Options) throws {
     case .challenge:
         policyVersion = challengePolicyVersion
     case .ordinaryOccurrence:
-        policyVersion = expansion == nil
-            ? ordinaryOccurrencePolicyVersion : developmentExpansionPolicyVersion
+        if let expansion {
+            policyVersion = expansion.priorBundleSHA256 == nil
+                ? developmentExpansionPolicyVersion : cumulativeExpansionPolicyVersion
+        } else {
+            policyVersion = ordinaryOccurrencePolicyVersion
+        }
     case .representative:
         policyVersion = representativePolicyVersion
     }
