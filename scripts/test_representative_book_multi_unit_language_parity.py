@@ -29,10 +29,12 @@ from test_representative_book_full_document_scope_gap import (
 )
 from test_representative_book_source_bound_language_parity import (
     REPO,
+    check_projection_comparison_guard,
     compile_probe,
     inspect_export_runs,
     run,
     split_partitions,
+    verify_current_core_projections,
 )
 
 
@@ -77,6 +79,10 @@ def check_multi_unit_scope(fixture: dict, bundle: dict, probe: dict) -> None:
         alias, "complete and sampled content must differ"
     )
     assert probe["samplingPolicy"] == "deterministic-even-spacing-v1", alias
+    core = verify_current_core_projections(probe, fixture["language"])
+    assert core["completeRequested"]["recordCount"] > core["sampledRequested"]["recordCount"], (
+        alias, "complete document must include additional occurrences"
+    )
     if fixture["format"] == "pdf":
         assert bundle["sourceUnitKind"] == "pdf-page", alias
         assert probe["fullDocumentUnitCount"] == unit_count, alias
@@ -88,6 +94,7 @@ def check_multi_unit_scope(fixture: dict, bundle: dict, probe: dict) -> None:
 
 
 def main() -> None:
+    check_projection_comparison_guard()
     parser = argparse.ArgumentParser()
     parser.add_argument("--report-json", type=Path, help="save multi-unit four-mode results")
     parser.add_argument("--scope-gap-report-json", type=Path,
@@ -185,6 +192,11 @@ def main() -> None:
                     "sourceByteCounts": {fixture["alias"]: fixture["byte_count"] for fixture in fixtures},
                 },
                 "host": platform.platform(),
+                "currentCoreProjections": {
+                    fixture["alias"]: verify_current_core_projections(
+                        probes[fixture["alias"]], fixture["language"]
+                    ) for fixture in fixtures
+                },
                 "rows": rows,
             }, indent=2, sort_keys=True) + "\n")
     print("controlled multi-unit parity passed (16 matching + 8 scope-gap mode rows)")

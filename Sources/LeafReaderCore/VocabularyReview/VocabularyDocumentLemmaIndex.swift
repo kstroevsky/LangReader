@@ -552,7 +552,14 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
     /// production projection while the ADR is in shadow rollout and activation
     /// is gated by validation.
     package func lexicalSummaries(
-        reconciler: VocabularyLexicalReconciler = VocabularyLexicalReconciler()
+        reconciler: VocabularyLexicalReconciler = VocabularyLexicalReconciler(),
+        onPreparedOccurrences: (([VocabularyOccurrenceAnalysis]) -> Void)? = nil,
+        onSummaryMember: ((
+            VocabularyOccurrenceAnalysisID,
+            String,
+            VocabularyLexicalResolutionState,
+            VocabularyAssessmentIdentityPolicy
+        ) -> Void)? = nil
     ) -> [VocabularyDocumentLemmaSummary] {
         struct OccurrenceRecord {
             let analysis: VocabularyOccurrenceAnalysis
@@ -604,6 +611,8 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
                 isConfidentName: record.isConfidentName
             )
         }
+
+        onPreparedOccurrences?(records.map(\.analysis))
 
         let recordsByID = Dictionary(uniqueKeysWithValues: records.map {
             ($0.analysis.occurrenceID, $0)
@@ -688,6 +697,16 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
                 representativeRange: first.analysis.sourceRange,
                 isConfidentName: selected.allSatisfy(\.isConfidentName)
             ))
+            if let onSummaryMember {
+                for record in selected {
+                    onSummaryMember(
+                        record.analysis.occurrenceID,
+                        canonicalKey,
+                        resolutionState,
+                        assessmentPolicy
+                    )
+                }
+            }
         }
 
         func appendDirectEvidenceSummaries(

@@ -22,6 +22,10 @@ from run_representative_book_checkpoint_exports import CHECKPOINTS, export_bundl
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = REPO / "Tests/Fixtures/VocabularyPreparation"
 RUNS = ("A-requested", "B-requested", "C-requested", "C-automatic")
+PROJECTION_FIELDS = (
+    "surface", "anchorKey", "predictedPartOfSpeech", "finalLexicalKey",
+    "resolutionState", "assessmentIdentityPolicy", "contextFingerprint", "analyses",
+)
 
 
 def run(command: list[str], *, cwd: Path = REPO) -> None:
@@ -42,6 +46,7 @@ def compile_probe(build: Path) -> Path:
         "-framework", "PDFKit", "-framework", "CryptoKit", "-framework", "NaturalLanguage",
         str(REPO / "scripts/representative_book_source_support.swift"),
         str(REPO / "Sources/LeafReaderApp/VocabularyReview/AppleVocabularyLanguageRecognizer.swift"),
+        str(REPO / "Sources/LeafReaderApp/VocabularyReview/AppleVocabularyLinguisticAnalyzer.swift"),
         str(REPO / "scripts/produce_representative_book_controlled_language_fixture.swift"),
         "-o", str(executable),
     ])
@@ -68,6 +73,109 @@ def split_partitions(export: dict) -> list[str]:
     ) for event in export["splitEvents"])
 
 
+def projection_record_map(records: list[dict], unit_field: str) -> dict:
+    mapped = {}
+    for record in records:
+        missing_fields = set(PROJECTION_FIELDS) - record.keys()
+        assert not missing_fields, ("incomplete projection record", sorted(missing_fields))
+        identity = (record[unit_field], record["utf16Location"], record["utf16Length"])
+        assert identity not in mapped, ("duplicate physical occurrence", identity)
+        mapped[identity] = record
+    return mapped
+
+
+def compare_projection_records(current: list[dict], historical: list[dict]) -> dict:
+    """Compare both analyses and reconciled identity at identical text scope."""
+    current_by_span = projection_record_map(current, "unitIndex")
+    historical_by_span = projection_record_map(historical, "sampledUnitIndex")
+    shared = current_by_span.keys() & historical_by_span.keys()
+    field_mismatches = {
+        field: sum(current_by_span[span].get(field) != historical_by_span[span].get(field)
+                   for span in shared)
+        for field in PROJECTION_FIELDS
+    }
+    return {
+        "currentRecordCount": len(current),
+        "historicalRecordCount": len(historical),
+        "missingFromCurrentCount": len(historical_by_span.keys() - current_by_span.keys()),
+        "additionalCurrentCount": len(current_by_span.keys() - historical_by_span.keys()),
+        "fieldMismatchCounts": field_mismatches,
+        "differenceCount": (len(historical_by_span.keys() - current_by_span.keys())
+                            + len(current_by_span.keys() - historical_by_span.keys())
+                            + sum(field_mismatches.values())),
+    }
+
+
+def check_projection_comparison_guard() -> None:
+    base = {
+        "unitIndex": 0, "sampledUnitIndex": 0, "utf16Location": 5, "utf16Length": 4,
+        **{field: "reference" for field in PROJECTION_FIELDS},
+    }
+    assert compare_projection_records([base], [base])["differenceCount"] == 0
+    for field in PROJECTION_FIELDS:
+        changed = {**base, field: "changed"}
+        result = compare_projection_records([changed], [base])
+        assert result["differenceCount"] == 1 and result["fieldMismatchCounts"][field] == 1
+    extra = {**base, "utf16Location": 10}
+    result = compare_projection_records([base, extra], [base])
+    assert result["additionalCurrentCount"] == 1 and result["differenceCount"] == 1
+    result = compare_projection_records([base], [base, extra])
+    assert result["missingFromCurrentCount"] == 1 and result["differenceCount"] == 1
+    for field in PROJECTION_FIELDS:
+        incomplete = {key: value for key, value in base.items() if key != field}
+        try:
+            compare_projection_records([incomplete], [incomplete])
+        except AssertionError:
+            pass
+        else:
+            raise AssertionError(("missing field accepted", field))
+
+
+def verify_current_core_projections(probe: dict, language: str) -> dict:
+    """Check current-Core observations on full document and sampled units."""
+    projections = probe["currentCoreProjections"]
+    for scope, detected in (("complete", probe["fullDocumentLanguage"]),
+                            ("sampled", probe["sampledLanguage"])):
+        requested = projections[f"{scope}Requested"]
+        automatic = projections[f"{scope}Automatic"]
+        assert requested["status"] == "completed", (scope, "requested status")
+        assert requested["routedLanguage"] == language, (scope, "requested route")
+        assert requested["records"], (scope, "requested occurrences")
+        for projection in (requested, automatic):
+            if projection["status"] == "undetermined":
+                assert projection["routedLanguage"] is None and not projection["records"]
+                assert projection["summaryCount"] == 0
+                continue
+            assert projection["status"] == "completed", (scope, "projection status")
+            assert projection["analyzerWorkerCount"] == 1
+            assert projection["summaryCount"] > 0
+            assert projection["fullInferenceMemberCount"] + projection["directEvidenceMemberCount"] == len(
+                projection["records"]
+            )
+            projection_record_map(projection["records"], "unitIndex")
+        if detected is None:
+            assert automatic["status"] == "undetermined"
+        else:
+            assert automatic["routedLanguage"] == detected
+            assert automatic["status"] == "completed"
+            if detected == language:
+                assert automatic["runtime"] == requested["runtime"]
+                assert automatic["records"] == requested["records"], (scope, "route parity")
+
+    return {
+        name: {
+            "status": projection["status"],
+            "routedLanguage": projection["routedLanguage"],
+            "recordCount": len(projection["records"]),
+            "summaryCount": projection["summaryCount"],
+            "runtime": projection["runtime"],
+            "fullInferenceMemberCount": projection.get("fullInferenceMemberCount", 0),
+            "directEvidenceMemberCount": projection.get("directEvidenceMemberCount", 0),
+        }
+        for name, projection in projections.items()
+    }
+
+
 def inspect_export_runs(fixture: dict, bundle: dict, probe: dict, outputs: Path) -> list[dict]:
     alias = fixture["alias"]
     language = fixture["language"]
@@ -77,6 +185,7 @@ def inspect_export_runs(fixture: dict, bundle: dict, probe: dict, outputs: Path)
     assert probe["sampledTextSHA256"] == bundle["sampledTextSHA256"], alias
     assert probe["fullDocumentLanguage"] == language, (alias, "full-document detection")
     assert probe["sampledLanguage"] == language, (alias, "sampled-text detection")
+    verify_current_core_projections(probe, language)
 
     exports = {}
     for run_id in RUNS:
@@ -119,6 +228,13 @@ def inspect_export_runs(fixture: dict, bundle: dict, probe: dict, outputs: Path)
         assert routing_mismatches == 0, (alias, run_id, "routing mismatch")
         assert export["records"], (alias, run_id, "no occurrence records")
         assert export["checkpoint"]["revision"] == CHECKPOINTS[checkpoint], alias
+        same_scope = None
+        if checkpoint == "C":
+            current = probe["currentCoreProjections"][f"sampled{mode.capitalize()}"]
+            assert current["routedLanguage"] == decision["routedLanguage"], (alias, run_id)
+            assert current["runtime"] == export["environment"]["naturalLanguageRuntime"]
+            same_scope = compare_projection_records(current["records"], export["records"])
+            assert same_scope["differenceCount"] == 0, (alias, run_id, same_scope)
         rows.append({
             "fixture": alias,
             "format": fixture["format"],
@@ -147,12 +263,14 @@ def inspect_export_runs(fixture: dict, bundle: dict, probe: dict, outputs: Path)
             "routingMismatchCount": routing_mismatches,
             "cRequestedAutomaticIdentityMismatchCount": c_identity_mismatches if checkpoint == "C" else None,
             "cRequestedAutomaticSplitMismatchCount": c_split_mismatches if checkpoint == "C" else None,
+            "currentCoreSameSampledScope": same_scope,
             "environment": export["environment"],
         })
     return rows
 
 
 def main() -> None:
+    check_projection_comparison_guard()
     parser = argparse.ArgumentParser()
     parser.add_argument("--report-json", type=Path, help="write detailed controlled-fixture parity matrix")
     args = parser.parse_args()
@@ -201,6 +319,11 @@ def main() -> None:
                 "kind": "controlled-source-bound-language-parity-v1",
                 "sourceFixtureSet": manifest["fixture_set"],
                 "host": platform.platform(),
+                "currentCoreProjections": {
+                    fixture["alias"]: verify_current_core_projections(
+                        probes[fixture["alias"]], fixture["language"]
+                    ) for fixture in fixtures
+                },
                 "rows": rows,
             }, indent=2, sort_keys=True) + "\n")
     print("controlled source-bound four-mode language and occurrence parity passed (24 mode rows)")

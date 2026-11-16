@@ -18,7 +18,10 @@ from pathlib import Path
 
 from generate_vocabulary_preparation_fixtures import SOURCE_ROOT, pdf_hex, source_blocks
 from run_representative_book_checkpoint_exports import export_bundles
-from test_representative_book_source_bound_language_parity import REPO, compile_probe, run
+from test_representative_book_source_bound_language_parity import (
+    REPO, check_projection_comparison_guard, compare_projection_records, compile_probe,
+    run, verify_current_core_projections,
+)
 
 
 def digest(data: bytes) -> str:
@@ -104,6 +107,11 @@ def verify_modes(language: str, bundle: dict, probe: dict, outputs: Path) -> lis
     assert probe["fullDocumentLanguage"] == language, (alias, "complete-document detector")
     assert probe["sampledLanguage"] is None, (alias, "sampled-text detector must abstain")
     assert len(" ".join(bundle["sampledTexts"]).strip()) < 40
+    current_core = verify_current_core_projections(probe, language)
+    assert current_core["completeRequested"]["recordCount"] > 2
+    assert current_core["completeAutomatic"]["recordCount"] > 2
+    assert current_core["sampledRequested"]["recordCount"] == 2
+    assert current_core["sampledAutomatic"]["recordCount"] == 0
 
     rows = []
     for mode in ("A-requested", "B-requested", "C-requested", "C-automatic"):
@@ -123,12 +131,20 @@ def verify_modes(language: str, bundle: dict, probe: dict, outputs: Path) -> lis
             assert decision["undeterminedReason"] == "insufficientText"
             assert export["executionStatus"] == "completedWithUndeterminedLanguage"
             assert not export["records"] and not export["splitEvents"]
+            assert probe["currentCoreProjections"]["sampledAutomatic"]["status"] == "undetermined"
         else:
             assert decision["status"] == "resolved"
             assert decision["routedLanguage"] == language
             assert export["executionStatus"] == "completed"
             assert len(export["records"]) == 2, (alias, mode, "requested positive control")
             assert not export["splitEvents"], (alias, mode, "cover/end control should not split")
+        same_scope = None
+        if checkpoint == "C":
+            current = probe["currentCoreProjections"][f"sampled{selection.capitalize()}"]
+            if selection == "requested":
+                assert current["runtime"] == export["environment"]["naturalLanguageRuntime"]
+            same_scope = compare_projection_records(current["records"], export["records"])
+            assert same_scope["differenceCount"] == 0, (alias, mode, same_scope)
         rows.append({
             "fixture": alias,
             "mode": mode,
@@ -149,6 +165,10 @@ def verify_modes(language: str, bundle: dict, probe: dict, outputs: Path) -> lis
             "executionStatus": export["executionStatus"],
             "recordCount": len(export["records"]),
             "splitEventCount": len(export["splitEvents"]),
+            "currentCoreCompleteDocument": {
+                key: current_core[key] for key in ("completeRequested", "completeAutomatic")
+            },
+            "currentCoreSameSampledScope": same_scope,
             "environment": export["environment"],
         })
     return rows
@@ -168,6 +188,7 @@ def scope_gap_report(fixtures: list[dict], rows: list[dict]) -> dict:
 
 
 def main() -> None:
+    check_projection_comparison_guard()
     parser = argparse.ArgumentParser()
     parser.add_argument("--report-json", type=Path)
     args = parser.parse_args()
