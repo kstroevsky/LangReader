@@ -173,6 +173,24 @@ def validate(manifest: dict, *, verify_files: bool = True) -> dict:
 
 def self_test() -> None:
     original = read_json(MANIFEST)
+    historical_inputs = v2.historical_source_lock(SOURCE_REVISION)
+    if v2.current_source_lock() != historical_inputs:
+        try:
+            validate(original)
+        except ValueError as error:
+            if str(error) != "current generator inputs no longer match active v19 reservation":
+                raise
+        else:
+            raise AssertionError("v19 production validation accepted changed generator inputs")
+
+    # Replay the sealed structural checks against the exact inputs from the
+    # reservation's generator revision. Production validation stays fail-closed.
+    with patch.object(v2, "current_source_lock", return_value=historical_inputs):
+        self_test_historical_inputs(original)
+    print("lexical-reconciliation development-confirmation reservation v19 self-test passed")
+
+
+def self_test_historical_inputs(original: dict) -> None:
     validate(original)
     prior_seeds, prior_documents, _ = v2.prior_artifact_identities(SOURCE_REVISION, MANIFEST.relative_to(ROOT).as_posix())
     for name, path in HISTORICAL_MANIFESTS.items():
@@ -239,7 +257,6 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("accepted missing v19 source lock")
-    print("lexical-reconciliation development-confirmation reservation v19 self-test passed")
 
 
 def main() -> None:
