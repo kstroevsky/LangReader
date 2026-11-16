@@ -1,6 +1,15 @@
 import CryptoKit
 import Foundation
 
+private struct DevelopmentExpansion: Codable {
+    let baselineBundleSHA256: String
+    let baselineDocumentAlias: String
+    let baselineSampledTextSHA256: String
+    let baselineSourceUnitCount: Int
+    let excludedUnitNumbers: [Int]
+    let seed: String
+}
+
 private struct AnnotationTemplate: Decodable {
     struct Source: Decodable {
         let alias: String
@@ -12,6 +21,7 @@ private struct AnnotationTemplate: Decodable {
         let sourceUnitCount: Int
         let sampledUnitNumbers: [Int]
         let sampledWindows: [RepresentativeBookSourceWindow]?
+        let developmentExpansion: DevelopmentExpansion?
     }
 
     let schemaVersion: Int
@@ -37,6 +47,7 @@ private struct SampleBundle: Encodable {
     let sampledUnitNumbers: [Int]
     let sampledTexts: [String]
     let containsExtractedProse: Bool
+    let developmentExpansion: DevelopmentExpansion?
 }
 
 private enum BundleError: Error, CustomStringConvertible {
@@ -93,6 +104,20 @@ private enum RepresentativeBookSampleBundleCLI {
             guard sha256(Data(joined.utf8)) == annotation.sampledTextSHA256 else {
                 throw BundleError.invalid("sampled source text changed since annotation generation")
             }
+            if let expansion = annotation.source.developmentExpansion {
+                guard annotation.panel == "ordinaryOccurrence",
+                      annotation.source.dataRole == "development",
+                      annotation.candidateSelectionPolicyVersion
+                        == "representative-book-ordinary-occurrence-development-expansion-v1",
+                      annotation.source.sourceUnitCount == expansion.baselineSourceUnitCount,
+                      expansion.baselineDocumentAlias != annotation.source.alias,
+                      !expansion.excludedUnitNumbers.isEmpty,
+                      Set(expansion.excludedUnitNumbers).count == expansion.excludedUnitNumbers.count,
+                      expansion.excludedUnitNumbers.allSatisfy({ $0 > 0 && $0 <= expansion.baselineSourceUnitCount }),
+                      Set(expansion.excludedUnitNumbers).isDisjoint(with: annotation.source.sampledUnitNumbers) else {
+                    throw BundleError.invalid("development expansion provenance is inconsistent")
+                }
+            }
 
             let bundle = SampleBundle(
                 schemaVersion: 2,
@@ -109,7 +134,8 @@ private enum RepresentativeBookSampleBundleCLI {
                 sourceUnitCount: annotation.source.sourceUnitCount,
                 sampledUnitNumbers: annotation.source.sampledUnitNumbers,
                 sampledTexts: texts,
-                containsExtractedProse: true
+                containsExtractedProse: true,
+                developmentExpansion: annotation.source.developmentExpansion
             )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

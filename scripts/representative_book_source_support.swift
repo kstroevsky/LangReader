@@ -18,6 +18,7 @@ struct RepresentativeBookSampledSource {
     let sourceUnitKind: String
     let sourceUnitCount: Int
     let eligibleSourceUnitCount: Int
+    let selectionEligibleSourceUnitCount: Int
     let sampledUnitNumbers: [Int]
     let sampledTexts: [String]
     let unitSelectionPolicy: String
@@ -72,20 +73,26 @@ enum RepresentativeBookSourceSupport {
     static func sample(
         sourceURL: URL,
         requestedCount: Int,
-        selectionSeed: String? = nil
+        selectionSeed: String? = nil,
+        excludedUnitNumbers: Set<Int> = []
     ) throws -> RepresentativeBookSampledSource {
+        guard excludedUnitNumbers.isEmpty || selectionSeed != nil else {
+            throw RepresentativeBookSourceError.invalid("source-unit exclusions require a selection seed")
+        }
         switch sourceURL.pathExtension.lowercased() {
         case "pdf":
             return try samplePDF(
                 sourceURL,
                 requestedCount: requestedCount,
-                selectionSeed: selectionSeed
+                selectionSeed: selectionSeed,
+                excludedUnitNumbers: excludedUnitNumbers
             )
         case "epub":
             return try sampleEPUB(
                 sourceURL,
                 requestedCount: requestedCount,
-                selectionSeed: selectionSeed
+                selectionSeed: selectionSeed,
+                excludedUnitNumbers: excludedUnitNumbers
             )
         default:
             throw RepresentativeBookSourceError.invalid(
@@ -249,7 +256,8 @@ enum RepresentativeBookSourceSupport {
     static func sampledReadablePDFPages(
         _ pageTexts: [String?],
         requestedCount: Int,
-        selectionSeed: String? = nil
+        selectionSeed: String? = nil,
+        excludedUnitNumbers: Set<Int> = []
     ) -> [(number: Int, text: String)] {
         let readable = pageTexts.enumerated().compactMap { index, text -> (number: Int, text: String)? in
             guard let text,
@@ -257,7 +265,7 @@ enum RepresentativeBookSourceSupport {
                 return nil
             }
             return (index + 1, text)
-        }
+        }.filter { !excludedUnitNumbers.contains($0.number) }
         let indexes = sampledUnitIndexes(
             unitCount: readable.count,
             requestedCount: requestedCount,
@@ -269,7 +277,8 @@ enum RepresentativeBookSourceSupport {
     private static func samplePDF(
         _ sourceURL: URL,
         requestedCount: Int,
-        selectionSeed: String?
+        selectionSeed: String?,
+        excludedUnitNumbers: Set<Int>
     ) throws -> RepresentativeBookSampledSource {
         guard let document = PDFDocument(url: sourceURL), document.pageCount > 0 else {
             throw RepresentativeBookSourceError.invalid("PDFKit could not open the document")
@@ -280,10 +289,20 @@ enum RepresentativeBookSourceSupport {
                 count += 1
             }
         }
+        let readableNumbers = Set(pageTexts.enumerated().compactMap { index, text -> Int? in
+            guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            return index + 1
+        })
+        guard excludedUnitNumbers.isSubset(of: readableNumbers) else {
+            throw RepresentativeBookSourceError.invalid("excluded PDF unit is not an eligible source page")
+        }
         let sampledPages = sampledReadablePDFPages(
             pageTexts,
             requestedCount: requestedCount,
-            selectionSeed: selectionSeed
+            selectionSeed: selectionSeed,
+            excludedUnitNumbers: excludedUnitNumbers
         )
         guard !sampledPages.isEmpty else {
             throw RepresentativeBookSourceError.invalid("PDFKit extracted no readable text from the document")
@@ -293,18 +312,20 @@ enum RepresentativeBookSourceSupport {
             sourceUnitKind: "pdf-page",
             sourceUnitCount: document.pageCount,
             eligibleSourceUnitCount: readableCount,
+            selectionEligibleSourceUnitCount: readableCount - excludedUnitNumbers.count,
             sampledUnitNumbers: sampledPages.map(\.number),
             sampledTexts: sampledPages.map(\.text),
-            unitSelectionPolicy: selectionSeed == nil
-                ? "deterministic-even-spacing-v1"
-                : "seeded-sha256-eligible-unit-v1"
+            unitSelectionPolicy: excludedUnitNumbers.isEmpty
+                ? (selectionSeed == nil ? "deterministic-even-spacing-v1" : "seeded-sha256-eligible-unit-v1")
+                : "seeded-sha256-eligible-unit-exclusions-v1"
         )
     }
 
     private static func sampleEPUB(
         _ sourceURL: URL,
         requestedCount: Int,
-        selectionSeed: String?
+        selectionSeed: String?,
+        excludedUnitNumbers: Set<Int>
     ) throws -> RepresentativeBookSampledSource {
         let document = try WebDocumentLoader.load(url: sourceURL)
         let plainText = document.plainTextLoader?() ?? document.plainText
@@ -312,21 +333,27 @@ enum RepresentativeBookSourceSupport {
         guard !units.isEmpty else {
             throw RepresentativeBookSourceError.invalid("LeafReader extracted no readable EPUB text")
         }
+        guard excludedUnitNumbers.allSatisfy({ $0 >= 1 && $0 <= units.count }) else {
+            throw RepresentativeBookSourceError.invalid("excluded EPUB unit is outside the source")
+        }
+        let eligibleIndexes = units.indices.filter { !excludedUnitNumbers.contains($0 + 1) }
         let indexes = sampledUnitIndexes(
-            unitCount: units.count,
+            unitCount: eligibleIndexes.count,
             requestedCount: requestedCount,
             selectionSeed: selectionSeed
         )
+        let sampledIndexes = indexes.map { eligibleIndexes[$0] }
         return RepresentativeBookSampledSource(
             documentFormat: "epub",
             sourceUnitKind: "epub-paragraph-pack-v1",
             sourceUnitCount: units.count,
             eligibleSourceUnitCount: units.count,
-            sampledUnitNumbers: indexes.map { $0 + 1 },
-            sampledTexts: indexes.map { units[$0] },
-            unitSelectionPolicy: selectionSeed == nil
-                ? "deterministic-even-spacing-v1"
-                : "seeded-sha256-eligible-unit-v1"
+            selectionEligibleSourceUnitCount: eligibleIndexes.count,
+            sampledUnitNumbers: sampledIndexes.map { $0 + 1 },
+            sampledTexts: sampledIndexes.map { units[$0] },
+            unitSelectionPolicy: excludedUnitNumbers.isEmpty
+                ? (selectionSeed == nil ? "deterministic-even-spacing-v1" : "seeded-sha256-eligible-unit-v1")
+                : "seeded-sha256-eligible-unit-exclusions-v1"
         )
     }
 

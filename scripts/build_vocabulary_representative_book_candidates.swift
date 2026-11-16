@@ -6,6 +6,7 @@ import NaturalLanguage
 private let challengePolicyVersion = "representative-book-challenge-v3"
 private let representativePolicyVersion = "representative-book-representative-v2"
 private let ordinaryOccurrencePolicyVersion = "representative-book-ordinary-occurrence-v2"
+private let developmentExpansionPolicyVersion = "representative-book-ordinary-occurrence-development-expansion-v1"
 private let defaultOrdinaryWindowUTF16Length = 800
 
 private enum CandidatePanel: String, Codable {
@@ -25,14 +26,42 @@ private struct SourceDescriptor: Codable {
     let sourceUnitKind: String
     let sourceUnitCount: Int
     let eligibleSourceUnitCount: Int
+    let selectionEligibleSourceUnitCount: Int?
     let sampledUnitNumbers: [Int]
     let sampledUnitSelectionProbability: Double
     let unitSelectionPolicy: String
     let unitSelectionSeed: String?
     let sampledWindows: [RepresentativeBookSourceWindow]?
     let ordinaryWindowMaximumUTF16Length: Int?
+    let developmentExpansion: DevelopmentExpansion?
     let sampledCharacterCount: Int
     let sampledTokenCount: Int
+}
+
+private struct DevelopmentExpansion: Codable {
+    let baselineBundleSHA256: String
+    let baselineDocumentAlias: String
+    let baselineSampledTextSHA256: String
+    let baselineSourceUnitCount: Int
+    let excludedUnitNumbers: [Int]
+    let seed: String
+}
+
+private struct BaselineBundle: Decodable {
+    let schemaVersion: Int
+    let panel: String
+    let documentAlias: String
+    let sourceSHA256: String
+    let candidateSelectionPolicyVersion: String
+    let sampledTextSHA256: String
+    let languageCode: String
+    let documentFormat: String
+    let sourceUnitKind: String
+    let sourceUnitCount: Int
+    let sampledUnitNumbers: [Int]
+    let sampledTexts: [String]
+    let dataRole: String
+    let containsExtractedProse: Bool
 }
 
 private struct HumanAnnotationPass: Codable {
@@ -125,7 +154,7 @@ private enum ToolError: Error, CustomStringConvertible {
     var description: String {
         switch self {
         case .usage:
-            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--ordinary-window-utf16-length <n>] [--max-anchors <n>] [--max-occurrences <n>] | --self-test"
+            return "usage: build_vocabulary_representative_book_candidates.swift --source <book.pdf|book.epub> --language <bcp47> --alias <id> --genre <genre> --template <local.json> --metadata <safe.json> [--panel challenge|ordinaryOccurrence|representative] [--data-role development|confirmatory] [--sample-units <n>] [--ordinary-window-utf16-length <n>] [--max-anchors <n>] [--max-occurrences <n>] [--expansion-baseline-bundle <development-bundle.json> --expansion-baseline-sha256 <pinned-raw-sha256> --expansion-seed <predeclared-seed>] | --self-test"
         case .invalid(let message):
             return message
         }
@@ -145,6 +174,9 @@ private struct Options {
     let ordinaryWindowUTF16Length: Int
     let maxAnchors: Int
     let maxOccurrences: Int
+    let expansionBaselineBundle: URL?
+    let expansionBaselineSHA256: String?
+    let expansionSeed: String?
 }
 
 private func sha256(_ data: Data) -> String {
@@ -440,6 +472,25 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
     guard panel != .challenge || dataRole == "development" else {
         throw ToolError.invalid("prediction-guided challenge selection is development-only")
     }
+    let expansionBaselineBundle = values["--expansion-baseline-bundle"]
+    let expansionBaselineSHA256 = values["--expansion-baseline-sha256"]
+    let expansionSeed = values["--expansion-seed"]
+    guard (expansionBaselineBundle == nil) == (expansionSeed == nil),
+          (expansionBaselineBundle == nil) == (expansionBaselineSHA256 == nil) else {
+        throw ToolError.invalid("development expansion requires a baseline bundle, its pinned SHA-256 and a seed")
+    }
+    if let expansionSeed {
+        guard panel == .ordinaryOccurrence, dataRole == "development",
+              !expansionSeed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              expansionSeed.utf8.count <= 256 else {
+            throw ToolError.invalid("development expansion requires an ordinary-occurrence development panel and a nonempty seed of at most 256 bytes")
+        }
+        guard let expansionBaselineSHA256,
+              expansionBaselineSHA256.count == 64,
+              expansionBaselineSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw ToolError.invalid("development expansion requires a pinned lowercase hexadecimal SHA-256")
+        }
+    }
 
     let sampleUnits = Int(values["--sample-units"] ?? values["--sample-pages"] ?? "32") ?? 0
     let ordinaryWindowUTF16Length = Int(
@@ -476,7 +527,73 @@ private func parseOptions(_ arguments: [String]) throws -> Options {
         sampleUnits: sampleUnits,
         ordinaryWindowUTF16Length: ordinaryWindowUTF16Length,
         maxAnchors: maxAnchors,
-        maxOccurrences: maxOccurrences
+        maxOccurrences: maxOccurrences,
+        expansionBaselineBundle: expansionBaselineBundle.map { URL(fileURLWithPath: $0) },
+        expansionBaselineSHA256: expansionBaselineSHA256,
+        expansionSeed: expansionSeed
+    )
+}
+
+private func loadDevelopmentExpansion(
+    options: Options,
+    sourceSHA256: String
+) throws -> DevelopmentExpansion? {
+    guard let path = options.expansionBaselineBundle,
+          let expectedSHA256 = options.expansionBaselineSHA256,
+          let seed = options.expansionSeed else {
+        return nil
+    }
+    let data = try Data(contentsOf: path)
+    guard sha256(data) == expectedSHA256 else {
+        throw ToolError.invalid("development expansion baseline bundle differs from its pinned SHA-256")
+    }
+    let baseline = try JSONDecoder().decode(BaselineBundle.self, from: data)
+    guard baseline.schemaVersion == 2,
+          baseline.panel == "ordinaryOccurrence",
+          baseline.candidateSelectionPolicyVersion == ordinaryOccurrencePolicyVersion,
+          baseline.dataRole == "development",
+          baseline.containsExtractedProse,
+          baseline.sourceSHA256 == sourceSHA256,
+          baseline.languageCode == options.languageCode,
+          baseline.documentFormat == options.source.pathExtension.lowercased(),
+          baseline.documentAlias != options.alias,
+          baseline.sourceUnitCount > 0,
+          !baseline.sampledUnitNumbers.isEmpty,
+          Set(baseline.sampledUnitNumbers).count == baseline.sampledUnitNumbers.count,
+          baseline.sampledUnitNumbers.allSatisfy({ $0 > 0 && $0 <= baseline.sourceUnitCount }),
+          baseline.sampledTexts.count == baseline.sampledUnitNumbers.count,
+          baseline.sampledTexts.allSatisfy({ !$0.isEmpty }),
+          sha256(Data(baseline.sampledTexts.joined(separator: "\n\u{001E}\n").utf8))
+            == baseline.sampledTextSHA256 else {
+        throw ToolError.invalid("development expansion baseline has inconsistent source, sample or role provenance")
+    }
+    let expectedUnitKind = options.source.pathExtension.lowercased() == "pdf"
+        ? "pdf-page" : "epub-paragraph-pack-v1"
+    guard baseline.sourceUnitKind == expectedUnitKind else {
+        throw ToolError.invalid("development expansion source-unit kind differs from the baseline")
+    }
+    // Reconstruct source-unit selection under the historical ordinary-occurrence
+    // policy. This catches a baseline with an altered exclusion inventory.
+    let historicalSample = try RepresentativeBookSourceSupport.sample(
+        sourceURL: options.source,
+        requestedCount: baseline.sampledUnitNumbers.count,
+        selectionSeed: "\(ordinaryOccurrencePolicyVersion)|\(baseline.documentAlias)"
+    )
+    guard historicalSample.sourceUnitCount == baseline.sourceUnitCount,
+          historicalSample.sourceUnitKind == baseline.sourceUnitKind,
+          historicalSample.sampledUnitNumbers == baseline.sampledUnitNumbers,
+          zip(historicalSample.sampledTexts, baseline.sampledTexts).allSatisfy({ sourceUnit, sampledText in
+              sourceUnit.contains(sampledText)
+          }) else {
+        throw ToolError.invalid("development expansion baseline does not match historical source-unit selection")
+    }
+    return DevelopmentExpansion(
+        baselineBundleSHA256: expectedSHA256,
+        baselineDocumentAlias: baseline.documentAlias,
+        baselineSampledTextSHA256: baseline.sampledTextSHA256,
+        baselineSourceUnitCount: baseline.sourceUnitCount,
+        excludedUnitNumbers: baseline.sampledUnitNumbers.sorted(),
+        seed: seed
     )
 }
 
@@ -496,14 +613,30 @@ private func build(_ options: Options) throws {
         throw ToolError.invalid("source does not exist: \(options.source.path)")
     }
 
-    let ordinarySelectionSeed = options.panel == .ordinaryOccurrence
-        ? "\(ordinaryOccurrencePolicyVersion)|\(options.alias)"
-        : nil
+    let sourceData = try Data(contentsOf: options.source)
+    let sourceSHA256 = sha256(sourceData)
+    let expansion = try loadDevelopmentExpansion(options: options, sourceSHA256: sourceSHA256)
+    let ordinarySelectionSeed: String?
+    if let expansion {
+        ordinarySelectionSeed = "\(developmentExpansionPolicyVersion)|\(expansion.seed)|\(expansion.baselineBundleSHA256)"
+    } else {
+        ordinarySelectionSeed = options.panel == .ordinaryOccurrence
+            ? "\(ordinaryOccurrencePolicyVersion)|\(options.alias)"
+            : nil
+    }
     let sourceSample = try RepresentativeBookSourceSupport.sample(
         sourceURL: options.source,
         requestedCount: options.sampleUnits,
-        selectionSeed: ordinarySelectionSeed
+        selectionSeed: ordinarySelectionSeed,
+        excludedUnitNumbers: Set(expansion?.excludedUnitNumbers ?? [])
     )
+    if let expansion {
+        guard sourceSample.sourceUnitCount == expansion.baselineSourceUnitCount,
+              sourceSample.sampledUnitNumbers.count == options.sampleUnits,
+              sourceSample.selectionEligibleSourceUnitCount >= options.sampleUnits else {
+            throw ToolError.invalid("development expansion has insufficient disjoint eligible source units")
+        }
+    }
     let sampledWindows: [RepresentativeBookSourceWindow]?
     let sampledTexts: [String]
     if let ordinarySelectionSeed {
@@ -546,7 +679,6 @@ private func build(_ options: Options) throws {
         throw ToolError.invalid("no eligible lexical candidates were found")
     }
 
-    let sourceData = try Data(contentsOf: options.source)
     let sampledText = sampledTexts.joined(separator: "\n\u{001E}\n")
     let sampledTextSHA256 = sha256(Data(sampledText.utf8))
     let policyVersion: String
@@ -554,14 +686,15 @@ private func build(_ options: Options) throws {
     case .challenge:
         policyVersion = challengePolicyVersion
     case .ordinaryOccurrence:
-        policyVersion = ordinaryOccurrencePolicyVersion
+        policyVersion = expansion == nil
+            ? ordinaryOccurrencePolicyVersion : developmentExpansionPolicyVersion
     case .representative:
         policyVersion = representativePolicyVersion
     }
     let source = SourceDescriptor(
         alias: options.alias,
         fileName: options.source.lastPathComponent,
-        sourceSHA256: sha256(sourceData),
+        sourceSHA256: sourceSHA256,
         languageCode: options.languageCode,
         genre: options.genre,
         documentFormat: sourceSample.documentFormat,
@@ -569,15 +702,19 @@ private func build(_ options: Options) throws {
         sourceUnitKind: sourceSample.sourceUnitKind,
         sourceUnitCount: sourceSample.sourceUnitCount,
         eligibleSourceUnitCount: sourceSample.eligibleSourceUnitCount,
+        selectionEligibleSourceUnitCount: expansion == nil
+            ? nil : sourceSample.selectionEligibleSourceUnitCount,
         sampledUnitNumbers: sourceSample.sampledUnitNumbers,
+        // Conditioned on the baseline units being excluded from this expansion.
         sampledUnitSelectionProbability: Double(sourceSample.sampledUnitNumbers.count)
-            / Double(sourceSample.eligibleSourceUnitCount),
+            / Double(sourceSample.selectionEligibleSourceUnitCount),
         unitSelectionPolicy: sourceSample.unitSelectionPolicy,
         unitSelectionSeed: ordinarySelectionSeed,
         sampledWindows: sampledWindows,
         ordinaryWindowMaximumUTF16Length: options.panel == .ordinaryOccurrence
             ? options.ordinaryWindowUTF16Length
             : nil,
+        developmentExpansion: expansion,
         sampledCharacterCount: sampledTexts.reduce(0) { $0 + $1.count },
         sampledTokenCount: occurrences.count
     )
