@@ -60,7 +60,9 @@ from build_representative_book_reference import (
 from freeze_representative_book_experiment import (
     build_probability_audit_label_output_seal,
     build_probability_audit_preoutput_certificate,
+    validate_probability_audit_reservation_inventory,
 )
+import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 from representative_book_lexical_identity import canonical_lemma, lexical_key
 from representative_book_probability_audit_contract import (
     MODES,
@@ -2503,16 +2505,27 @@ def test_certificates_and_release_isolation() -> None:
         rules = directory / "rules.json"
         rules.write_text("{}\n")
         reservation = ROOT / "docs/plans/vocabulary-validation-evidence/development-confirmation-reservation-v19.json"
-        pre = build_probability_audit_preoutput_certificate(
-            repo_root=ROOT,
-            frame=frame,
-            design=design,
-            reference_configuration_path=reference_config,
-            rules_path=rules,
-            reservation_inventory_path=reservation,
-            purpose="developmentLimitedAudit",
-            actions=["machineReference", "checkpointExports", "humanProbabilityReview", "analysis"],
-        )
+        reservation_record = json.loads(reservation.read_text(encoding="utf-8"))
+        historical_inputs = reservation_v19.v2.historical_source_lock(reservation_v19.SOURCE_REVISION)
+        assert reservation_v19.read_json(reservation_v19.SOURCE_LOCK)["generatorInputs"] == historical_inputs
+        if reservation_v19.v2.current_source_lock() != historical_inputs:
+            expect_error(
+                lambda: validate_probability_audit_reservation_inventory(reservation, reservation_record),
+                "current generator inputs no longer match active v19 reservation",
+            )
+        # Exercise certificate structure against the sealed fixture after proving the
+        # production path rejects the newer Core source tree.
+        with patch.object(reservation_v19.v2, "current_source_lock", return_value=historical_inputs):
+            pre = build_probability_audit_preoutput_certificate(
+                repo_root=ROOT,
+                frame=frame,
+                design=design,
+                reference_configuration_path=reference_config,
+                rules_path=rules,
+                reservation_inventory_path=reservation,
+                purpose="developmentLimitedAudit",
+                actions=["machineReference", "checkpointExports", "humanProbabilityReview", "analysis"],
+            )
         validate_certificate(pre, phase="preOutput")
         pre_path = directory / "pre-output.json"
         pre_path.write_text(json.dumps(pre))
@@ -2540,19 +2553,20 @@ def test_certificates_and_release_isolation() -> None:
         tampered = copy.deepcopy(pre)
         tampered["actionAuthorization"].append("not-real")
         expect_error(lambda: validate_certificate(tampered, phase="preOutput"), "modified")
-        expect_error(
-            lambda: build_probability_audit_preoutput_certificate(
-                repo_root=ROOT,
-                frame=frame,
-                design=design,
-                reference_configuration_path=reference_config,
-                rules_path=rules,
-                reservation_inventory_path=reservation,
-                purpose="confirmatoryReleaseEvaluation",
-                actions=["checkpointExports"],
-            ),
-            "original release prerequisites",
-        )
+        with patch.object(reservation_v19.v2, "current_source_lock", return_value=historical_inputs):
+            expect_error(
+                lambda: build_probability_audit_preoutput_certificate(
+                    repo_root=ROOT,
+                    frame=frame,
+                    design=design,
+                    reference_configuration_path=reference_config,
+                    rules_path=rules,
+                    reservation_inventory_path=reservation,
+                    purpose="confirmatoryReleaseEvaluation",
+                    actions=["checkpointExports"],
+                ),
+                "original release prerequisites",
+            )
         weak_confirmation = copy.deepcopy(pre)
         weak_confirmation["purpose"] = "confirmatoryReleaseEvaluation"
         weak_confirmation["role"] = "confirmatory"
