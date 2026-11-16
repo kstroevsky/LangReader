@@ -4,6 +4,8 @@ from __future__ import annotations
 import copy
 import json
 import hashlib
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -684,9 +686,39 @@ def test_execution_prerequisite_freeze_contract() -> None:
 
 def test_invariant_suite_runner_contract() -> None:
     repo = Path(__file__).resolve().parents[1]
-    runner_path = repo / "scripts/run_representative_book_invariant_suite.py"
     with tempfile.TemporaryDirectory() as raw:
         directory = Path(raw)
+        fixture_repo = directory / "frozen-source"
+        source = fixture_repo / "Sources/LeafReaderCore/FrozenSource.swift"
+        source.parent.mkdir(parents=True)
+        source.write_text("// checkpoint C source\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(fixture_repo)], check=True)
+        subprocess.run(
+            ["git", "-C", str(fixture_repo), "add", "Sources/LeafReaderCore/FrozenSource.swift"],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "git", "-C", str(fixture_repo),
+                "-c", "user.name=Representative Book Test",
+                "-c", "user.email=representative-book-test@example.invalid",
+                "commit", "-qm", "Synthetic checkpoint C",
+            ],
+            check=True,
+        )
+        checkpoint_c = subprocess.check_output(
+            ["git", "-C", str(fixture_repo), "rev-parse", "HEAD"],
+            text=True,
+        ).strip()
+        runner_path = fixture_repo / "scripts/run_representative_book_invariant_suite.py"
+        runner_path.parent.mkdir(parents=True)
+        shutil.copyfile(repo / "scripts/run_representative_book_invariant_suite.py", runner_path)
+        runner_env = {
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(filter(None, [
+                str(repo / "scripts"), os.environ.get("PYTHONPATH"),
+            ])),
+        }
         check_path = directory / "check.py"
         check_path.write_text("raise SystemExit(0)\n", encoding="utf-8")
         assessment_policy_path = directory / "assessment-policy.json"
@@ -791,7 +823,7 @@ def test_invariant_suite_runner_contract() -> None:
         freeze = {
             "status": "frozen",
             "protocolVersion": "self-test",
-            "checkpoints": CHECKPOINTS,
+            "checkpoints": {**CHECKPOINTS, "C": checkpoint_c},
             "releaseEndpointContracts": {
                 "routing-invariant-violations": frozen_endpoint_contract(
                     "routing-invariant-violations"
@@ -818,10 +850,11 @@ def test_invariant_suite_runner_contract() -> None:
         ]
         completed = subprocess.run(
             command,
-            cwd=repo,
+            cwd=fixture_repo,
             check=False,
             capture_output=True,
             text=True,
+            env=runner_env,
         )
         assert completed.returncode == 0, completed.stderr
         evidence = json.loads(output_path.read_text(encoding="utf-8"))
@@ -831,16 +864,35 @@ def test_invariant_suite_runner_contract() -> None:
             "scenarioSuiteRegistrySHA256"
         ]
 
+        source.write_text("// altered checkpoint C source\n", encoding="utf-8")
+        altered_source = subprocess.run(
+            command, cwd=fixture_repo, capture_output=True, text=True, env=runner_env,
+        )
+        assert altered_source.returncode != 0
+        assert "production sources differ from frozen checkpoint C" in altered_source.stderr
+        source.write_text("// checkpoint C source\n", encoding="utf-8")
+
+        untracked_source = fixture_repo / "Sources/LeafReaderApp/UntrackedSource.swift"
+        untracked_source.parent.mkdir(parents=True)
+        untracked_source.write_text("// untracked source\n", encoding="utf-8")
+        untracked = subprocess.run(
+            command, cwd=fixture_repo, capture_output=True, text=True, env=runner_env,
+        )
+        assert untracked.returncode != 0
+        assert "untracked production sources prevent checkpoint C verification" in untracked.stderr
+        untracked_source.unlink()
+
         registry_path.write_text(
             json.dumps({**suites, "tampered": True}, sort_keys=True) + "\n",
             encoding="utf-8",
         )
         tampered = subprocess.run(
             command,
-            cwd=repo,
+            cwd=fixture_repo,
             check=False,
             capture_output=True,
             text=True,
+            env=runner_env,
         )
         assert tampered.returncode != 0
         assert "scenario registry does not match" in tampered.stderr

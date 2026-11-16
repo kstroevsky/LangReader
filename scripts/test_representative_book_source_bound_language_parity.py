@@ -26,6 +26,8 @@ PROJECTION_FIELDS = (
     "surface", "anchorKey", "predictedPartOfSpeech", "finalLexicalKey",
     "resolutionState", "assessmentIdentityPolicy", "contextFingerprint", "analyses",
 )
+HISTORICAL_NULLABLE_FIELDS = {"predictedPartOfSpeech", "finalLexicalKey"}
+ANALYSIS_FIELDS = {"lemma", "partOfSpeech", "source", "rawScore", "confidence"}
 
 
 def run(command: list[str], *, cwd: Path = REPO) -> None:
@@ -73,21 +75,35 @@ def split_partitions(export: dict) -> list[str]:
     ) for event in export["splitEvents"])
 
 
-def projection_record_map(records: list[dict], unit_field: str) -> dict:
+def projection_record_map(records: list[dict], unit_field: str, *, historical: bool = False) -> dict:
     mapped = {}
     for record in records:
         missing_fields = set(PROJECTION_FIELDS) - record.keys()
+        if historical:
+            missing_fields -= HISTORICAL_NULLABLE_FIELDS
         assert not missing_fields, ("incomplete projection record", sorted(missing_fields))
         identity = (record[unit_field], record["utf16Location"], record["utf16Length"])
         assert identity not in mapped, ("duplicate physical occurrence", identity)
-        mapped[identity] = record
+        analyses = []
+        for analysis in record["analyses"]:
+            missing_analysis_fields = ANALYSIS_FIELDS - analysis.keys()
+            if historical:
+                missing_analysis_fields.discard("rawScore")
+            assert not missing_analysis_fields, ("incomplete projection analysis", sorted(missing_analysis_fields))
+            analyses.append({**analysis, "rawScore": analysis.get("rawScore")})
+        mapped[identity] = {
+            **record,
+            "predictedPartOfSpeech": record.get("predictedPartOfSpeech"),
+            "finalLexicalKey": record.get("finalLexicalKey"),
+            "analyses": analyses,
+        }
     return mapped
 
 
 def compare_projection_records(current: list[dict], historical: list[dict]) -> dict:
     """Compare both analyses and reconciled identity at identical text scope."""
     current_by_span = projection_record_map(current, "unitIndex")
-    historical_by_span = projection_record_map(historical, "sampledUnitIndex")
+    historical_by_span = projection_record_map(historical, "sampledUnitIndex", historical=True)
     shared = current_by_span.keys() & historical_by_span.keys()
     field_mismatches = {
         field: sum(current_by_span[span].get(field) != historical_by_span[span].get(field)
@@ -110,10 +126,12 @@ def check_projection_comparison_guard() -> None:
     base = {
         "unitIndex": 0, "sampledUnitIndex": 0, "utf16Location": 5, "utf16Length": 4,
         **{field: "reference" for field in PROJECTION_FIELDS},
+        "analyses": [dict.fromkeys(ANALYSIS_FIELDS, "reference")],
     }
     assert compare_projection_records([base], [base])["differenceCount"] == 0
     for field in PROJECTION_FIELDS:
-        changed = {**base, field: "changed"}
+        value = [{**base["analyses"][0], "lemma": "changed"}] if field == "analyses" else "changed"
+        changed = {**base, field: value}
         result = compare_projection_records([changed], [base])
         assert result["differenceCount"] == 1 and result["fieldMismatchCounts"][field] == 1
     extra = {**base, "utf16Location": 10}
@@ -123,12 +141,43 @@ def check_projection_comparison_guard() -> None:
     assert result["missingFromCurrentCount"] == 1 and result["differenceCount"] == 1
     for field in PROJECTION_FIELDS:
         incomplete = {key: value for key, value in base.items() if key != field}
-        try:
-            compare_projection_records([incomplete], [incomplete])
-        except AssertionError:
-            pass
-        else:
-            raise AssertionError(("missing field accepted", field))
+        for current, historical in ((incomplete, base), (base, incomplete)):
+            if current is base and field in HISTORICAL_NULLABLE_FIELDS:
+                continue
+            try:
+                compare_projection_records([current], [historical])
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(("missing field accepted", field))
+
+    for field in HISTORICAL_NULLABLE_FIELDS:
+        current = {**base, field: None}
+        historical = {key: value for key, value in current.items() if key != field}
+        assert compare_projection_records([current], [historical])["differenceCount"] == 0
+        changed = {**historical, field: "incorrect"}
+        assert compare_projection_records([current], [changed])["fieldMismatchCounts"][field] == 1
+
+    current = {**base, "analyses": [{**dict.fromkeys(ANALYSIS_FIELDS, "reference"), "rawScore": None}]}
+    historical = {**current, "analyses": [{
+        key: value for key, value in current["analyses"][0].items() if key != "rawScore"
+    }]}
+    assert compare_projection_records([current], [historical])["differenceCount"] == 0
+    with_score = {**historical, "analyses": [{**historical["analyses"][0], "rawScore": 0.9}]}
+    assert compare_projection_records([current], [with_score])["fieldMismatchCounts"]["analyses"] == 1
+    for field in ANALYSIS_FIELDS:
+        incomplete = {**current, "analyses": [{
+            key: value for key, value in current["analyses"][0].items() if key != field
+        }]}
+        for current_record, historical_record in ((incomplete, current), (current, incomplete)):
+            if current_record is current and field == "rawScore":
+                continue
+            try:
+                compare_projection_records([current_record], [historical_record])
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(("missing analysis field accepted", field))
 
 
 def verify_current_core_projections(probe: dict, language: str) -> dict:
