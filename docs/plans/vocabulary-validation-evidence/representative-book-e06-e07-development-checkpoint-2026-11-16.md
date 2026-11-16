@@ -17,7 +17,7 @@ The cumulative chain covers 18 development Documents with events and 16 work fam
 
 The [November 14 repaired development checkpoint](representative-book-development-machine-checkpoint-2026-11-14.md) separately reports **160** B/C events per mode. That figure belongs to the repaired November exporter and remains its historical result. The **49** October events above are from the older exporter, whose defects were repaired before the November run. The 280-event chain therefore establishes additional **structural opportunity on the October-based development design**. It does not replace the November count, demonstrate repaired-exporter event support, or establish cross-revision comparability. In particular, a numerical opportunity exceeding 250 does not establish the protocol's **250 evaluable** event requirement.
 
-The current chain's bounded event review is still unperformed. Each claimed candidate/mode needs independent membership and linguistic correctness judgments, ≥98% evaluated event precision, a two-sided 95% Wilson lower bound ≥95%, conservative unassessable-event accounting, frozen event selection, language/group support, dependency-cluster sensitivity, producer fidelity, and approved execution. No human gold or assessment outcomes are represented by the counts. The original 160-event November result still needs its own compatible, prediction-independent expansion or a verified cross-revision reconciliation before it can support a November-based certification claim.
+The current chain's bounded event review is still unperformed. Each claimed candidate/mode needs independent membership and linguistic correctness judgments, ≥98% evaluated event precision, a two-sided 95% Wilson lower bound ≥95%, conservative unassessable-event accounting, frozen event selection, language/group support, dependency-cluster sensitivity, producer fidelity, and approved execution. No human gold or assessment outcomes are represented by the counts. A separate repaired-November bridge is recorded below. The original October-based 280-event count remains independently identified and unchanged.
 
 Private evidence bindings for the October-based development chain are held in `.build/representative-book-probability-audit-20261009/e06-cumulative-20261116/`.
 
@@ -28,6 +28,32 @@ Private evidence bindings for the October-based development chain are held in `.
 | `split-event-diagnostics.json` | `b4901a983caf642470654f179d73246edffd8f061e07703c2e37bfe2c329da80` |
 
 The ignored `independent_e06_audit.py` independently verified the raw source-bound artifacts and mode partitions. This is a machine structural check, with no human evaluability or correctness claim.
+
+## E06 — repaired-November bridge and current-exporter replay
+
+The frozen November 14 manifest binds the same 20 development sources and sampled-text frame as the October baseline. Its 18 valid Documents per mode were re-exported from their November-bound bundles using the historical A/B/C checkpoint source revisions with the current exporter harness. The 72 fresh exports were placed under ignored `.build/`, alongside a private independent replay comparison. The eight scheduled extraction-failure rows remain in the denominator and were not re-exported.
+
+The comparison verified original manifest/output hashes, source hashes, sampled-text identities, checkpoint revisions, language modes, and complete output projections. All **292,524 records** across 72 valid outputs and all **480 split-event projections** agree exactly with the frozen November outputs, including ordered occurrence records, language decisions, complete event memberships, children, and residuals. There were **zero output-projection mismatches**. Only `environment.experimentHarnessSHA256` changed in each output, reflecting the current wrapper/harness source fingerprint. The frozen November B/C fingerprint is `38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f`; the current B/C fingerprint is `8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d`.
+
+An independent raw-artifact audit mapped the repaired-November baseline and both prediction-independent, disjoint development expansions against source-unit numbers, UTF-16 spans, physical occurrence identities, and complete split partitions. All 99 B/C expansion outputs across both expansion stages carry the verified current B/C exporter harness fingerprint. The audit found no repeated physical support within a mode across the three scopes and matched B requested, C requested, and C automatic event partitions. This gives the following **current-exporter-compatible structural opportunity** on the repaired-November development schedule.
+
+| Disjoint scope | A requested | B requested | C requested | C automatic |
+| --- | ---: | ---: | ---: | ---: |
+| Replayed repaired-November baseline | 0 | 160 | 160 | 160 |
+| First disjoint expansion | 0 | 134 | 134 | 134 |
+| Second disjoint expansion | 0 | 97 | 97 | 97 |
+| Combined structural opportunity | **0** | **391** | **391** | **391** |
+
+For each B/C mode the 391 events comprise 196 English and 195 German events, with 188 from PDF and 203 from EPUB. Their union has **15,961 distinct physical supporting occurrences**. The November-to-current replay establishes reproducibility of the frozen *sampled-text export projections on this host*. Human evaluability, linguistic correctness, independently certified production fidelity, exact reviewer-campaign selection, and full-Document automatic language routing remain separate gates. The number 391 is an emitted-event count, not a count of independently judged evaluable events.
+
+| Private bridge artifact | Raw SHA-256 |
+| --- | --- |
+| Frozen November scheduled manifest | `2f693f4beb53f326a3a57c728dccda0836b69baaaa9f369a2c67c9a7e1c40d67` |
+| `bridge-reexport-20261116/november-reexport-parity-report.json` | `88613762364f3c022319449781cb1044553ce6754027e56045188627c75e2db5` |
+| `audit_november_current_reexport.py` | `0be20ece2b5f95492efa1728d193384eee53d599f5ac20ffab2c6a4f3a44c617` |
+| `independent_november_bridge_audit.py` | `40e65b67779dede5ee92b8201e5873ade74fafb8e7bd2d53c66db3d19ef4ba69` |
+
+All bridge artifacts, compiled exporters, and raw re-exports reside under the same ignored `e06-cumulative-20261116/` directory as the October-based independent audit. The historical source revisions and original checkpoint outputs remain untouched.
 
 ## E07 — local supplement recovery
 
@@ -50,4 +76,4 @@ The archive and per-file private receipt are retained under ignored `.build/` as
 
 ## Next evidence gates
 
-The validation owner should first decide which exact producer revision and sampled schedule may serve a later event review, then independently verify exporter fidelity and the chosen event/member mapping on that revision. A proposed bridge from October-based opportunity to the repaired November producer must be tested rather than inferred. The evidence custodian must complete independently witnessed restricted off-device custody. The one-click audit owner may continue synthetic launcher and seal checks while its producer, authorization, and reviewer-facing gates remain unresolved. No actual review or confirmatory execution is authorized by this checkpoint.
+The validation owner must approve the exact producer revision and selected sampled schedule for any later event review and obtain independent production-fidelity and integrity sign-off on those bindings. The repaired-November/current-exporter bridge and physical event mapping are now machine-verified at the stated sampled-text scope. The evidence custodian must complete independently witnessed restricted off-device custody. The one-click audit owner may continue synthetic launcher and seal checks while producer sign-off, authorization, and reviewer-facing gates remain unresolved. No actual review or confirmatory execution is authorized by this checkpoint.
