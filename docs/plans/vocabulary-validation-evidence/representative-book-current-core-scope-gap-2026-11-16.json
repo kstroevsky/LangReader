@@ -1,0 +1,524 @@
+{
+  "host": "macOS-15.7.9-arm64-arm-64bit",
+  "kind": "controlled-full-document-versus-sampled-scope-gap-v1",
+  "rows": [
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        }
+      },
+      "currentCoreSameSampledScope": null,
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "13a9772f8aebe5b21ae69cec4d558504b11e7174b2ffdcd199e1fffb46f5dfb3",
+        "languageSelectionMode": "requested",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "Apple NaturalLanguage; model revision not exposed",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completed",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-en-pdf",
+      "fullDocumentDetectedLanguage": "en",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "e3431e80e51bf97661f34e93c399d490dd66149747e81300adb1d66d2a8a0e00",
+      "languageDecisionProvenance": "requestedLanguage",
+      "languageDecisionStatus": "resolved",
+      "mode": "A-requested",
+      "recordCount": 2,
+      "routedLanguage": "en",
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "e02c15c7897128b84ee562c297ba4ccccb3f66b715ac6234b0039bd26c1529a8",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": null
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        }
+      },
+      "currentCoreSameSampledScope": null,
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "languageSelectionMode": "requested",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "Apple NaturalLanguage; pre-ADR-0002 routing",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completed",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-en-pdf",
+      "fullDocumentDetectedLanguage": "en",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "e3431e80e51bf97661f34e93c399d490dd66149747e81300adb1d66d2a8a0e00",
+      "languageDecisionProvenance": "requestedLanguage",
+      "languageDecisionStatus": "resolved",
+      "mode": "B-requested",
+      "recordCount": 2,
+      "routedLanguage": "en",
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "e02c15c7897128b84ee562c297ba4ccccb3f66b715ac6234b0039bd26c1529a8",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": null
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        }
+      },
+      "currentCoreSameSampledScope": {
+        "additionalCurrentCount": 0,
+        "currentRecordCount": 2,
+        "differenceCount": 0,
+        "fieldMismatchCounts": {
+          "analyses": 0,
+          "anchorKey": 0,
+          "assessmentIdentityPolicy": 0,
+          "contextFingerprint": 0,
+          "finalLexicalKey": 0,
+          "predictedPartOfSpeech": 0,
+          "resolutionState": 0,
+          "surface": 0
+        },
+        "historicalRecordCount": 2,
+        "missingFromCurrentCount": 0
+      },
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "languageSelectionMode": "requested",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completed",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-en-pdf",
+      "fullDocumentDetectedLanguage": "en",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "e3431e80e51bf97661f34e93c399d490dd66149747e81300adb1d66d2a8a0e00",
+      "languageDecisionProvenance": "requestedLanguage",
+      "languageDecisionStatus": "resolved",
+      "mode": "C-requested",
+      "recordCount": 2,
+      "routedLanguage": "en",
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "e02c15c7897128b84ee562c297ba4ccccb3f66b715ac6234b0039bd26c1529a8",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": null
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 457,
+          "fullInferenceMemberCount": 20,
+          "recordCount": 477,
+          "routedLanguage": "en",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 459
+        }
+      },
+      "currentCoreSameSampledScope": {
+        "additionalCurrentCount": 0,
+        "currentRecordCount": 0,
+        "differenceCount": 0,
+        "fieldMismatchCounts": {
+          "analyses": 0,
+          "anchorKey": 0,
+          "assessmentIdentityPolicy": 0,
+          "contextFingerprint": 0,
+          "finalLexicalKey": 0,
+          "predictedPartOfSpeech": 0,
+          "resolutionState": 0,
+          "surface": 0
+        },
+        "historicalRecordCount": 0,
+        "missingFromCurrentCount": 0
+      },
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "languageSelectionMode": "automatic",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "Apple NaturalLanguage; automatic language undetermined",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completedWithUndeterminedLanguage",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-en-pdf",
+      "fullDocumentDetectedLanguage": "en",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "e3431e80e51bf97661f34e93c399d490dd66149747e81300adb1d66d2a8a0e00",
+      "languageDecisionProvenance": "automaticDetection",
+      "languageDecisionStatus": "undetermined",
+      "mode": "C-automatic",
+      "recordCount": 0,
+      "routedLanguage": null,
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "e02c15c7897128b84ee562c297ba4ccccb3f66b715ac6234b0039bd26c1529a8",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": "insufficientText"
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        }
+      },
+      "currentCoreSameSampledScope": null,
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "13a9772f8aebe5b21ae69cec4d558504b11e7174b2ffdcd199e1fffb46f5dfb3",
+        "languageSelectionMode": "requested",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "Apple NaturalLanguage; model revision not exposed",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completed",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-de-pdf",
+      "fullDocumentDetectedLanguage": "de",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "1024d598468304127e774c50e59a939ec1c9e7259890d7851d95edf14612feaf",
+      "languageDecisionProvenance": "requestedLanguage",
+      "languageDecisionStatus": "resolved",
+      "mode": "A-requested",
+      "recordCount": 2,
+      "routedLanguage": "de",
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "63e8454d432d383f9f856ff51b98e684273e7096cbe4749086d7584488d10bb3",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": null
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        }
+      },
+      "currentCoreSameSampledScope": null,
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "languageSelectionMode": "requested",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "Apple NaturalLanguage; pre-ADR-0002 routing",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completed",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-de-pdf",
+      "fullDocumentDetectedLanguage": "de",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "1024d598468304127e774c50e59a939ec1c9e7259890d7851d95edf14612feaf",
+      "languageDecisionProvenance": "requestedLanguage",
+      "languageDecisionStatus": "resolved",
+      "mode": "B-requested",
+      "recordCount": 2,
+      "routedLanguage": "de",
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "63e8454d432d383f9f856ff51b98e684273e7096cbe4749086d7584488d10bb3",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": null
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        }
+      },
+      "currentCoreSameSampledScope": {
+        "additionalCurrentCount": 0,
+        "currentRecordCount": 2,
+        "differenceCount": 0,
+        "fieldMismatchCounts": {
+          "analyses": 0,
+          "anchorKey": 0,
+          "assessmentIdentityPolicy": 0,
+          "contextFingerprint": 0,
+          "finalLexicalKey": 0,
+          "predictedPartOfSpeech": 0,
+          "resolutionState": 0,
+          "surface": 0
+        },
+        "historicalRecordCount": 2,
+        "missingFromCurrentCount": 0
+      },
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "languageSelectionMode": "requested",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completed",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-de-pdf",
+      "fullDocumentDetectedLanguage": "de",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "1024d598468304127e774c50e59a939ec1c9e7259890d7851d95edf14612feaf",
+      "languageDecisionProvenance": "requestedLanguage",
+      "languageDecisionStatus": "resolved",
+      "mode": "C-requested",
+      "recordCount": 2,
+      "routedLanguage": "de",
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "63e8454d432d383f9f856ff51b98e684273e7096cbe4749086d7584488d10bb3",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": null
+    },
+    {
+      "currentCoreCompleteDocument": {
+        "completeAutomatic": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        },
+        "completeRequested": {
+          "directEvidenceMemberCount": 362,
+          "fullInferenceMemberCount": 50,
+          "recordCount": 412,
+          "routedLanguage": "de",
+          "runtime": "apple-natural-language|apple-natural-language-adapter-v2|macos-15.7.9|schemes-Language+Lemma+LexicalClass+NameType+NameTypeOrLexicalClass+Script+TokenType|model-revision-unknown",
+          "status": "completed",
+          "summaryCount": 365
+        }
+      },
+      "currentCoreSameSampledScope": {
+        "additionalCurrentCount": 0,
+        "currentRecordCount": 0,
+        "differenceCount": 0,
+        "fieldMismatchCounts": {
+          "analyses": 0,
+          "anchorKey": 0,
+          "assessmentIdentityPolicy": 0,
+          "contextFingerprint": 0,
+          "finalLexicalKey": 0,
+          "predictedPartOfSpeech": 0,
+          "resolutionState": 0,
+          "surface": 0
+        },
+        "historicalRecordCount": 0,
+        "missingFromCurrentCount": 0
+      },
+      "environment": {
+        "dictionaryAttestationState": "notEvaluatedByCheckpointExporter",
+        "experimentHarnessSHA256": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "languageSelectionMode": "automatic",
+        "machineArchitecture": "arm64",
+        "naturalLanguageRuntime": "Apple NaturalLanguage; automatic language undetermined",
+        "osBuildVersion": "24G830",
+        "osVersion": "Version 15.7.9 (Build 24G830)",
+        "swiftVersion": "swift-driver version: 1.115.1 Apple Swift version 6.0.3 (swiftlang-6.0.3.1.10 clang-1600.0.30.1)\nTarget: arm64-apple-macosx15.0",
+        "xcodeVersion": "Xcode 16.2\nBuild version 16C5032a"
+      },
+      "executionStatus": "completedWithUndeterminedLanguage",
+      "exporterLanguageProbeScope": "sampled-text-units",
+      "exporterProcessingScope": "sampled-text-index",
+      "fixture": "interior-prose-de-pdf",
+      "fullDocumentDetectedLanguage": "de",
+      "fullDocumentProbeScope": "complete-PDF-pages-or-Web-plain-text",
+      "fullDocumentTextSHA256": "1024d598468304127e774c50e59a939ec1c9e7259890d7851d95edf14612feaf",
+      "languageDecisionProvenance": "automaticDetection",
+      "languageDecisionStatus": "undetermined",
+      "mode": "C-automatic",
+      "recordCount": 0,
+      "routedLanguage": null,
+      "sampledDetectedLanguage": null,
+      "sampledTextSHA256": "b4a84a14c0cf92cfb9b2f5254a109f181c80c9f3814c38a85f9c3821848f9352",
+      "sampledUnitNumbers": [
+        1,
+        7
+      ],
+      "sourceSHA256": "63e8454d432d383f9f856ff51b98e684273e7096cbe4749086d7584488d10bb3",
+      "sourceUnitCount": 7,
+      "splitEventCount": 0,
+      "undeterminedReason": "insufficientText"
+    }
+  ],
+  "sourceFixtureSet": "VocabularyPreparation CC0 synthetic interior-prose PDFs",
+  "sourceGeneratorSHA256": "b77b74c966ea528a7d419555f15b91a3630750b36c72a8024044721e587c1ec5",
+  "sourceTextsSHA256": {
+    "de": "90b2c98238e0797fc318351c4c23262bd0557cd58c43ae8cee7b0121ed7764e4",
+    "en": "0f1ffb8ba418e31b4de5ae0fb5221c0cd29eeedf076253d8eab279eae159bbba"
+  }
+}
