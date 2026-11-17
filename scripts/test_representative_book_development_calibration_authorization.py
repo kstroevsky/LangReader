@@ -169,6 +169,64 @@ def test_immutable_authorization_and_cli() -> None:
             assert external_receipt.read_bytes() == original
 
 
+def test_authorization_locator_and_signed_procedure_reverification() -> None:
+    with tempfile.TemporaryDirectory() as temporary:
+        base = Path(temporary).resolve()
+        root = base / "development"
+        inventory, _, reference = setup(root)
+        write_json(root / "independent-diagnostic-reference.json", reference)
+        private_key, public_key = generate_key_pair(base)
+        with patch.object(server, "build_inventory", return_value=inventory):
+            server.start_development_campaign(root)
+            server.prepare_development_calibration(root)
+            signed, authorization, signature = signed_artifacts(root, private_key)
+            options = (root, authorization, signature, public_key, sha(public_key))
+            receipt = server.verify_development_calibration_authorization(*options)
+            locator_path = root / ".development-audit-campaign" / "calibration-authorization-locator.json"
+            assert stat.S_IMODE(locator_path.stat().st_mode) == 0o600
+            original_locator = locator_path.read_bytes()
+            procedures = server.verified_development_calibration_procedures(root)
+            assert procedures == {
+                "timingEstimatorProcedure": signed["timingEstimatorProcedure"],
+                "adjudicationReserveProcedure": signed["adjudicationReserveProcedure"],
+                "authorizationVerificationSHA256": receipt["verificationSHA256"],
+            }
+
+            signature_bytes = signature.read_bytes()
+            signature.write_bytes(b"invalid")
+            expect_invalid(lambda: server.verified_development_calibration_procedures(root),
+                           "signature is invalid")
+            signature.write_bytes(signature_bytes)
+
+            key_bytes = public_key.read_bytes()
+            public_key.write_bytes(key_bytes + b"tampered")
+            expect_invalid(lambda: server.verified_development_calibration_procedures(root),
+                           "externally pinned")
+            public_key.write_bytes(key_bytes)
+
+            altered = dict(signed)
+            altered["timingEstimatorProcedure"] += " Changed after verification."
+            sign(altered, authorization, signature, private_key)
+            expect_invalid(lambda: server.verified_development_calibration_procedures(root),
+                           "differs from verified approval")
+            sign(signed, authorization, signature, private_key)
+
+            locator = json.loads(original_locator)
+            locator["verifierKeyPath"] = str(private_key)
+            write_json(locator_path, locator)
+            expect_invalid(lambda: server.verified_development_calibration_procedures(root),
+                           "locator failed integrity validation")
+            locator_path.write_bytes(original_locator)
+            locator_path.chmod(0o644)
+            expect_invalid(lambda: server.verified_development_calibration_procedures(root),
+                           "missing or unsafe")
+            locator_path.chmod(0o600)
+            assert server.verified_development_calibration_procedures(root) == procedures
+            locator_path.unlink()
+            expect_invalid(lambda: server.verified_development_calibration_procedures(root),
+                           "missing or unsafe")
+
+
 def test_signature_actor_and_evidence_boundaries() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
@@ -278,6 +336,7 @@ def test_signature_actor_and_evidence_boundaries() -> None:
 
 def main() -> None:
     test_immutable_authorization_and_cli()
+    test_authorization_locator_and_signed_procedure_reverification()
     test_signature_actor_and_evidence_boundaries()
     print("development signed calibration authorization synthetic/HTTP checks passed")
 

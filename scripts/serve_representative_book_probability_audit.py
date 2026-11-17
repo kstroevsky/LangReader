@@ -749,8 +749,30 @@ def verify_development_calibration_authorization(private_root: Path, authorizati
             not path.is_file() or json.loads(path.read_text(encoding="utf-8")) != receipt
         )):
             raise ValueError("frozen calibration authorization changed; explicit disposition required")
+        # Keep the verified source location so the later operator can inspect
+        # the exact approved timing procedures without resupplying private paths.
+        locator = {
+            "schemaVersion": 1,
+            "artifactKind": "developmentCalibrationAuthorizationLocator",
+            "verificationSHA256": receipt["verificationSHA256"],
+            "authorizationPath": str(private_file(root, authorization, "calibration authorization")),
+            "authorizationFileSHA256": receipt["authorizationFileSHA256"],
+            "signaturePath": str(private_file(root, signature, "calibration authorization signature")),
+            "signatureSHA256": receipt["signatureSHA256"],
+            "verifierKeyPath": str(verifier_key.resolve()),
+            "trustedVerifierKeySHA256": receipt["trustedVerifierKeySHA256"],
+        }
+        locator["locatorSHA256"] = digest(locator)
+        locator_path = directory / "calibration-authorization-locator.json"
+        if locator_path.is_symlink() or (locator_path.exists() and (
+            not locator_path.is_file() or stat.S_IMODE(locator_path.stat().st_mode) != 0o600
+            or json.loads(locator_path.read_text(encoding="utf-8")) != locator
+        )):
+            raise ValueError("verified calibration authorization locator changed")
         if not path.exists():
             atomic_private_json(path, receipt)
+        if not locator_path.exists():
+            atomic_private_json(locator_path, locator)
     return {"authorization": "independentlyVerifiedCalibrationOnly",
             "verificationSHA256": receipt["verificationSHA256"]}
 
@@ -786,6 +808,50 @@ def _calibration_session_authority(private_root: Path) -> tuple[dict, dict, dict
             or receipt.get("assignedLanguages") != ["de", "en"]:
         raise ValueError("verified calibration authorization does not match this campaign")
     return campaign["record"], preparation, receipt
+
+
+def verified_development_calibration_procedures(private_root: Path) -> dict:
+    """Recheck the original signed approval before exposing its procedures to an operator."""
+    directory = development_campaign_dir(private_root)
+    campaign, preparation, receipt = _calibration_session_authority(private_root)
+    path = directory / "calibration-authorization-locator.json"
+    if path.is_symlink() or not path.is_file() or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("verified calibration authorization locator is missing or unsafe")
+    locator = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(locator, dict) or locator.get("schemaVersion") != 1 \
+            or locator.get("artifactKind") != "developmentCalibrationAuthorizationLocator" \
+            or locator.get("locatorSHA256") != digest({
+                key: value for key, value in locator.items() if key != "locatorSHA256"
+            }) or locator.get("verificationSHA256") != receipt["verificationSHA256"]:
+        raise ValueError("verified calibration authorization locator failed integrity validation")
+    for field, expected in (
+        ("authorizationFileSHA256", receipt["authorizationFileSHA256"]),
+        ("signatureSHA256", receipt["signatureSHA256"]),
+        ("trustedVerifierKeySHA256", receipt["trustedVerifierKeySHA256"]),
+    ):
+        if locator.get(field) != expected:
+            raise ValueError("verified calibration authorization locator differs from signed approval")
+    for field in ("authorizationPath", "signaturePath", "verifierKeyPath"):
+        if not isinstance(locator.get(field), str) or not Path(locator[field]).is_absolute():
+            raise ValueError("verified calibration authorization locator has an invalid path")
+    root = private_root.resolve()
+    authorization = private_file(root, Path(locator["authorizationPath"]), "calibration authorization")
+    signature = private_file(root, Path(locator["signaturePath"]), "calibration authorization signature")
+    verifier_key = Path(locator["verifierKeyPath"])
+    independently_verified = verify_authorization(
+        root, campaign, preparation, authorization, signature,
+        verifier_key, locator["trustedVerifierKeySHA256"],
+    )
+    if independently_verified != receipt:
+        raise ValueError("signed calibration authorization differs from verified approval")
+    signed = json.loads(authorization.read_text(encoding="utf-8"))
+    if hashlib.sha256(authorization.read_bytes()).hexdigest() != receipt["authorizationFileSHA256"]:
+        raise ValueError("signed calibration authorization changed during procedure retrieval")
+    return {
+        "timingEstimatorProcedure": signed["timingEstimatorProcedure"],
+        "adjudicationReserveProcedure": signed["adjudicationReserveProcedure"],
+        "authorizationVerificationSHA256": receipt["verificationSHA256"],
+    }
 
 
 def issue_development_actor_session(private_root: Path, authorization: Path,
