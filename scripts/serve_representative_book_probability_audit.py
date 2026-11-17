@@ -238,21 +238,45 @@ ul{padding-left:24px}li{margin:8px 0}
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
 const actionToken='__ACTION_TOKEN__';
+const invitation=new URLSearchParams(location.hash.slice(1)).get('session');
+if(invitation){sessionStorage.setItem('developmentActorSession',invitation);history.replaceState(null,'',location.pathname+location.search);}
+const actorToken=sessionStorage.getItem('developmentActorSession');
+const actorHeader=actorToken?{'Authorization':`Bearer ${actorToken}`} : {};
 const button=document.getElementById('start');
 const prepare=document.getElementById('prepare');
 const status=document.getElementById('status');
 const gaps=document.getElementById('gaps');
 if(campaignEnabled){
-  fetch('/api/development-campaign',{cache:'no-store'}).then(response=>response.json())
-    .then(result=>{if(result.started){button.textContent='Resume Development Audit';prepare.hidden=false;}})
+  button.hidden=true;
+  const showCampaignState=(operatorAuthorized=false)=>fetch('/api/development-campaign',{cache:'no-store'})
+    .then(response=>response.json())
+    .then(result=>{
+      if(result.actorSessionRequired&&!operatorAuthorized){
+        status.textContent='Signed calibration approval is verified. Open an operator invitation to resume setup.';
+        return;
+      }
+      button.hidden=false;
+      if(result.started){button.textContent='Resume Development Audit';prepare.hidden=false;}
+    })
     .catch(()=>{});
+  if(actorToken){
+    fetch('/api/development-session',{headers:actorHeader,cache:'no-store'})
+      .then(async response=>{const result=await response.json();if(!response.ok)throw new Error(result.error);return result;})
+      .then(actor=>{
+        if(actor.role==='operator'){
+          showCampaignState(true);
+        }else{
+          status.textContent=`${actor.role} ${actor.actorID} · ${actor.language?.toUpperCase()||'independent verification'} · Guided calibration steps are pending.`;
+        }
+      }).catch(()=>{status.textContent='Actor session expired or invalid. Ask the operator for a new invitation.';});
+  }else{showCampaignState();}
 }
 button.addEventListener('click',async()=>{
   button.disabled=true;status.textContent='Checking selected private development inputs…';gaps.replaceChildren();
   try{
     const response=await fetch(campaignEnabled?'/api/development-start':'/api/development-preflight',{
       method:campaignEnabled?'POST':'GET',
-      headers:campaignEnabled?{'X-Development-Action':actionToken}:{},cache:'no-store'});
+      headers:campaignEnabled?{'X-Development-Action':actionToken,...actorHeader}:{},cache:'no-store'});
     const result=await response.json();
     if(!response.ok)throw new Error(result.error||'Preflight failed');
     status.textContent=result.message;
@@ -266,7 +290,7 @@ prepare.addEventListener('click',async()=>{
   prepare.disabled=true;status.textContent='Checking independent calibration references…';
   try{
     const response=await fetch('/api/development-prepare-calibration',{
-      method:'POST',headers:{'X-Development-Action':actionToken},cache:'no-store'});
+      method:'POST',headers:{'X-Development-Action':actionToken,...actorHeader},cache:'no-store'});
     const result=await response.json();
     if(!response.ok)throw new Error(result.error||'Calibration preparation failed');
     status.textContent=`Prepared ${result.diagnosticCount} frozen tutorial/calibration items. The independent operator must verify signed authorization with the CLI before calibration.`;
@@ -456,6 +480,146 @@ def verify_development_calibration_authorization(private_root: Path, authorizati
             atomic_private_json(path, receipt)
     return {"authorization": "independentlyVerifiedCalibrationOnly",
             "verificationSHA256": receipt["verificationSHA256"]}
+
+
+def _calibration_session_authority(private_root: Path) -> tuple[dict, dict, dict]:
+    """Read the sealed authorization receipt and its frozen campaign binding."""
+    directory = development_campaign_dir(private_root)
+    campaign = development_campaign_status(private_root)
+    if not campaign["started"]:
+        raise ValueError("start the development campaign before issuing actor sessions")
+    receipt_path = directory / "calibration-authorization-verification.json"
+    preparation_path = directory / "calibration-preparation.json"
+    for path in (receipt_path, preparation_path):
+        if path.is_symlink() or not path.is_file() or stat.S_IMODE(path.stat().st_mode) != 0o600:
+            raise ValueError("verified calibration authorization and preparation are required")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    preparation = json.loads(preparation_path.read_text(encoding="utf-8"))
+    if not isinstance(preparation, dict) or preparation.get("schemaVersion") != 1 \
+            or preparation.get("artifactKind") != "developmentCalibrationPreparation" \
+            or preparation.get("preparationSHA256") != digest({
+                key: value for key, value in preparation.items() if key != "preparationSHA256"
+            }):
+        raise ValueError("frozen calibration preparation failed integrity validation")
+    if not isinstance(receipt, dict) or receipt.get("schemaVersion") != 1 \
+            or receipt.get("artifactKind") != "developmentCalibrationAuthorizationVerification" \
+            or receipt.get("verificationSHA256") != digest({
+        key: value for key, value in receipt.items() if key != "verificationSHA256"
+    }) or receipt.get("action") != "humanCalibrationOnly" \
+            or receipt.get("role") != "development" \
+            or receipt.get("campaignSHA256") != campaign["record"]["campaignSHA256"] \
+            or receipt.get("preparationSHA256") != preparation.get("preparationSHA256") \
+            or preparation.get("calibrationAuditDesignSHA256") is None \
+            or receipt.get("assignedLanguages") != ["de", "en"]:
+        raise ValueError("verified calibration authorization does not match this campaign")
+    return campaign["record"], preparation, receipt
+
+
+def issue_development_actor_session(private_root: Path, authorization: Path,
+                                    actor_id: str, role: str, language: str | None,
+                                    *, signature: Path, verifier_key: Path,
+                                    trusted_key_sha256: str,
+                                    lifetime_seconds: int = 900) -> str:
+    """Issue a local, expiring bearer credential to an independently assigned actor."""
+    if not isinstance(lifetime_seconds, int) or not 1 <= lifetime_seconds <= 3600:
+        raise ValueError("actor session lifetime must be between 1 and 3600 seconds")
+    if not development_campaign_status(private_root)["started"]:
+        raise ValueError("start the development campaign before issuing actor sessions")
+    # Full preflight checks the selected source and frozen campaign before issuance.
+    start_development_campaign(private_root)
+    directory = development_campaign_dir(private_root)
+    root = private_root.resolve()
+    with state_transaction(directory):
+        campaign, preparation, receipt = _calibration_session_authority(private_root)
+        selected = private_file(root, authorization, "signed calibration authorization")
+        signed_bytes = selected.read_bytes()
+        signed = json.loads(signed_bytes)
+        if hashlib.sha256(signed_bytes).hexdigest() != receipt["authorizationFileSHA256"] \
+                or selected.read_bytes() != signed_bytes:
+            raise ValueError("signed calibration authorization differs from verified approval")
+        independently_verified = verify_authorization(
+            root, campaign, preparation, authorization, signature,
+            verifier_key, trusted_key_sha256,
+        )
+        if independently_verified != receipt:
+            raise ValueError("signed calibration authorization differs from verified approval")
+        if role == "operator":
+            valid = actor_id == signed.get("operatorID") and language is None
+        elif role == "verifier":
+            valid = actor_id == signed.get("independentVerifierID") and language is None
+        elif role == "reviewer":
+            valid = language in {"en", "de"} and any(
+                assignment.get("actorID") == actor_id and language in assignment.get("languages", [])
+                for assignment in signed.get("calibrationReviewers", [])
+            )
+        else:
+            valid = False
+        if not valid or not isinstance(actor_id, str) or not actor_id.strip():
+            raise ValueError("actor role or language was not assigned by signed authorization")
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        record = {
+            "schemaVersion": 1,
+            "artifactKind": "developmentCalibrationActorSession",
+            "campaignSHA256": campaign["campaignSHA256"],
+            "verificationSHA256": receipt["verificationSHA256"],
+            "sessionSHA256": hashlib.sha256(token.encode("ascii")).hexdigest(),
+            "actorID": actor_id,
+            "role": role,
+            "language": language,
+            "issuedAtEpoch": now,
+            "expiresAtEpoch": now + lifetime_seconds,
+        }
+        record["sessionRecordSHA256"] = digest(record)
+        sessions_path = directory / "actor-sessions.json"
+        if sessions_path.is_symlink() or (sessions_path.exists() and (
+            not sessions_path.is_file() or stat.S_IMODE(sessions_path.stat().st_mode) != 0o600
+        )):
+            raise ValueError("development actor session store is unsafe")
+        sessions = json.loads(sessions_path.read_text(encoding="utf-8")) if sessions_path.exists() else []
+        if not isinstance(sessions, list):
+            raise ValueError("development actor session store is invalid")
+        if any(not isinstance(row, dict) or row.get("sessionRecordSHA256") != digest({
+            key: value for key, value in row.items() if key != "sessionRecordSHA256"
+        }) or not isinstance(row.get("expiresAtEpoch"), int) for row in sessions):
+            raise ValueError("development actor session store failed integrity validation")
+        # Retain only live sessions. No bearer credential is ever persisted.
+        sessions = [row for row in sessions if row["expiresAtEpoch"] > now]
+        sessions.append(record)
+        atomic_private_json(sessions_path, sessions)
+    return token
+
+
+def development_actor_session(private_root: Path, token: str) -> dict | None:
+    if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
+        return None
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        campaign, _, receipt = _calibration_session_authority(private_root)
+        path = directory / "actor-sessions.json"
+        if path.is_symlink() or not path.is_file() \
+                or stat.S_IMODE(path.stat().st_mode) != 0o600:
+            return None
+        sessions = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(sessions, list):
+            raise ValueError("development actor session store is invalid")
+        expected = hashlib.sha256(token.encode("ascii")).hexdigest()
+        now = int(time.time())
+        for row in sessions:
+            if not isinstance(row, dict) or row.get("sessionRecordSHA256") != digest({
+                key: value for key, value in row.items() if key != "sessionRecordSHA256"
+            }):
+                raise ValueError("development actor session store failed integrity validation")
+            if isinstance(row.get("sessionSHA256"), str) \
+                    and secrets.compare_digest(row["sessionSHA256"], expected) \
+                    and row.get("campaignSHA256") == campaign["campaignSHA256"] \
+                    and row.get("verificationSHA256") == receipt["verificationSHA256"] \
+                    and isinstance(row.get("expiresAtEpoch"), int) \
+                    and row["expiresAtEpoch"] > now \
+                    and row.get("artifactKind") == "developmentCalibrationActorSession":
+                return {"actorID": row["actorID"], "role": row["role"],
+                        "language": row["language"], "expiresAtEpoch": row["expiresAtEpoch"]}
+    return None
 
 
 def development_preflight_result(inventory: dict) -> dict:
@@ -1502,9 +1666,26 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def _development_action_allowed(self) -> bool:
         origin = self.headers.get("Origin")
-        return self.headers.get("X-Development-Action") == self.development_action_token \
-            and (not origin or origin == f"http://{self.headers.get('Host')}") \
-            and self.headers.get("Sec-Fetch-Site") in (None, "same-origin", "none")
+        if self.headers.get("X-Development-Action") != self.development_action_token \
+                or (origin and origin != f"http://{self.headers.get('Host')}") \
+                or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            return False
+        receipt_path = development_campaign_dir(self.development_private_root) / "calibration-authorization-verification.json"
+        if not receipt_path.exists() and not receipt_path.is_symlink():
+            return True
+        actor = self._development_actor()
+        return actor is not None and actor["role"] == "operator"
+
+    def _development_actor(self) -> dict | None:
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://{self.headers.get('Host')}":
+            return None
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            return None
+        auth = self.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return None
+        return development_actor_session(self.development_private_root, auth.removeprefix("Bearer "))
 
     def do_GET(self) -> None:  # noqa: N802
         try:
@@ -1527,7 +1708,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     return
                 if parsed.path == "/api/development-campaign" and self.development_campaign_enabled:
                     status = development_campaign_status(self.development_private_root)
-                    self._json(200, {"started": status["started"], "stage": status["stage"]})
+                    receipt = development_campaign_dir(self.development_private_root) / "calibration-authorization-verification.json"
+                    self._json(200, {"started": status["started"], "stage": status["stage"],
+                                     "actorSessionRequired": receipt.exists() or receipt.is_symlink()})
+                    return
+                if parsed.path == "/api/development-session" and self.development_campaign_enabled:
+                    actor = self._development_actor()
+                    self._json(200 if actor else 401, actor or {"error": "actor session expired or unavailable"})
                     return
                 self._json(403, {"error": "development review is awaiting guided authorization"})
                 return
@@ -1662,6 +1849,14 @@ def main() -> int:
     parser.add_argument("--calibration-signature", type=Path)
     parser.add_argument("--calibration-verifier-key", type=Path)
     parser.add_argument("--trusted-calibration-verifier-key-sha256")
+    parser.add_argument("--issue-development-actor-session", action="store_true",
+                        help="issue a short-lived role-bound invitation after signed calibration approval")
+    parser.add_argument("--actor-authorization", type=Path,
+                        help="the exact signed authorization file previously independently verified")
+    parser.add_argument("--actor-id")
+    parser.add_argument("--actor-role", choices=["operator", "verifier", "reviewer"])
+    parser.add_argument("--actor-language", choices=["en", "de"])
+    parser.add_argument("--actor-session-lifetime", type=int, default=900)
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -1691,8 +1886,20 @@ def main() -> int:
                                args.trusted_calibration_verifier_key_sha256)
         if args.verify_development_calibration_authorization and not all(verification_inputs):
             parser.error("signed calibration verification requires authorization, signature, verifier key and trusted verifier key SHA256")
-        if not args.verify_development_calibration_authorization and any(verification_inputs):
-            parser.error("signed calibration inputs require --verify-development-calibration-authorization")
+        if not (args.verify_development_calibration_authorization or args.issue_development_actor_session) \
+                and any(verification_inputs):
+            parser.error("signed calibration inputs require verification or actor session issuance")
+        session_inputs = (args.actor_authorization, args.actor_id, args.actor_role, args.actor_language)
+        if args.issue_development_actor_session:
+            if not all((*session_inputs[:3], args.calibration_signature,
+                        args.calibration_verifier_key,
+                        args.trusted_calibration_verifier_key_sha256)) \
+                    or args.calibration_authorization \
+                    or args.verify_development_calibration_authorization \
+                    or args.development_campaign:
+                parser.error("actor session issuance requires signed authorization, signature, pinned verifier key, actor ID, role and selected development root")
+        elif any(session_inputs) or args.actor_session_lifetime != 900:
+            parser.error("actor session inputs require --issue-development-actor-session")
         if any((args.frame, args.bundle_index, args.design, args.state_dir)) or any((
             args.register_reviewer, args.qualify_reviewer, args.seal_first_pass,
             args.export_human_log, args.export_calibration, args.import_calibration,
@@ -1713,6 +1920,17 @@ def main() -> int:
             )
             print(f"verified signed calibration authorization: {result['verificationSHA256']}")
             return 0
+        if args.issue_development_actor_session:
+            token = issue_development_actor_session(
+                private_root, args.actor_authorization, args.actor_id,
+                args.actor_role, args.actor_language,
+                signature=args.calibration_signature,
+                verifier_key=args.calibration_verifier_key,
+                trusted_key_sha256=args.trusted_calibration_verifier_key_sha256,
+                lifetime_seconds=args.actor_session_lifetime,
+            )
+            print(f"actor invitation fragment: #session={token}")
+            return 0
         with development_server_lease(private_root) if args.development_campaign else nullcontext():
             server = server_type((args.host, args.port), configured_review_handler(
                 private_root=private_root, campaign_enabled=args.development_campaign))
@@ -1729,11 +1947,13 @@ def main() -> int:
         return 0
     if args.development_campaign:
         parser.error("--development-campaign requires --development-preflight-root")
-    if args.verify_development_calibration_authorization or any((
+    if args.verify_development_calibration_authorization or args.issue_development_actor_session or any((
         args.calibration_authorization, args.calibration_signature,
         args.calibration_verifier_key, args.trusted_calibration_verifier_key_sha256,
+        args.actor_authorization, args.actor_id, args.actor_role,
+        args.actor_language, args.actor_session_lifetime != 900,
     )):
-        parser.error("signed calibration authorization requires --development-preflight-root")
+        parser.error("development calibration authorization and actor sessions require --development-preflight-root")
     if not all((args.frame, args.bundle_index, args.design, args.state_dir)):
         parser.error("review requires --frame, --bundle-index, --design and --state-dir")
     frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)

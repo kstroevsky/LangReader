@@ -146,7 +146,9 @@ def test_campaign_start_resume_and_identity_integrity() -> None:
             assert status == 200 and token in html and "__CAMPAIGN_ENABLED__" not in html
             assert "Resume Development Audit" in html
             status, _, raw = request(base, "/api/development-campaign")
-            assert status == 200 and json.loads(raw) == {"started": False, "stage": "setupPreflight"}
+            assert status == 200 and json.loads(raw) == {
+                "started": False, "stage": "setupPreflight", "actorSessionRequired": False,
+            }
 
             for headers in ({}, {"X-Development-Action": "wrong"},
                             {"X-Development-Action": token, "Origin": "https://elsewhere.example"},
@@ -173,7 +175,9 @@ def test_campaign_start_resume_and_identity_integrity() -> None:
             assert status == 200 and json.loads(raw)["started"]
             assert saved.read_bytes() == original
             status, _, raw = request(base, "/api/development-campaign")
-            assert status == 200 and json.loads(raw) == {"started": True, "stage": "setupPreflight"}
+            assert status == 200 and json.loads(raw) == {
+                "started": True, "stage": "setupPreflight", "actorSessionRequired": False,
+            }
             status, _, raw = request(base, "/api/submit", method="POST", headers=headers)
             assert status == 403 and "authorization" in raw
 
