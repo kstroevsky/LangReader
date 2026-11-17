@@ -302,7 +302,20 @@ def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str]) -> 
                     raise ValueError(f"occurrence grapheme boundary invalid for {doc_id}")
                 left = graphemes[max(0, grapheme_indices[start] - 90)]
                 right = graphemes[min(len(graphemes) - 1, grapheme_indices[end] + 90)]
-                expected_context = " ".join(text[left:right].split())
+                # Swift's String.split operates on Character clusters. A space
+                # followed by a combining mark is one whitespace Character.
+                context_words = []
+                word = []
+                for grapheme in regex.findall(r"\X", text[left:right]):
+                    if grapheme[0].isspace():
+                        if word:
+                            context_words.append("".join(word))
+                            word = []
+                    else:
+                        word.append(grapheme)
+                if word:
+                    context_words.append("".join(word))
+                expected_context = " ".join(context_words)
                 if item["context"] != expected_context:
                     raise ValueError(f"occurrence source context mismatch for {doc_id}")
                 if hashlib.sha256(item["context"].encode("utf-8")).hexdigest() != item["contextFingerprint"]:

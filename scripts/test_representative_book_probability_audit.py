@@ -236,7 +236,7 @@ def test_identity_and_frame() -> None:
 
 
 def test_physical_sample_bundle_validation() -> None:
-    text0 = "Start 😀 e\u0301 Straße End"
+    text0 = "Start 😀 e\u0301 Straße End \u0329"
     text1 = "a" * 120 + " Tiger " + "b" * 120
     texts = [text0, text1]
     sampled_hash = hashlib.sha256("\n\x1e\n".join(texts).encode("utf-8")).hexdigest()
