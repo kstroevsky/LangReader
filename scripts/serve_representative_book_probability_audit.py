@@ -8,11 +8,13 @@ import inspect
 import json
 import math
 import os
+import secrets
 import socket
+import stat
 import tempfile
 import time
 import webbrowser
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from functools import wraps
 from http import HTTPStatus
@@ -230,18 +232,27 @@ ul{padding-left:24px}li{margin:8px 0}
 <div id="status" role="status" aria-live="polite">Select Start to check readiness.</div>
 <ul id="gaps"></ul>
 <script>
+const campaignEnabled=__CAMPAIGN_ENABLED__;
+const actionToken='__ACTION_TOKEN__';
 const button=document.getElementById('start');
 const status=document.getElementById('status');
 const gaps=document.getElementById('gaps');
+if(campaignEnabled){
+  fetch('/api/development-campaign',{cache:'no-store'}).then(response=>response.json())
+    .then(result=>{if(result.started)button.textContent='Resume Development Audit';})
+    .catch(()=>{});
+}
 button.addEventListener('click',async()=>{
   button.disabled=true;status.textContent='Checking selected private development inputs…';gaps.replaceChildren();
   try{
-    const response=await fetch('/api/development-preflight',{cache:'no-store'});
+    const response=await fetch(campaignEnabled?'/api/development-start':'/api/development-preflight',{
+      method:campaignEnabled?'POST':'GET',
+      headers:campaignEnabled?{'X-Development-Action':actionToken}:{},cache:'no-store'});
     const result=await response.json();
     if(!response.ok)throw new Error(result.error||'Preflight failed');
     status.textContent=result.message;
     for(const gap of result.gaps){const item=document.createElement('li');item.textContent=gap.action;gaps.append(item);}
-    button.textContent='Check Readiness Again';
+    button.textContent=campaignEnabled?'Resume Development Audit':'Check Readiness Again';
   }catch(error){status.textContent=error.message;}
   finally{button.disabled=false;}
 });
@@ -263,6 +274,72 @@ DEVELOPMENT_GAP_ACTIONS = {
 def development_preflight(private_root: Path) -> dict:
     """Recheck inputs on every request and expose only redacted setup state."""
     inventory = build_inventory(private_root, Path(__file__).resolve().parents[1])
+    return development_preflight_result(inventory)
+
+
+def development_campaign_dir(private_root: Path) -> Path:
+    directory = private_root / ".development-audit-campaign"
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise ValueError("development campaign directory is unsafe")
+    return directory
+
+
+def development_campaign_status(private_root: Path) -> dict:
+    directory = development_campaign_dir(private_root)
+    path = directory / "campaign.json"
+    if path.is_symlink():
+        raise ValueError("development campaign record is unsafe")
+    if not path.exists():
+        return {"started": False, "stage": "setupPreflight"}
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(record, dict) or record.get("schemaVersion") != 1 \
+            or record.get("artifactKind") != "developmentAuditCampaign" \
+            or record.get("role") != "development" \
+            or record.get("stage") != "setupPreflight" \
+            or record.get("campaignSHA256") != digest({
+                key: value for key, value in record.items() if key != "campaignSHA256"
+            }):
+        raise ValueError("development campaign record failed integrity validation")
+    return {"started": True, "stage": record["stage"], "record": record}
+
+
+def start_development_campaign(private_root: Path) -> dict:
+    inventory = build_inventory(private_root, Path(__file__).resolve().parents[1])
+    identity = {
+        "frameSHA256": inventory["frameSHA256"],
+        "auditDesignSHA256": inventory["auditDesignSHA256"],
+        "originalProducerCertificateSHA256": inventory["originalProducerCertificateSHA256"],
+        "selectedPrecisionBindingSHA256": inventory["selectedPrecisionBinding"]["selectedPrecisionBindingSHA256"],
+        "rawInputFileSHA256": inventory["rawInputFileSHA256"],
+        "currentEnvironment": inventory["currentEnvironment"],
+    }
+    directory = development_campaign_dir(private_root)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    if directory.is_symlink() or stat.S_IMODE(directory.stat().st_mode) & 0o077:
+        raise ValueError("development campaign directory must be private")
+    with state_transaction(directory):
+        status = development_campaign_status(private_root)
+        if status["started"]:
+            record = status["record"]
+            if record.get("selectedRoot") != str(private_root.resolve()) \
+                    or record.get("identity") != identity:
+                raise ValueError("development campaign inputs changed; explicit disposition is required")
+        else:
+            record = {
+                "schemaVersion": 1, "artifactKind": "developmentAuditCampaign",
+                "role": "development", "stage": "setupPreflight",
+                "selectedRoot": str(private_root.resolve()),
+                "identity": identity, "createdAtUTC": utc_now(),
+            }
+            record["campaignSHA256"] = digest(record)
+            atomic_private_json(directory / "campaign.json", record)
+    result = development_preflight_result(inventory)
+    result["stage"] = "setupPreflight"
+    result["started"] = True
+    return result
+
+
+def development_preflight_result(inventory: dict) -> dict:
     return {
         "status": inventory["status"],
         "gaps": [{"code": code, "action": DEVELOPMENT_GAP_ACTIONS.get(code, "Resolve the pending development input validation requirement.")}
@@ -271,6 +348,25 @@ def development_preflight(private_root: Path) -> dict:
                     if not inventory["gaps"] else
                     "Development setup needs the following checks before human review."),
     }
+
+
+@contextmanager
+def development_server_lease(private_root: Path):
+    """Keep one active campaign launcher for the selected private root."""
+    path = private_root / ".development-audit-server.lock"
+    if path.is_symlink():
+        raise ValueError("development campaign server lock is unsafe")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        if os.fstat(fd).st_nlink != 1 or not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("development campaign server lock is unsafe")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError("development campaign is already active") from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 def utc_now() -> str:
@@ -1269,6 +1365,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
     design: dict
     state_dir: Path
     development_private_root: Path | None = None
+    development_campaign_enabled = False
+    development_action_token = ""
 
     def _json(self, status: int, value: dict) -> None:
         payload = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -1288,7 +1386,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
             parsed = urlparse(self.path)
             if self.development_private_root is not None:
                 if parsed.path == "/":
-                    payload = DEVELOPMENT_PREFLIGHT_HTML.encode("utf-8")
+                    html = DEVELOPMENT_PREFLIGHT_HTML.replace(
+                        "__CAMPAIGN_ENABLED__", "true" if self.development_campaign_enabled else "false"
+                    ).replace("__ACTION_TOKEN__", self.development_action_token)
+                    payload = html.encode("utf-8")
                     self.send_response(HTTPStatus.OK)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Cache-Control", "no-store")
@@ -1298,6 +1399,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     return
                 if parsed.path == "/api/development-preflight":
                     self._json(200, development_preflight(self.development_private_root))
+                    return
+                if parsed.path == "/api/development-campaign" and self.development_campaign_enabled:
+                    status = development_campaign_status(self.development_private_root)
+                    self._json(200, {"started": status["started"], "stage": status["stage"]})
                     return
                 self._json(403, {"error": "development review is awaiting guided authorization"})
                 return
@@ -1342,6 +1447,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         try:
             if self.development_private_root is not None:
+                if self.path == "/api/development-start" and self.development_campaign_enabled:
+                    origin = self.headers.get("Origin")
+                    if self.headers.get("X-Development-Action") != self.development_action_token \
+                            or (origin and origin != f"http://{self.headers.get('Host')}") \
+                            or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+                        self._json(403, {"error": "development start requires a same-origin operator action"})
+                        return
+                    self._json(200, start_development_campaign(self.development_private_root))
+                    return
                 self._json(403, {"error": "development review is awaiting guided authorization"})
                 return
             value = self._body()
@@ -1367,6 +1481,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._json(200, save_adjudication(self.frame, self.design, self.state_dir, value)); return
             self._json(404, {"error": "not found"})
         except Exception as error:
+            if self.development_private_root is not None:
+                self._json(422, {"error": "Development campaign inputs or state failed validation. Check the private package with the operator inventory tool."})
+                return
             self._json(400, {"error": str(error)})
 
     def log_message(self, format: str, *args) -> None:
@@ -1374,13 +1491,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
 
 def configured_review_handler(*, private_root: Path | None = None,
+                              campaign_enabled: bool = False,
                               frame: dict | None = None, design: dict | None = None,
                               state_dir: Path | None = None) -> type[ReviewHandler]:
     """Bind state to one HTTP server, avoiding cross-server configuration leakage."""
     class ConfiguredReviewHandler(ReviewHandler):
         pass
 
+    if campaign_enabled and private_root is None:
+        raise ValueError("development campaign requires a selected private root")
     ConfiguredReviewHandler.development_private_root = private_root
+    ConfiguredReviewHandler.development_campaign_enabled = campaign_enabled
+    ConfiguredReviewHandler.development_action_token = secrets.token_urlsafe(32) if campaign_enabled else ""
     if private_root is None:
         if frame is None or design is None or state_dir is None:
             raise ValueError("legacy review server requires frame, design and state directory")
@@ -1402,6 +1524,8 @@ def main() -> int:
     parser.add_argument("--state-dir", type=Path)
     parser.add_argument("--development-preflight-root", type=Path,
                         help="private development root for the read-only setup preflight")
+    parser.add_argument("--development-campaign", action="store_true",
+                        help="enable a private setup campaign with Start/Resume")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -1439,18 +1563,22 @@ def main() -> int:
                 or not private_root.resolve().is_dir() \
                 or "confirmatory" in (part.casefold() for part in private_root.resolve().parts):
             parser.error("select an existing private development root")
-        server = server_type((args.host, args.port), configured_review_handler(private_root=private_root))
-        url = f"http://{display_host}:{server.server_port}/"
-        print(f"development audit setup: {url}", flush=True)
-        if not args.no_browser:
-            webbrowser.open_new_tab(url)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
-        finally:
-            server.server_close()
+        with development_server_lease(private_root) if args.development_campaign else nullcontext():
+            server = server_type((args.host, args.port), configured_review_handler(
+                private_root=private_root, campaign_enabled=args.development_campaign))
+            url = f"http://{display_host}:{server.server_port}/"
+            print(f"development audit setup: {url}", flush=True)
+            if not args.no_browser:
+                webbrowser.open_new_tab(url)
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                server.server_close()
         return 0
+    if args.development_campaign:
+        parser.error("--development-campaign requires --development-preflight-root")
     if not all((args.frame, args.bundle_index, args.design, args.state_dir)):
         parser.error("review requires --frame, --bundle-index, --design and --state-dir")
     frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)
