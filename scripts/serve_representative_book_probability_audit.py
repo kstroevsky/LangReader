@@ -2173,6 +2173,77 @@ def review_timer_summary(events: list[dict], design: dict, *, now: float | None 
     )
 
 
+FIRST_PASS_LEASE_SECONDS = 60
+
+
+def _first_pass_assignments(state_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Replay durable assignment events. Return all claims and currently open claims."""
+    claims: dict[str, dict] = {}
+    open_claims: dict[str, dict] = {}
+    for event in read_jsonl(state_dir / "first-pass-assignments.jsonl"):
+        assignment_id = event["assignmentID"]
+        if event["action"] == "claim":
+            claims[assignment_id] = event
+            open_claims[assignment_id] = dict(event)
+        elif event["action"] == "renew" and assignment_id in open_claims:
+            open_claims[assignment_id]["expiresEpochSeconds"] = event["expiresEpochSeconds"]
+        elif event["action"] in {"release", "complete"}:
+            open_claims.pop(assignment_id, None)
+    return claims, open_claims
+
+
+def _pause_reviewer_locked(state_dir: Path, design: dict, reviewer_id: str, now: float,
+                           reason: str) -> None:
+    # Expiry may be discovered after other reviewers have recorded later events.
+    # Evaluate the session at the actual cutoff before inserting its late pause.
+    events = [event for event in read_jsonl(state_dir / "timer-events.jsonl")
+              if event["epochSeconds"] <= now]
+    if reviewer_id in review_timer_summary(events, design, now=now)["activeReviewers"]:
+        append_jsonl(state_dir / "timer-events.jsonl", {
+            "reviewerID": reviewer_id, "action": "pause", "epochSeconds": now,
+            "recordedAtUTC": utc_now(), "reason": reason,
+        })
+
+
+def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) -> dict[str, dict]:
+    """Close abandoned leases at their cutoff, including their active timer intervals."""
+    _, open_claims = _first_pass_assignments(state_dir)
+    accepted = {
+        (row["reviewerID"], row["itemID"], row["frameSHA256"], row["auditDesignSHA256"]): row
+        for row in read_jsonl(state_dir / "submissions.jsonl")
+        if row.get("queue") == "probability" and row.get("pass") == "first"
+    }
+    for assignment_id, claim in list(open_claims.items()):
+        submission = accepted.get((claim["reviewerID"], claim["itemID"],
+                                   claim["frameSHA256"], claim["auditDesignSHA256"]))
+        if submission is not None:
+            # Recovery from a process failure after the submission append and
+            # before the assignment completion append.
+            append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+                "assignmentID": assignment_id, "action": "complete", "epochSeconds": now,
+                "submissionSHA256": digest(submission), "recordedAtUTC": utc_now(),
+                "reason": "acceptedSubmissionReconciled",
+            })
+            open_claims.pop(assignment_id)
+            continue
+        timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design, now=now)
+        expired = claim["expiresEpochSeconds"] <= now
+        stopped = claim["reviewerID"] not in timer["activeReviewers"]
+        if not expired and not stopped and not timer["capReached"]:
+            continue
+        if expired:
+            _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
+                                   claim["expiresEpochSeconds"], "assignmentLeaseExpired")
+        elif timer["capReached"]:
+            _pause_reviewer_locked(state_dir, design, claim["reviewerID"], now, "personTimeCap")
+        append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+            "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
+            "reason": "expired" if expired else "sessionStopped", "recordedAtUTC": utc_now(),
+        })
+        open_claims.pop(assignment_id)
+    return open_claims
+
+
 @serialized_state_change
 def record_timer_event(state_dir: Path, design: dict, reviewer_id: str, action: str,
                        *, epoch_seconds: float | None = None) -> dict:
@@ -2182,9 +2253,17 @@ def record_timer_event(state_dir: Path, design: dict, reviewer_id: str, action: 
     if reviewer_id not in reviewers:
         raise ValueError("reviewer is not registered")
     now = time.time() if epoch_seconds is None else epoch_seconds
+    open_claims = _settle_first_pass_assignments(state_dir, design, now)
     events = read_jsonl(state_dir / "timer-events.jsonl")
     before = review_timer_summary(events, design, now=now)
     active = reviewer_id in before["activeReviewers"]
+    if action == "pause" or (action == "start" and not active):
+        for assignment_id, claim in open_claims.items():
+            if claim["reviewerID"] == reviewer_id:
+                append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+                    "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
+                    "reason": "reviewerSessionChanged", "recordedAtUTC": utc_now(),
+                })
     if (action == "start" and active) or (action == "pause" and not active):
         return before
     if action == "start" and before["personSeconds"] >= design["timeLimitPersonSeconds"]:
@@ -2195,21 +2274,24 @@ def record_timer_event(state_dir: Path, design: dict, reviewer_id: str, action: 
     return summary
 
 
-def _reserve_allows_next(design: dict, completed_unique: int, active_seconds: float) -> bool:
+def _reserve_allows_next(design: dict, completed_unique: int, active_seconds: float,
+                         *, pending_first: int = 0) -> bool:
     budget = design["reviewBudget"]
     forecast = budget.get("forecastSecondsPerJudgment")
     if budget.get("status") != "frozen" or not isinstance(forecast, (int, float)):
         return False
-    after_next = completed_unique + 1
+    after_next = completed_unique + pending_first + 1
     second_count = math.ceil(after_next / 5)
     reserve = second_count * float(forecast) + float(budget.get("adjudicationReserveSeconds") or 0)
-    return active_seconds + float(forecast) + reserve <= design["timeLimitPersonSeconds"]
+    return active_seconds + (pending_first + 1) * float(forecast) + reserve <= design["timeLimitPersonSeconds"]
 
 
 def _reserve_allows_optional_diagnostic(
     design: dict,
     completed_unique: int,
     active_seconds: float,
+    *,
+    pending_first: int = 0,
 ) -> bool:
     """Charge one optional diagnostic without spending the next probability/re-review reserve."""
     budget = design["reviewBudget"]
@@ -2219,10 +2301,10 @@ def _reserve_allows_optional_diagnostic(
             or not isinstance(forecast, (int, float)) \
             or not isinstance(adjudication, (int, float)):
         return False
-    after_next_probability = completed_unique + 1
+    after_next_probability = completed_unique + pending_first + 1
     second_count = math.ceil(after_next_probability / 5)
     required_after_diagnostic = (
-        float(forecast)
+        (pending_first + 1) * float(forecast)
         + second_count * float(forecast)
         + float(adjudication)
     )
@@ -2235,13 +2317,14 @@ def _reserve_allows_optional_diagnostic(
 
 
 def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
-              *, queue: str, review_pass: str) -> tuple[dict | None, str]:
+              *, queue: str, review_pass: str, reserved_first: list[dict] | None = None,
+              now: float | None = None) -> tuple[dict | None, str]:
     reviewers = {row["reviewerID"]: row for row in read_jsonl(state_dir / "reviewers.jsonl")}
     reviewer = reviewers.get(reviewer_id)
     if reviewer is None:
         raise ValueError("register reviewer before starting review")
     submissions = read_jsonl(state_dir / "submissions.jsonl")
-    timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design)
+    timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design, now=now)
     if timer["personSeconds"] >= design["timeLimitPersonSeconds"]:
         return None, "Person-time cap reached; remaining outcomes stay unknown."
     if queue == "diagnostic":
@@ -2268,7 +2351,12 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
                 if row.get("queue", "probability") == "probability"
                 and row["pass"] == "first"
             })
-            if not _reserve_allows_optional_diagnostic(design, first_done, timer["personSeconds"]):
+            pending_first = len(reserved_first) if reserved_first is not None else len(
+                _first_pass_assignments(state_dir)[1]
+            )
+            if not _reserve_allows_optional_diagnostic(
+                design, first_done, timer["personSeconds"], pending_first=pending_first,
+            ):
                 return None, "Diagnostic queue is closed by the frozen probability/re-review time reserve."
         candidates = design["diagnosticIDs"]
     elif queue == "probability":
@@ -2281,7 +2369,9 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
                 if row.get("queue", "probability") == "probability"
                 and row["pass"] == "first"
             })
-            if not _reserve_allows_next(design, first_done, timer["personSeconds"]):
+            pending_first = len(reserved_first or [])
+            if not _reserve_allows_next(design, first_done, timer["personSeconds"],
+                                        pending_first=pending_first):
                 return None, "Probability queue is closed until/following the frozen time-reserve rule."
             candidates = design["reviewOrder"]
         elif review_pass == "second":
@@ -2296,6 +2386,10 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
         raise ValueError("queue must be diagnostic or probability")
     index = item_index(frame)
     for item_id in candidates:
+        if queue == "probability" and review_pass == "first" and any(
+            claim["itemID"] == item_id for claim in reserved_first or []
+        ):
+            continue
         if queue == "diagnostic":
             already_completed = any(
                 row.get("queue") == "diagnostic"
@@ -2339,7 +2433,9 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
     return None, "No eligible remaining item for this reviewer/queue."
 
 
-def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict) -> dict:
+def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict,
+                        *, assigned_item_id: str | None = None,
+                        now: float | None = None) -> dict:
     reviewer_id = value.get("reviewerID")
     item_id = value.get("itemID")
     queue = value.get("queue")
@@ -2380,7 +2476,7 @@ def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict)
         first = next((row for row in prior if row.get("queue", "probability") == "probability" and row["pass"] == "first" and row["itemID"] == item_id), None)
         if first is None or first["reviewerID"] == reviewer_id:
             raise ValueError("second pass requires a genuinely distinct first reviewer")
-    active = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design)
+    active = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design, now=now)
     if reviewer_id not in active["activeReviewers"]:
         raise ValueError("reviewer session is paused; resume it before submitting")
     if active["personSeconds"] >= design["timeLimitPersonSeconds"]:
@@ -2393,16 +2489,17 @@ def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict)
         audit_design_sha256=design["auditDesignSHA256"],
     ):
         raise ValueError("probability review requires a recorded passed calibration for this language")
-    expected, _ = next_item(
-        frame,
-        design,
-        state_dir,
-        reviewer_id,
-        queue=queue,
-        review_pass=review_pass,
-    )
-    if expected is None or expected["itemID"] != item_id:
-        raise ValueError("submission is stale or is not the next frozen review item")
+    if assigned_item_id is not None:
+        if queue != "probability" or review_pass != "first" or item_id != assigned_item_id \
+                or (state_dir / "first-pass-roster-seal.json").exists():
+            raise ValueError("submission is stale or outside its assigned first-pass item")
+    else:
+        expected, _ = next_item(
+            frame, design, state_dir, reviewer_id, queue=queue, review_pass=review_pass,
+            now=now,
+        )
+        if expected is None or expected["itemID"] != item_id:
+            raise ValueError("submission is stale or is not the next frozen review item")
     lemma = str(value.get("lemma") or "").strip()
     pos = str(value.get("pos") or "").strip()
     reason = str(value.get("reason") or "").strip()
@@ -2453,8 +2550,110 @@ def save_submission(frame: dict, design: dict, state_dir: Path, value: dict) -> 
         if not _same_response(prior, value):
             raise ValueError("review submission is immutable and already exists")
         return {"accepted": True, "submissionSHA256": digest(prior), "replayed": True}
+    open_claims = _settle_first_pass_assignments(state_dir, design, time.time())
+    if value.get("queue") == "probability" and value.get("pass") == "first":
+        if open_claims:
+            raise ValueError("first-pass submissions require the assignment path while assignments are active")
     result = validate_submission(frame, design, state_dir, value)
     append_jsonl(state_dir / "submissions.jsonl", result)
+    return {"accepted": True, "submissionSHA256": digest(result), "replayed": False}
+
+
+@serialized_state_change
+def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
+                          *, epoch_seconds: float | None = None) -> dict:
+    """Exclusively assign one first-pass item within the frozen budget."""
+    now = time.time() if epoch_seconds is None else float(epoch_seconds)
+    active = _settle_first_pass_assignments(state_dir, design, now)
+    timer_events = read_jsonl(state_dir / "timer-events.jsonl")
+    timer = review_timer_summary(timer_events, design, now=now)
+    if reviewer_id not in timer["activeReviewers"]:
+        raise ValueError("reviewer session is paused or expired; resume before claiming")
+    for claim in active.values():
+        if claim["reviewerID"] != reviewer_id:
+            continue
+        if claim["frameSHA256"] != frame["frameSHA256"] or \
+                claim["auditDesignSHA256"] != design["auditDesignSHA256"]:
+            raise ValueError("active assignment belongs to a different frozen design")
+        return {
+            "item": blind_item(frame, claim["itemID"]), "assignmentID": claim["assignmentID"],
+            "expiresEpochSeconds": claim["expiresEpochSeconds"], "statusMessage": "Assigned first-pass item resumed.",
+        }
+    item, message = next_item(
+        frame, design, state_dir, reviewer_id, queue="probability", review_pass="first",
+        reserved_first=list(active.values()), now=now,
+    )
+    if item is None:
+        _pause_reviewer_locked(state_dir, design, reviewer_id, now, "noEligibleAssignment")
+        return {"item": None, "assignmentID": None, "statusMessage": message}
+    session_start = max(
+        event["epochSeconds"] for event in timer_events
+        if event["reviewerID"] == reviewer_id and event["action"] == "start"
+    )
+    expires = min(now + FIRST_PASS_LEASE_SECONDS, session_start + design["sessionLimitSeconds"])
+    claim = {
+        "action": "claim", "assignmentID": secrets.token_hex(16),
+        "frameSHA256": frame["frameSHA256"], "auditDesignSHA256": design["auditDesignSHA256"],
+        "reviewerID": reviewer_id, "itemID": item["itemID"],
+        "epochSeconds": now, "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
+    }
+    append_jsonl(state_dir / "first-pass-assignments.jsonl", claim)
+    return {
+        "item": item, "assignmentID": claim["assignmentID"],
+        "expiresEpochSeconds": expires, "statusMessage": message,
+    }
+
+
+@serialized_state_change
+def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
+                                assignment_id: str, *, epoch_seconds: float | None = None) -> dict:
+    now = time.time() if epoch_seconds is None else float(epoch_seconds)
+    active = _settle_first_pass_assignments(state_dir, design, now)
+    claim = active.get(assignment_id)
+    if claim is None or claim["reviewerID"] != reviewer_id or \
+            claim["auditDesignSHA256"] != design["auditDesignSHA256"]:
+        raise ValueError("first-pass assignment is stale or expired")
+    events = read_jsonl(state_dir / "timer-events.jsonl")
+    session_start = max(event["epochSeconds"] for event in events
+                        if event["reviewerID"] == reviewer_id and event["action"] == "start")
+    expires = min(now + FIRST_PASS_LEASE_SECONDS, session_start + design["sessionLimitSeconds"])
+    if expires > claim["expiresEpochSeconds"]:
+        append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+            "action": "renew", "assignmentID": assignment_id, "epochSeconds": now,
+            "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
+        })
+    return {"assignmentID": assignment_id, "expiresEpochSeconds": max(expires, claim["expiresEpochSeconds"])}
+
+
+@serialized_state_change
+def submit_first_pass_assignment(frame: dict, design: dict, state_dir: Path, value: dict,
+                                 assignment_id: str, *, epoch_seconds: float | None = None) -> dict:
+    """Accept only the holder of a live assignment, retaining exact retry acknowledgments."""
+    now = time.time() if epoch_seconds is None else float(epoch_seconds)
+    active = _settle_first_pass_assignments(state_dir, design, now)
+    claims, _ = _first_pass_assignments(state_dir)
+    claim = claims.get(assignment_id)
+    if claim is None or claim["frameSHA256"] != frame["frameSHA256"] or \
+            claim["auditDesignSHA256"] != design["auditDesignSHA256"] or \
+            claim["reviewerID"] != value.get("reviewerID") or claim["itemID"] != value.get("itemID") or \
+            value.get("queue") != "probability" or value.get("pass") != "first":
+        raise ValueError("first-pass submission has no matching assignment")
+    prior = next((row for row in read_jsonl(state_dir / "submissions.jsonl")
+                  if row.get("queue") == "probability" and row.get("pass") == "first"
+                  and row["reviewerID"] == claim["reviewerID"] and row["itemID"] == claim["itemID"]), None)
+    if prior is not None:
+        if not _same_response(prior, value):
+            raise ValueError("review submission is immutable and already exists")
+        return {"accepted": True, "submissionSHA256": digest(prior), "replayed": True}
+    if assignment_id not in active:
+        raise ValueError("first-pass assignment is stale or expired")
+    result = validate_submission(frame, design, state_dir, value,
+                                 assigned_item_id=claim["itemID"], now=now)
+    append_jsonl(state_dir / "submissions.jsonl", result)
+    append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+        "action": "complete", "assignmentID": assignment_id, "epochSeconds": now,
+        "submissionSHA256": digest(result), "recordedAtUTC": utc_now(),
+    })
     return {"accepted": True, "submissionSHA256": digest(result), "replayed": False}
 
 
@@ -2667,6 +2866,8 @@ def save_adjudication(frame: dict, design: dict, state_dir: Path, value: dict) -
 
 @serialized_state_change
 def seal_first_pass(design: dict, state_dir: Path) -> dict:
+    if _settle_first_pass_assignments(state_dir, design, time.time()):
+        raise ValueError("first-pass roster has active assignments")
     submissions = read_jsonl(state_dir / "submissions.jsonl")
     ids = sorted({
         row["itemID"]

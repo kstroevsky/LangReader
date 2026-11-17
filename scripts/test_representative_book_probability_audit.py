@@ -87,9 +87,11 @@ from run_representative_book_checkpoint_exports import (
     validate_probability_audit_execution_certificate,
 )
 from serve_representative_book_probability_audit import (
+    _first_pass_assignments,
     _reserve_allows_optional_diagnostic,
     append_jsonl,
     blind_item,
+    claim_first_pass_item,
     export_calibration_evidence,
     export_human_label_log,
     import_calibration_evidence,
@@ -98,11 +100,14 @@ from serve_representative_book_probability_audit import (
     record_reviewer_qualification,
     record_timer_event,
     register_reviewer,
+    renew_first_pass_assignment,
     review_progress,
     save_adjudication,
     save_submission,
     seal_first_pass,
+    submit_first_pass_assignment,
     timer_summary,
+    review_timer_summary,
     validate_adjudication,
     validate_submission,
 )
@@ -2251,6 +2256,172 @@ def test_concurrent_review_state_transactions() -> None:
         assert save_submission(frame, design, state, response)["replayed"]
 
 
+def test_first_pass_assignment_reserve_and_recovery() -> None:
+    frame = make_frame()
+    diagnostic_id = next(
+        item["itemID"] for doc in frame["documents"] if doc["language"] == "en"
+        for item in doc["occurrences"]
+    )
+    design = make_design(
+        frame, seed="assignment-budget", quotas={"en": 20, "de": 20},
+        diagnostic_ids=[diagnostic_id],
+        forecast_seconds_per_judgment=1800, adjudication_reserve_seconds=0,
+    )
+    assert len(design["reviewOrder"]) >= 6
+
+    def response(reviewer_id: str, item_id: str) -> dict:
+        return {
+            "reviewerID": reviewer_id, "queue": "probability", "pass": "first",
+            "itemID": item_id, "action": "approve", "lemma": "word", "pos": "noun",
+        }
+
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ), patch("serve_representative_book_probability_audit.time.time", return_value=1000):
+        state = Path(raw)
+        for reviewer_id in ("r1", "r2"):
+            register_reviewer(state, reviewer_id, ["en", "de"], True)
+            record_timer_event(state, design, reviewer_id, "start", epoch_seconds=1000)
+
+        for item_id in design["reviewOrder"][:4]:
+            assert save_submission(frame, design, state, response("r1", item_id))["accepted"]
+
+        optional, _ = next_item(frame, design, state, "r1", queue="diagnostic", review_pass="first", now=1000)
+        assert optional is not None and optional["itemID"] == diagnostic_id
+
+        # Four completed first passes leave reserve for a fifth, but two
+        # concurrent claims cannot jointly admit the fifth and sixth.
+        barrier = threading.Barrier(2)
+
+        def compete(reviewer_id: str) -> dict:
+            barrier.wait(timeout=10)
+            return claim_first_pass_item(frame, design, state, reviewer_id, epoch_seconds=1001)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            candidates = list(executor.map(compete, ("r1", "r2")))
+        assert sum(result["item"] is not None for result in candidates) == 1
+        assert len([event for event in read_jsonl(state / "first-pass-assignments.jsonl")
+                    if event["action"] == "claim"]) == 1
+        winner = "r1" if candidates[0]["item"] else "r2"
+        assigned = candidates[0] if candidates[0]["item"] else candidates[1]
+        assert assigned["item"]["itemID"] == design["reviewOrder"][4]
+
+        # The pending fifth judgment and upcoming sixth both require reserve.
+        # Diagnostic work cannot spend either reservation while this claim lives.
+        diagnostic, message = next_item(
+            frame, design, state, winner, queue="diagnostic", review_pass="first", now=1001,
+        )
+        assert diagnostic is None and "reserve" in message
+        expect_error(
+            lambda: save_submission(frame, design, state, {
+                "reviewerID": winner, "queue": "diagnostic", "pass": "first",
+                "itemID": diagnostic_id, "action": "approve", "lemma": "word", "pos": "noun",
+            }), "stale",
+        )
+        expect_error(
+            lambda: save_submission(frame, design, state, response("r1", design["reviewOrder"][5])),
+            "assignment path",
+        )
+
+        # A second tab recovers exactly the same assignment without reserving
+        # another item or creating another independent-review judgment.
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            duplicates = list(executor.map(
+                lambda _: claim_first_pass_item(frame, design, state, winner, epoch_seconds=1002),
+                range(2),
+            ))
+        assert all(row["assignmentID"] == assigned["assignmentID"] for row in duplicates)
+        assert len(_first_pass_assignments(state)[1]) == 1
+
+        item_id = assigned["item"]["itemID"]
+        value = response(winner, item_id)
+        accepted = submit_first_pass_assignment(
+            frame, design, state, value, assigned["assignmentID"], epoch_seconds=1003,
+        )
+        assert accepted["accepted"] and not accepted["replayed"]
+        retry = submit_first_pass_assignment(
+            frame, design, state, value, assigned["assignmentID"], epoch_seconds=1004,
+        )
+        assert retry["submissionSHA256"] == accepted["submissionSHA256"] and retry["replayed"]
+        assert len(_first_pass_assignments(state)[1]) == 0
+
+        loser = "r2" if winner == "r1" else "r1"
+        record_timer_event(state, design, loser, "start", epoch_seconds=1005)
+        later = claim_first_pass_item(frame, design, state, loser, epoch_seconds=1006)
+        assert later["item"] is None and "reserve" in later["statusMessage"]
+        assert len([row for row in read_jsonl(state / "submissions.jsonl")
+                    if row["queue"] == "probability"]) == 5
+
+    # Expired claims settle exactly at the lease boundary. Later events from
+    # another reviewer must not hide an earlier reviewer's missing pause.
+    short_design = make_design(
+        frame, seed="assignment-expiry", quotas={"en": 8, "de": 8},
+        forecast_seconds_per_judgment=1, adjudication_reserve_seconds=0,
+    )
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+        register_reviewer(state, "r2", ["en", "de"], True)
+        record_timer_event(state, short_design, "r1", "start", epoch_seconds=1000)
+        lease = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1000)
+        assert lease["expiresEpochSeconds"] == 1060
+        renewed = renew_first_pass_assignment(
+            state, short_design, "r1", lease["assignmentID"], epoch_seconds=1030,
+        )
+        assert renewed["expiresEpochSeconds"] == 1090
+        append_jsonl(state / "timer-events.jsonl", {
+            "reviewerID": "r2", "action": "start", "epochSeconds": 1100,
+        })
+        expect_error(
+            lambda: submit_first_pass_assignment(
+                frame, short_design, state, response("r1", lease["item"]["itemID"]),
+                lease["assignmentID"], epoch_seconds=1101,
+            ), "stale or expired",
+        )
+        events = read_jsonl(state / "timer-events.jsonl")
+        assert any(event["action"] == "pause" and event["reviewerID"] == "r1"
+                   and event["epochSeconds"] == 1090 for event in events)
+        summary = review_timer_summary(events, short_design, now=1101)
+        assert summary["byReviewer"]["r1"] == 90
+        assert summary["byReviewer"]["r2"] == 1
+        assert not _first_pass_assignments(state)[1]
+        record_timer_event(state, short_design, "r1", "start", epoch_seconds=1101)
+        replacement = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1101)
+        assert replacement["item"]["itemID"] == lease["item"]["itemID"]
+        assert replacement["assignmentID"] != lease["assignmentID"]
+        record_timer_event(state, short_design, "r1", "pause", epoch_seconds=1102)
+        expect_error(
+            lambda: submit_first_pass_assignment(
+                frame, short_design, state, response("r1", replacement["item"]["itemID"]),
+                replacement["assignmentID"], epoch_seconds=1103,
+            ), "stale or expired",
+        )
+
+    # A crash after the response append but before the assignment completion
+    # event must preserve the answer and unblock subsequent assignment claims.
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+        record_timer_event(state, short_design, "r1", "start", epoch_seconds=1000)
+        lease = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1000)
+        response_value = response("r1", lease["item"]["itemID"])
+        from serve_representative_book_probability_audit import validate_submission as validate_assigned
+        stored = validate_assigned(frame, short_design, state, response_value,
+                                   assigned_item_id=lease["item"]["itemID"], now=1001)
+        append_jsonl(state / "submissions.jsonl", stored)
+        recovered = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1002)
+        assert recovered["item"] is not None and recovered["item"]["itemID"] != lease["item"]["itemID"]
+        assert not any(row["assignmentID"] == lease["assignmentID"]
+                       for row in _first_pass_assignments(state)[1].values())
+        assert submit_first_pass_assignment(
+            frame, short_design, state, response_value, lease["assignmentID"], epoch_seconds=1003,
+        )["replayed"]
+
+
 def test_diagnostic_judgment_ceiling_and_cli() -> None:
     frame = make_frame()
     diagnostic_id = next(
@@ -3115,6 +3286,7 @@ def main() -> int:
     test_scheduled_output_integrity()
     test_synthetic_binary_proxy_end_to_end()
     test_concurrent_review_state_transactions()
+    test_first_pass_assignment_reserve_and_recovery()
     test_diagnostic_judgment_ceiling_and_cli()
     test_review_progress()
     test_calibration_transition_and_integrity()
