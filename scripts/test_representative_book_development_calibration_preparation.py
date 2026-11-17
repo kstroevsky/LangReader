@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import stat
 import tempfile
@@ -12,7 +13,7 @@ from unittest.mock import patch
 import serve_representative_book_probability_audit as server
 from build_representative_book_probability_audit import make_design, validate_design
 from prepare_representative_book_development_calibration import prepare_package
-from representative_book_probability_audit_contract import sha
+from representative_book_probability_audit_contract import digest, identity, sha, validate_frame_source_bundles
 from test_representative_book_development_audit_inventory import build, fixture, write_json
 from test_representative_book_development_audit_preflight import request, running
 from test_representative_book_probability_audit import make_frame
@@ -22,6 +23,32 @@ def setup(root: Path) -> tuple[dict, dict, dict]:
     data = fixture(root)
     selected = build(root, data)
     frame = make_frame()
+    bundles = {}
+    for doc in frame["documents"]:
+        text = "😀  word0\tword0 e\u0301"
+        context = "😀 word0 word0 e\u0301"
+        doc["sampledTextSHA256"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        for ordinal, occurrence in enumerate(doc["occurrences"]):
+            position = text.index("word0") if ordinal == 0 else text.rindex("word0")
+            occurrence.update({
+                "surface": "word0", "utf16Location": len(text[:position].encode("utf-16-le")) // 2,
+                "utf16Length": 5, "context": context,
+                "contextFingerprint": hashlib.sha256(context.encode("utf-8")).hexdigest(),
+            })
+            occurrence["itemID"] = identity(occurrence, doc)
+        bundle = {
+            "schemaVersion": 2, "containsExtractedProse": True,
+            "sampledTexts": [text],
+            "languageCode": doc["language"], "documentFormat": doc["sourceFormat"],
+        }
+        bundle.update({key: doc[key] for key in (
+            "sourceSHA256", "sampledTextSHA256", "dataRole", "panel",
+            "candidateSelectionPolicyVersion", "sourceUnitCount", "sampledUnitNumbers",
+        )})
+        bundles[doc["documentID"]] = str(write_json(root / f"{doc['documentID']}-bundle.json", bundle))
+    write_json(root / "bundle-index.json", bundles)
+    frame["frameSHA256"] = digest({key: value for key, value in frame.items() if key != "frameSHA256"})
+    validate_frame_source_bundles(frame, bundles)
     original = make_design(frame, seed="synthetic-calibration", quotas={"en": 1, "de": 1})
     write_json(root / "source-frame.json", frame)
     write_json(root / "audit-design.json", original)

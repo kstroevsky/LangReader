@@ -228,6 +228,10 @@ button{font:inherit;padding:12px 20px;cursor:pointer;border:0;border-radius:8px;
 button:disabled{opacity:.6;cursor:wait}button:focus-visible{outline:3px solid #d3a300;outline-offset:3px}
 #status{margin:24px 0;padding:16px;background:#f3f5f8;border-radius:8px;white-space:pre-wrap}
 ul{padding-left:24px}li{margin:8px 0}
+#calibration{margin-top:24px}#calibration label{display:block;margin:12px 0}
+#calibration input,#calibration select{font:inherit;padding:8px}#calibration input[type=checkbox]{margin-right:8px}
+#calibration button{margin:8px 8px 8px 0}#calibration-context{white-space:pre-wrap;padding:16px;background:#f3f5f8}
+#calibration-context mark{background:#ffe28a}#calibration-surface{font-size:24px;font-weight:bold}
 </style></head><body>
 <h1>Development audit</h1>
 <p>Check the selected development inputs and the remaining setup requirements.</p>
@@ -235,6 +239,33 @@ ul{padding-left:24px}li{margin:8px 0}
 <button id="prepare" hidden>Prepare Calibration Package</button>
 <div id="status" role="status" aria-live="polite">Select Start to check readiness.</div>
 <ul id="gaps"></ul>
+<section id="calibration" hidden>
+  <h2>Guided calibration</h2>
+  <p>Work independently. Read the target word in its context, then provide its lemma and coarse part of speech without machine suggestions. Do not share private text or review answers. Your judgments are saved when you submit.</p>
+  <p>Coarse POS options include noun, verb, adjective, adverb, pronoun, determiner, preposition, conjunction, interjection, particle, and other. Use the word's grammatical function in context. Select Cannot judge when unsure and give a reason.</p>
+  <p>During an exercise, use Option/Alt+Enter to approve, Option/Alt+I for invalid, Option/Alt+J for cannot judge, or Escape to pause.</p>
+  <div id="calibration-registration" hidden>
+    <label><input type="checkbox" id="calibration-ontology">I have read the coarse POS guidance.</label>
+    <label><input type="checkbox" id="calibration-privacy">I understand the private review instructions and will work independently.</label>
+    <label><input type="checkbox" id="calibration-proficiency">I can independently judge words and grammar in <span id="calibration-language"></span>.</label>
+    <button id="calibration-register">Register and continue</button>
+  </div>
+  <p id="calibration-progress" role="status" aria-live="polite"></p>
+  <button id="calibration-resume" hidden>Start / Resume calibration</button>
+  <button id="calibration-pause" hidden>Pause calibration</button>
+  <button id="calibration-retry" hidden>Retry calibration status</button>
+  <div id="calibration-task" hidden>
+    <p id="calibration-step"></p>
+    <div id="calibration-surface"></div>
+    <div id="calibration-context"></div>
+    <label>Lemma / base form <input id="calibration-lemma" autocomplete="off"></label>
+    <label>Coarse POS <select id="calibration-pos"></select></label>
+    <label>Reason (required for invalid / cannot judge) <input id="calibration-reason" autocomplete="off"></label>
+    <button data-calibration-action="approve">Approve lemma and POS</button>
+    <button data-calibration-action="invalid">Invalid source or token</button>
+    <button data-calibration-action="cannotJudge">Cannot judge</button>
+  </div>
+</section>
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
 const actionToken='__ACTION_TOKEN__';
@@ -246,6 +277,131 @@ const button=document.getElementById('start');
 const prepare=document.getElementById('prepare');
 const status=document.getElementById('status');
 const gaps=document.getElementById('gaps');
+const calibration=document.getElementById('calibration');
+const element=id=>document.getElementById(id);
+let calibrationItem=null;
+let calibrationBusy=false;
+let calibrationLanguage=null;
+async function calibrationAPI(path,body){
+  const response=await fetch(path,{method:body?'POST':'GET',headers:{...actorHeader,'Content-Type':'application/json'},
+    body:body?JSON.stringify(body):undefined,cache:'no-store'});
+  const result=await response.json();
+  if(!response.ok)throw new Error(result.error||'Calibration request failed');
+  return result;
+}
+function highlightCalibration(context,surface,location,length){
+  const target=element('calibration-context');
+  target.replaceChildren();
+  if(!surface||!Number.isSafeInteger(location)||!Number.isSafeInteger(length)||
+     location<0||length<=0||location+length>context.length||
+     context.slice(location,location+length)!==surface){
+    target.textContent=context;return;
+  }
+  const mark=document.createElement('mark');mark.textContent=surface;
+  target.append(document.createTextNode(context.slice(0,location)),mark,
+    document.createTextNode(context.slice(location+length)));
+}
+async function loadCalibration(){
+  const state=await calibrationAPI('/api/development-calibration/next');
+  calibrationItem=state.item;
+  element('calibration-retry').hidden=true;
+  element('calibration-registration').hidden=state.stage!=='registration';
+  element('calibration-resume').hidden=state.stage!=='paused';
+  element('calibration-pause').hidden=state.stage!=='exercise';
+  element('calibration-task').hidden=state.stage!=='exercise';
+  const messages={registration:'Acknowledge the instructions to begin.',
+    paused:'Calibration is paused. Select Resume when ready.',
+    awaitingQualification:'Exercises complete. Wait for independent qualification verification.',
+    blocked:state.statusMessage||'The shared calibration budget has reached its limit.'};
+  element('calibration-progress').textContent=`${state.completed||0} / ${state.total||3} complete. ${messages[state.stage]||'Review the next blind item.'}`;
+  if(state.stage==='exercise'){
+    element('calibration-step').textContent=`${state.step==='tutorial'?'Tutorial':'Scored calibration'} · Item ${state.completed+1} of ${state.total}`;
+    element('calibration-surface').textContent=state.item.surface;
+    highlightCalibration(state.item.context,state.item.surface,
+      state.item.contextUtf16Location,state.item.contextUtf16Length);
+    element('calibration-pos').replaceChildren(new Option('Select…',''),
+      ...state.allowedPOS.map(pos=>new Option(pos,pos)));
+    element('calibration-lemma').value='';element('calibration-reason').value='';
+    element('calibration-lemma').focus();
+  }
+}
+async function calibrationAction(path,body){
+  if(calibrationBusy)return;
+  calibrationBusy=true;
+  try{await calibrationAPI(path,body);await loadCalibration();}
+  catch(error){await calibrationFailure(error);}
+  finally{calibrationBusy=false;}
+}
+async function calibrationFailure(error){
+  if(actorToken){
+    try{await calibrationAPI('/api/development-calibration/timer',{action:'pause'});}catch(_error){}
+  }
+  calibrationItem=null;
+  element('calibration-task').hidden=true;
+  element('calibration-pause').hidden=true;
+  element('calibration-resume').hidden=true;
+  element('calibration-retry').hidden=false;
+  element('calibration-progress').textContent=error.message;
+}
+element('calibration-retry').addEventListener('click',async()=>{
+  if(calibrationBusy)return;
+  calibrationBusy=true;
+  try{await loadCalibration();}
+  catch(error){await calibrationFailure(error);}
+  finally{calibrationBusy=false;}
+});
+element('calibration-register').addEventListener('click',()=>calibrationAction(
+  '/api/development-calibration/register',{
+    ontologyAcknowledged:element('calibration-ontology').checked,
+    privacyAcknowledged:element('calibration-privacy').checked,
+    languageProficiencyDeclared:element('calibration-proficiency').checked,
+    proficiencyLanguage:calibrationLanguage}));
+element('calibration-resume').addEventListener('click',()=>calibrationAction(
+  '/api/development-calibration/timer',{action:'start'}));
+element('calibration-pause').addEventListener('click',()=>calibrationAction(
+  '/api/development-calibration/timer',{action:'pause'}));
+document.querySelectorAll('[data-calibration-action]').forEach(button=>button.addEventListener('click',()=>{
+  if(!calibrationItem)return;
+  const action=button.dataset.calibrationAction;
+  const lemma=element('calibration-lemma').value.trim();
+  const pos=element('calibration-pos').value;
+  const reason=element('calibration-reason').value.trim();
+  if(action==='approve'&&(!lemma||!pos)){
+    element('calibration-progress').textContent='Provide a lemma and coarse POS.';return;
+  }
+  if(action!=='approve'&&!reason){
+    element('calibration-progress').textContent='Provide a reason for this decision.';return;
+  }
+  calibrationAction('/api/development-calibration/submit',{
+    itemID:calibrationItem.itemID,action,lemma,pos,reason});
+}));
+document.addEventListener('keydown',event=>{
+  if(calibration.hidden||!calibrationItem||calibrationBusy||event.isComposing)return;
+  if(event.key==='Escape'){
+    event.preventDefault();element('calibration-pause').click();return;
+  }
+  if(event.altKey&&!event.ctrlKey&&!event.metaKey){
+    const action=['Enter','NumpadEnter'].includes(event.code)?'approve':
+      event.code==='KeyI'?'invalid':
+      event.code==='KeyJ'?'cannotJudge':null;
+    if(action){
+      event.preventDefault();
+      document.querySelector(`[data-calibration-action="${action}"]`).click();
+    }
+  }
+});
+function pauseCalibrationOnExit(){
+  if(actorToken&&!calibration.hidden){
+    fetch('/api/development-calibration/timer',{method:'POST',keepalive:true,
+      headers:{...actorHeader,'Content-Type':'application/json'},body:JSON.stringify({action:'pause'})}).catch(()=>{});
+    calibrationItem=null;
+  }
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)pauseCalibrationOnExit();
+  else if(!calibration.hidden)loadCalibration().catch(calibrationFailure);
+});
+window.addEventListener('pagehide',pauseCalibrationOnExit);
 if(campaignEnabled){
   button.hidden=true;
   const showCampaignState=(operatorAuthorized=false)=>fetch('/api/development-campaign',{cache:'no-store'})
@@ -265,8 +421,14 @@ if(campaignEnabled){
       .then(actor=>{
         if(actor.role==='operator'){
           showCampaignState(true);
+        }else if(actor.role==='reviewer'){
+          calibrationLanguage=actor.language;
+          element('calibration-language').textContent=actor.language==='en'?'English':'German';
+          calibration.hidden=false;
+          status.textContent=`Reviewer ${actor.actorID} · ${actor.language.toUpperCase()} · Calibration only`;
+          loadCalibration().catch(calibrationFailure);
         }else{
-          status.textContent=`${actor.role} ${actor.actorID} · ${actor.language?.toUpperCase()||'independent verification'} · Guided calibration steps are pending.`;
+          status.textContent=`${actor.role} ${actor.actorID} · Independent qualification verification is pending.`;
         }
       }).catch(()=>{status.textContent='Actor session expired or invalid. Ask the operator for a new invitation.';});
   }else{showCampaignState();}
@@ -622,6 +784,176 @@ def development_actor_session(private_root: Path, token: str) -> dict | None:
     return None
 
 
+def development_calibration_snapshot(private_root: Path) -> tuple[dict, dict, dict]:
+    """Revalidate the independently authorized source and frozen diagnostic design."""
+    campaign, preparation, _ = _calibration_session_authority(private_root)
+    root = private_root.resolve()
+    directory = development_campaign_dir(private_root)
+    frame_path = private_file(root, root / "source-frame.json", "source frame")
+    original_path = private_file(root, root / "audit-design.json", "original audit design")
+    reference_path = private_file(root, root / "independent-diagnostic-reference.json",
+                                  "independent diagnostic reference")
+    prepared_path = directory / "calibration-design.json"
+    if prepared_path.is_symlink() or not prepared_path.is_file() \
+            or stat.S_IMODE(prepared_path.stat().st_mode) != 0o600:
+        raise ValueError("frozen calibration design is missing or unsafe")
+    reference_bytes = reference_path.read_bytes()
+    frame = json.loads(frame_path.read_text(encoding="utf-8"))
+    original = json.loads(original_path.read_text(encoding="utf-8"))
+    prepared, receipt = prepare_package(
+        frame, original, json.loads(reference_bytes), root,
+        hashlib.sha256(reference_bytes).hexdigest(),
+    )
+    if receipt != preparation or prepared != json.loads(prepared_path.read_text(encoding="utf-8")) \
+            or frame["frameSHA256"] != campaign["identity"]["frameSHA256"] \
+            or original["auditDesignSHA256"] != campaign["identity"]["auditDesignSHA256"]:
+        raise ValueError("development calibration source or authorization binding changed")
+    return frame, prepared, preparation
+
+
+def guided_reviewer_registration(state_dir: Path, reviewer_id: str, language: str) -> dict | None:
+    """Check the entire guided registration store before a reviewer transition."""
+    registered = set()
+    selected = None
+    for row in read_jsonl(state_dir / "reviewers.jsonl"):
+        if not isinstance(row, dict) or not isinstance(row.get("reviewerID"), str) \
+                or not row["reviewerID"].strip():
+            raise ValueError("guided reviewer registration store is malformed")
+        if row["reviewerID"] in registered:
+            raise ValueError("duplicate guided reviewer registration")
+        registered.add(row["reviewerID"])
+        declared = row.get("proficiencyLanguage")
+        if declared not in {"en", "de"} or row.get("languages") != [declared] \
+                or row.get("ontologyAcknowledged") is not True \
+                or row.get("privacyAcknowledged") is not True \
+                or row.get("languageProficiencyDeclared") is not True \
+                or not isinstance(row.get("registeredAtUTC"), str) \
+                or not row["registeredAtUTC"].strip():
+            raise ValueError("guided reviewer registration store has invalid declarations")
+        if row["reviewerID"] == reviewer_id:
+            if declared != language:
+                raise ValueError("guided reviewer registration differs from signed language or declarations")
+            selected = row
+    return selected
+
+
+def guided_context_ranges(private_root: Path, frame: dict) -> dict[str, tuple[int, int]]:
+    """Verify private sample bundles and bind normalized context spans to physical IDs."""
+    root = private_root.resolve()
+    index_path = private_file(root, root / "bundle-index.json", "source bundle index")
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    if not isinstance(index, dict):
+        raise ValueError("source bundle index is malformed")
+    eligible = {doc["documentID"] for doc in frame["documents"]
+                if doc["disposition"] == "eligible"}
+    if set(index) != eligible:
+        raise ValueError("source bundle index differs from eligible development documents")
+    paths = {doc_id: str(private_file(root, Path(path), f"bundle {doc_id}"))
+             for doc_id, path in index.items() if isinstance(doc_id, str) and isinstance(path, str)}
+    if len(paths) != len(index):
+        raise ValueError("source bundle index is malformed")
+    ranges: dict[str, tuple[int, int]] = {}
+    validate_frame_source_bundles(frame, paths, context_ranges=ranges)
+    return ranges
+
+
+def development_calibration_next(private_root: Path, actor: dict) -> dict:
+    """Serve a single actor's blind diagnostic progress without private answer keys."""
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        frame, design, preparation = development_calibration_snapshot(private_root)
+        if actor["role"] != "reviewer":
+            return {"stage": "independentVerificationPending" if actor["role"] == "verifier"
+                    else "calibrationInProgress", "item": None}
+        reviewer_id, language = actor["actorID"], actor["language"]
+        chosen = preparation["diagnostics"][language]
+        ids = [chosen["tutorial"], *chosen["calibration"]]
+        if guided_reviewer_registration(directory, reviewer_id, language) is None:
+            return {"stage": "registration", "item": None, "completed": 0, "total": len(ids)}
+        completed = {
+            row["itemID"] for row in read_jsonl(directory / "submissions.jsonl")
+            if row.get("reviewerID") == reviewer_id and row.get("queue") == "diagnostic"
+            and row.get("pass") == "first"
+        }
+        if not completed <= set(ids):
+            raise ValueError("reviewer completed an unassigned diagnostic item")
+        progress = {"completed": len(completed), "total": len(ids)}
+        if len(completed) == len(ids):
+            return {"stage": "awaitingQualification", "item": None, **progress}
+        item, message = next_item(frame, design, directory, reviewer_id,
+                                  queue="diagnostic", review_pass="first")
+        if item is None:
+            return {"stage": "blocked", "item": None, "statusMessage": message, **progress}
+        timer = review_timer_summary(read_jsonl(directory / "timer-events.jsonl"), design)
+        if reviewer_id not in timer["activeReviewers"]:
+            return {"stage": "paused", "item": None, **progress}
+        location, length = guided_context_ranges(private_root, frame)[item["itemID"]]
+        item = {**item, "contextUtf16Location": location, "contextUtf16Length": length}
+        return {"stage": "exercise", "item": item, "step": "tutorial" if item["itemID"] == ids[0]
+                else "scoredCalibration", "allowedPOS": sorted(VALID_POS), **progress}
+
+
+def development_calibration_mutation(private_root: Path, actor: dict,
+                                     operation: str, body: dict) -> dict:
+    """Apply reviewer-only calibration operations under the shared state lock."""
+    if actor["role"] != "reviewer" or actor["language"] not in {"en", "de"}:
+        raise PermissionError("calibration exercise requires an assigned reviewer session")
+    if not isinstance(body, dict):
+        raise ValueError("calibration action requires an object")
+    allowed = {
+        "register": {"ontologyAcknowledged", "privacyAcknowledged",
+                     "languageProficiencyDeclared", "proficiencyLanguage"},
+        "timer": {"action"},
+        "submit": {"itemID", "action", "lemma", "pos", "reason"},
+    }[operation]
+    if set(body) - allowed:
+        raise ValueError("calibration action includes unassigned fields")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        frame, design, preparation = development_calibration_snapshot(private_root)
+        reviewer_id, language = actor["actorID"], actor["language"]
+        if operation == "register":
+            if body.get("privacyAcknowledged") is not True \
+                    or body.get("languageProficiencyDeclared") is not True \
+                    or body.get("proficiencyLanguage") != language:
+                raise ValueError("reviewer must declare privacy and signed-language proficiency")
+            guided_reviewer_registration(directory, reviewer_id, language)
+            result = register_reviewer.__wrapped__(directory, reviewer_id, [language],
+                                                   body.get("ontologyAcknowledged"),
+                                                   privacy_acknowledged=True,
+                                                   proficiency_language=language)
+            return {"registered": True, "reviewerID": result["reviewerID"]}
+        chosen = preparation["diagnostics"][language]
+        ids = [chosen["tutorial"], *chosen["calibration"]]
+        if guided_reviewer_registration(directory, reviewer_id, language) is None:
+            raise ValueError("register before starting calibration")
+        if operation == "timer":
+            action = body.get("action")
+            if action == "start":
+                item, message = next_item(frame, design, directory, reviewer_id,
+                                          queue="diagnostic", review_pass="first")
+                if item is None or item["itemID"] not in ids:
+                    raise ValueError(f"calibration is unavailable: {message}")
+                guided_context_ranges(private_root, frame)[item["itemID"]]
+            result = record_timer_event.__wrapped__(directory, design, reviewer_id, action)
+            return {"active": reviewer_id in result["activeReviewers"],
+                    "personSeconds": result["personSeconds"], "capReached": result["capReached"]}
+        if body.get("itemID") not in ids:
+            raise ValueError("diagnostic item is outside the assigned calibration")
+        guided_context_ranges(private_root, frame)[body["itemID"]]
+        submitted = {"reviewerID": reviewer_id, "queue": "diagnostic", "pass": "first",
+                     **body}
+        result = save_submission.__wrapped__(frame, design, directory, submitted)
+        completed = {
+            row["itemID"] for row in read_jsonl(directory / "submissions.jsonl")
+            if row.get("reviewerID") == reviewer_id and row.get("queue") == "diagnostic"
+            and row.get("pass") == "first"
+        }
+        if set(ids) <= completed:
+            record_timer_event.__wrapped__(directory, design, reviewer_id, "pause")
+        return result
+
+
 def development_preflight_result(inventory: dict) -> dict:
     return {
         "status": inventory["status"],
@@ -807,11 +1139,15 @@ def blind_item(frame: dict, item_id: str) -> dict:
 
 
 @serialized_state_change
-def register_reviewer(state_dir: Path, reviewer_id: str, languages: list[str], ontology_acknowledged: bool) -> dict:
+def register_reviewer(state_dir: Path, reviewer_id: str, languages: list[str],
+                      ontology_acknowledged: bool, *, privacy_acknowledged: bool = False,
+                      proficiency_language: str | None = None) -> dict:
     if not reviewer_id.strip() or not set(languages) <= {"en", "de"} or not languages:
         raise ValueError("reviewer requires an ID and declared EN/DE competence")
     if ontology_acknowledged is not True:
         raise ValueError("reviewer must acknowledge the coarse POS ontology")
+    if proficiency_language is not None and proficiency_language not in languages:
+        raise ValueError("reviewer proficiency declaration must match the assigned language")
     path = state_dir / "reviewers.jsonl"
     existing = {row["reviewerID"]: row for row in read_jsonl(path)}
     value = {
@@ -820,9 +1156,18 @@ def register_reviewer(state_dir: Path, reviewer_id: str, languages: list[str], o
         "ontologyAcknowledged": True,
         "registeredAtUTC": utc_now(),
     }
+    if privacy_acknowledged:
+        value["privacyAcknowledged"] = True
+    if proficiency_language is not None:
+        value["languageProficiencyDeclared"] = True
+        value["proficiencyLanguage"] = proficiency_language
     prior = existing.get(reviewer_id)
     if prior:
-        if prior["languages"] != value["languages"] or prior["ontologyAcknowledged"] is not True:
+        if prior["languages"] != value["languages"] or prior["ontologyAcknowledged"] is not True \
+                or (privacy_acknowledged and prior.get("privacyAcknowledged") is not True) \
+                or (proficiency_language is not None
+                    and (prior.get("languageProficiencyDeclared") is not True
+                         or prior.get("proficiencyLanguage") != proficiency_language)):
             raise ValueError("reviewer registration is immutable; use a new reviewer ID for changed declarations")
         return prior
     append_jsonl(path, value)
@@ -1716,6 +2061,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     actor = self._development_actor()
                     self._json(200 if actor else 401, actor or {"error": "actor session expired or unavailable"})
                     return
+                if parsed.path == "/api/development-calibration/next" and self.development_campaign_enabled:
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    else:
+                        self._json(200, development_calibration_next(self.development_private_root, actor))
+                    return
                 self._json(403, {"error": "development review is awaiting guided authorization"})
                 return
             if parsed.path == "/":
@@ -1759,6 +2111,22 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         try:
             if self.development_private_root is not None:
+                operations = {
+                    "/api/development-calibration/register": "register",
+                    "/api/development-calibration/timer": "timer",
+                    "/api/development-calibration/submit": "submit",
+                }
+                if self.development_campaign_enabled and self.path in operations:
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "reviewer":
+                        self._json(403, {"error": "calibration exercise requires a reviewer"})
+                    else:
+                        self._json(200, development_calibration_mutation(
+                            self.development_private_root, actor, operations[self.path], self._body()
+                        ))
+                    return
                 if self.path in {"/api/development-start", "/api/development-prepare-calibration"} \
                         and self.development_campaign_enabled:
                     if not self._development_action_allowed():

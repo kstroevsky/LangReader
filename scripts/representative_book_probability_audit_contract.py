@@ -231,7 +231,38 @@ def validate_frame(frame: dict) -> None:
             seen_items.add(o["itemID"])
 
 
-def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str]) -> dict[str, list[str]]:
+def _normalized_source_context(text: str, graphemes: list[int], start_index: int,
+                               end_index: int) -> tuple[str, int | None, int | None]:
+    """Match Swift Character whitespace splitting and locate the original target."""
+    left_index = max(0, start_index - 90)
+    right_index = min(len(graphemes) - 1, end_index + 90)
+    result: list[str] = []
+    utf16_offset = 0
+    target_start = None
+    target_end = None
+    pending_space = False
+    for index in range(left_index, right_index):
+        start = graphemes[index]
+        cluster = text[start:graphemes[index + 1]]
+        if cluster[0].isspace():
+            pending_space = bool(result)
+            continue
+        if pending_space:
+            result.append(" ")
+            utf16_offset += 1
+            pending_space = False
+        if index == start_index:
+            target_start = utf16_offset
+        result.append(cluster)
+        utf16_offset += len(cluster.encode("utf-16-le")) // 2
+        if index + 1 == end_index:
+            target_end = utf16_offset
+    return "".join(result), target_start, target_end
+
+
+def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str], *,
+                                  context_ranges: dict[str, tuple[int, int]] | None = None
+                                  ) -> dict[str, list[str]]:
     """Verify frozen physical occurrences against private, source-bound sample bundles.
 
     The candidate producer measures spans in UTF-16 and builds context from 90
@@ -300,26 +331,20 @@ def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str]) -> 
                     raise ValueError(f"occurrence source span mismatch for {doc_id}")
                 if start not in grapheme_indices or end not in grapheme_indices:
                     raise ValueError(f"occurrence grapheme boundary invalid for {doc_id}")
-                left = graphemes[max(0, grapheme_indices[start] - 90)]
-                right = graphemes[min(len(graphemes) - 1, grapheme_indices[end] + 90)]
-                # Swift's String.split operates on Character clusters. A space
-                # followed by a combining mark is one whitespace Character.
-                context_words = []
-                word = []
-                for grapheme in regex.findall(r"\X", text[left:right]):
-                    if grapheme[0].isspace():
-                        if word:
-                            context_words.append("".join(word))
-                            word = []
-                    else:
-                        word.append(grapheme)
-                if word:
-                    context_words.append("".join(word))
-                expected_context = " ".join(context_words)
+                expected_context, context_start, context_end = _normalized_source_context(
+                    text, graphemes, grapheme_indices[start], grapheme_indices[end]
+                )
                 if item["context"] != expected_context:
                     raise ValueError(f"occurrence source context mismatch for {doc_id}")
                 if hashlib.sha256(item["context"].encode("utf-8")).hexdigest() != item["contextFingerprint"]:
                     raise ValueError(f"occurrence context fingerprint mismatch for {doc_id}")
+                if context_ranges is not None:
+                    if context_start is None or context_end is None \
+                            or context_start >= context_end \
+                            or item["surface"].encode("utf-16-le") != item["context"].encode("utf-16-le")[
+                                2 * context_start:2 * context_end]:
+                        raise ValueError(f"occurrence context target span mismatch for {doc_id}")
+                    context_ranges[item["itemID"]] = (context_start, context_end - context_start)
         verified[doc_id] = texts
     return verified
 
