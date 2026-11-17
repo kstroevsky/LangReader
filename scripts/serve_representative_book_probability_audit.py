@@ -30,6 +30,7 @@ from build_representative_book_probability_audit import (
 )
 from representative_book_annotation_contract import VALID_POS
 from prepare_representative_book_development_calibration import prepare_package
+from verify_representative_book_development_calibration_authorization import verify_authorization
 from representative_book_probability_audit_contract import (
     digest,
     human_reliability_summary,
@@ -268,7 +269,7 @@ prepare.addEventListener('click',async()=>{
       method:'POST',headers:{'X-Development-Action':actionToken},cache:'no-store'});
     const result=await response.json();
     if(!response.ok)throw new Error(result.error||'Calibration preparation failed');
-    status.textContent=`Prepared ${result.diagnosticCount} frozen tutorial/calibration items. Independent authorization remains pending.`;
+    status.textContent=`Prepared ${result.diagnosticCount} frozen tutorial/calibration items. The independent operator must verify signed authorization with the CLI before calibration.`;
   }catch(error){status.textContent=error.message;}
   finally{prepare.disabled=false;}
 });
@@ -400,6 +401,61 @@ def prepare_development_calibration(private_root: Path) -> dict:
                 atomic_private_json(path, value)
     return {"prepared": True, "diagnosticCount": len(prepared["diagnosticIDs"]),
             "stage": "setupPreflight", "authorization": "pendingIndependentOperatorApproval"}
+
+
+def verify_development_calibration_authorization(private_root: Path, authorization: Path,
+                                                 signature: Path, verifier_key: Path,
+                                                 trusted_key_sha256: str) -> dict:
+    """Record a source-bound signed approval under the campaign state lock."""
+    if not development_campaign_status(private_root)["started"]:
+        raise ValueError("start the development campaign before verifying calibration authorization")
+    start_development_campaign(private_root)
+    directory = development_campaign_dir(private_root)
+    root = private_root.resolve()
+    with state_transaction(directory):
+        campaign = development_campaign_status(private_root)["record"]
+        reference_path = private_file(root, root / "independent-diagnostic-reference.json",
+                                      "independent diagnostic reference")
+        frame_path = private_file(root, root / "source-frame.json", "source frame")
+        design_path = private_file(root, root / "audit-design.json", "original audit design")
+        source_inputs = (
+            (reference_path, "independent diagnostic reference", reference_path.read_bytes()),
+            (frame_path, "source frame", frame_path.read_bytes()),
+            (design_path, "original audit design", design_path.read_bytes()),
+        )
+        reference_bytes, frame_bytes, design_bytes = (entry[2] for entry in source_inputs)
+        frame = json.loads(frame_bytes)
+        original = json.loads(design_bytes)
+        prepared, preparation = prepare_package(
+            frame, original, json.loads(reference_bytes), root,
+            hashlib.sha256(reference_bytes).hexdigest(),
+        )
+        for name, expected in (("calibration-design.json", prepared),
+                               ("calibration-preparation.json", preparation)):
+            path = directory / name
+            if path.is_symlink() or not path.is_file() \
+                    or json.loads(path.read_text(encoding="utf-8")) != expected:
+                raise ValueError("frozen calibration preparation is missing or changed")
+        if frame["frameSHA256"] != campaign["identity"]["frameSHA256"] \
+                or original["auditDesignSHA256"] != campaign["identity"]["auditDesignSHA256"]:
+            raise ValueError("calibration authorization campaign identity changed")
+        receipt = verify_authorization(root, campaign, preparation, authorization, signature,
+                                       verifier_key, trusted_key_sha256)
+        for path, label, snapshot in source_inputs:
+            if private_file(root, path, label).read_bytes() != snapshot:
+                raise ValueError("development calibration inputs changed during authorization")
+        if prepare_package(frame, original, json.loads(reference_bytes), root,
+                           hashlib.sha256(reference_bytes).hexdigest()) != (prepared, preparation):
+            raise ValueError("development calibration reference evidence changed during authorization")
+        path = directory / "calibration-authorization-verification.json"
+        if path.is_symlink() or (path.exists() and (
+            not path.is_file() or json.loads(path.read_text(encoding="utf-8")) != receipt
+        )):
+            raise ValueError("frozen calibration authorization changed; explicit disposition required")
+        if not path.exists():
+            atomic_private_json(path, receipt)
+    return {"authorization": "independentlyVerifiedCalibrationOnly",
+            "verificationSHA256": receipt["verificationSHA256"]}
 
 
 def development_preflight_result(inventory: dict) -> dict:
@@ -1600,6 +1656,12 @@ def main() -> int:
                         help="private development root for the read-only setup preflight")
     parser.add_argument("--development-campaign", action="store_true",
                         help="enable a private setup campaign with Start/Resume")
+    parser.add_argument("--verify-development-calibration-authorization", action="store_true",
+                        help="verify and freeze independent signed development calibration approval")
+    parser.add_argument("--calibration-authorization", type=Path)
+    parser.add_argument("--calibration-signature", type=Path)
+    parser.add_argument("--calibration-verifier-key", type=Path)
+    parser.add_argument("--trusted-calibration-verifier-key-sha256")
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -1624,6 +1686,13 @@ def main() -> int:
     server_type = IPv6ReviewHTTPServer if args.host == "::1" else ThreadingHTTPServer
     display_host = "[::1]" if args.host == "::1" else args.host
     if args.development_preflight_root is not None:
+        verification_inputs = (args.calibration_authorization, args.calibration_signature,
+                               args.calibration_verifier_key,
+                               args.trusted_calibration_verifier_key_sha256)
+        if args.verify_development_calibration_authorization and not all(verification_inputs):
+            parser.error("signed calibration verification requires authorization, signature, verifier key and trusted verifier key SHA256")
+        if not args.verify_development_calibration_authorization and any(verification_inputs):
+            parser.error("signed calibration inputs require --verify-development-calibration-authorization")
         if any((args.frame, args.bundle_index, args.design, args.state_dir)) or any((
             args.register_reviewer, args.qualify_reviewer, args.seal_first_pass,
             args.export_human_log, args.export_calibration, args.import_calibration,
@@ -1637,6 +1706,13 @@ def main() -> int:
                 or not private_root.resolve().is_dir() \
                 or "confirmatory" in (part.casefold() for part in private_root.resolve().parts):
             parser.error("select an existing private development root")
+        if args.verify_development_calibration_authorization:
+            result = verify_development_calibration_authorization(
+                private_root, args.calibration_authorization, args.calibration_signature,
+                args.calibration_verifier_key, args.trusted_calibration_verifier_key_sha256,
+            )
+            print(f"verified signed calibration authorization: {result['verificationSHA256']}")
+            return 0
         with development_server_lease(private_root) if args.development_campaign else nullcontext():
             server = server_type((args.host, args.port), configured_review_handler(
                 private_root=private_root, campaign_enabled=args.development_campaign))
@@ -1653,6 +1729,11 @@ def main() -> int:
         return 0
     if args.development_campaign:
         parser.error("--development-campaign requires --development-preflight-root")
+    if args.verify_development_calibration_authorization or any((
+        args.calibration_authorization, args.calibration_signature,
+        args.calibration_verifier_key, args.trusted_calibration_verifier_key_sha256,
+    )):
+        parser.error("signed calibration authorization requires --development-preflight-root")
     if not all((args.frame, args.bundle_index, args.design, args.state_dir)):
         parser.error("review requires --frame, --bundle-index, --design and --state-dir")
     frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)
