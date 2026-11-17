@@ -45,6 +45,9 @@ from build_representative_book_development_feasibility import (
     _weighted_bounds,
     _wilson_lower,
 )
+from simulate_representative_book_probability_audit import (
+    SCENARIOS, _compressed_population, _synthetic_outcome, simulate,
+)
 from build_representative_book_reference import (
     REFERENCE_ALIGNMENT_POLICY,
     REFERENCE_CONTEXT_POLICY,
@@ -1486,6 +1489,63 @@ def test_weighted_region_and_deterministic_outcomes() -> None:
         },
     )
     assert {row["residual"] for row in lambda_one_design["simultaneousFamily"]} == {-2, -1, 0, 1, 2}
+
+
+def test_seeded_synthetic_precision_simulation() -> None:
+    frame = make_frame()
+    design = make_design(frame, seed="monte-carlo-fixture", quotas={"en": 5, "de": 5})
+    for scenario in SCENARIOS:
+        for row in design["population"]:
+            a_to_b, proxy_ab, unknown_ab = _synthetic_outcome(
+                "test-mc-v1", "A-requested->B-requested", row["itemID"], scenario
+            )
+            b_to_c, proxy_bc, unknown_bc = _synthetic_outcome(
+                "test-mc-v1", "B-requested->C-automatic", row["itemID"], scenario
+            )
+            assert -1 <= a_to_b + b_to_c <= 1
+            assert unknown_ab == unknown_bc
+            if scenario == "effectiveProxy":
+                assert (proxy_ab, proxy_bc) == (a_to_b, b_to_c)
+            if scenario == "ineffectiveProxy":
+                assert (proxy_ab, proxy_bc) == (-a_to_b, -b_to_c)
+    english = [row for row in design["population"] if row["language"] == "en"]
+    draws = [{"itemID": english[0]["itemID"]}] * 2 + [{"itemID": english[-1]["itemID"]}]
+    observed = {english[0]["itemID"]: 1, english[-1]["itemID"]: None}
+    for residuals in ((-1, 0, 1), (-2, -1, 0, 1, 2)):
+        complete = joint_region(english, draws, observed, .05 / 40, residuals)
+        compressed = joint_region(_compressed_population(english, draws), draws, observed, .05 / 40, residuals)
+        for key in ("languageResidualBounds", "pooledResidualBounds", "languageResidualPointSet", "pooledResidualPointSet"):
+            assert all(abs(a - b) < 1e-12 for a, b in zip(complete[key], compressed[key]))
+        assert complete["unknownDrawSlots"] == compressed["unknownDrawSlots"] == 1
+
+    baseline = json.dumps(design, sort_keys=True)
+    report = simulate(frame, design, seed="test-mc-v1", trials=4)
+    assert report == simulate(frame, design, seed="test-mc-v1", trials=4)
+    assert json.dumps(design, sort_keys=True) == baseline
+    assert report["registeredDesignSHA256"] == design["auditDesignSHA256"]
+    assert report["hypotheticalDesignSHA256"] != report["registeredDesignSHA256"]
+    assert report["quotas"] == {"en": 5, "de": 5}
+    assert len(report["scenarios"]) == 6
+    assert not any(row["itemID"] in json.dumps(report) for row in design["population"])
+    for scenario, variants in report["scenarios"].items():
+        assert variants["lambdaZero"]["simultaneousCells"] < variants["hypotheticalLambdaOne"]["simultaneousCells"]
+        for variant in variants.values():
+            joint = variant["jointCoverage"]
+            assert 0 <= joint["trialsCovered"] <= 4
+            assert joint["exactBinomial95"][0] <= joint["empiricalCoverage"] <= joint["exactBinomial95"][1]
+            for contrast in design["inferenceFamily"]:
+                for target in ("pooled", "en", "de"):
+                    estimate = variant["contrasts"][contrast][target]
+                    assert 0 <= estimate["meanWidth"] <= 2
+                    assert 0 <= estimate["coverageTrials"] <= 4
+                    assert estimate["meanWidthMonteCarloSE"] >= 0
+        if scenario == "allUnknown":
+            assert variants["lambdaZero"]["meanUnknownDrawSlotsPerTrial"] == 10
+            assert variants["hypotheticalLambdaOne"]["meanUnknownDrawSlotsPerTrial"] == 10
+        if scenario == "noErrors":
+            assert variants["lambdaZero"]["meanUnknownDrawSlotsPerTrial"] == 0
+    expect_error(lambda: simulate(frame, design, seed="", trials=4), "nonempty seed")
+    expect_error(lambda: simulate(frame, design, seed="seed", trials=0), "1–10000 trials")
 
 
 def test_scheduled_output_integrity() -> None:
@@ -3035,6 +3095,7 @@ def main() -> int:
     test_offline_reference_rejects_model_drift_before_reusing_cache()
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
+    test_seeded_synthetic_precision_simulation()
     test_scheduled_output_integrity()
     test_synthetic_binary_proxy_end_to_end()
     test_concurrent_review_state_transactions()
