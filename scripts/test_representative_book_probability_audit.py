@@ -386,6 +386,22 @@ def test_equal_work_design() -> None:
     )
     assert budget_pending["reviewBudget"]["status"] == "calibrationRequired"
     assert _reserve_allows_optional_diagnostic(budget_pending, 0, 0) is False
+    for invalid in (True, False, "12", 0, -1, float("nan"), float("inf"),
+                    float("-inf"), 10**400):
+        expect_error(lambda invalid=invalid: make_design(
+            frame, seed="invalid-forecast", quotas={"en": 1, "de": 1},
+            forecast_seconds_per_judgment=invalid,
+        ), "review-time forecast must be a finite positive number")
+    for invalid in (True, False, "12", -1, 0.5, float("nan"), float("inf")):
+        expect_error(lambda invalid=invalid: make_design(
+            frame, seed="invalid-reserve", quotas={"en": 1, "de": 1},
+            adjudication_reserve_seconds=invalid,
+        ), "adjudication reserve must be a nonnegative integer")
+    for forecast, reserve in ((1, 0), (12.5, 120)):
+        valid = make_design(frame, seed="valid-budget", quotas={"en": 1, "de": 1},
+                            forecast_seconds_per_judgment=forecast,
+                            adjudication_reserve_seconds=reserve)
+        validate_design(frame, valid)
 
     for quotas in ({"en": 2, "de": 0}, {"en": 0, "de": 2}, {"en": 0, "de": 0}):
         expect_error(

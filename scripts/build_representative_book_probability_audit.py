@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 from collections import Counter, defaultdict
 from fractions import Fraction
@@ -50,10 +51,22 @@ def make_design(
         time_limit_person_seconds = 5400
     elif not isinstance(time_limit_person_seconds, int) or time_limit_person_seconds <= 0:
         raise ValueError("confirmatory audit requires a frozen positive person-time ceiling")
-    if forecast_seconds_per_judgment is not None and forecast_seconds_per_judgment <= 0:
-        raise ValueError("review-time forecast must be positive")
-    if adjudication_reserve_seconds is not None and adjudication_reserve_seconds < 0:
-        raise ValueError("adjudication reserve cannot be negative")
+    if forecast_seconds_per_judgment is not None:
+        try:
+            valid_forecast = (not isinstance(forecast_seconds_per_judgment, bool)
+                              and isinstance(forecast_seconds_per_judgment, (int, float))
+                              and math.isfinite(float(forecast_seconds_per_judgment))
+                              and forecast_seconds_per_judgment > 0)
+        except (OverflowError, ValueError):
+            valid_forecast = False
+        if not valid_forecast:
+            raise ValueError("review-time forecast must be a finite positive number")
+    if adjudication_reserve_seconds is not None and (
+        isinstance(adjudication_reserve_seconds, bool)
+        or not isinstance(adjudication_reserve_seconds, int)
+        or adjudication_reserve_seconds < 0
+    ):
+        raise ValueError("adjudication reserve must be a nonnegative integer number of seconds")
     registered_lambdas = lambdas or {
         "A-requested->B-requested": {"en": 0, "de": 0},
         "B-requested->C-automatic": {"en": 0, "de": 0},
