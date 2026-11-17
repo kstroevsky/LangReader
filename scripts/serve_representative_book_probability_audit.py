@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import inspect
 import json
 import math
@@ -22,12 +23,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from build_representative_book_development_audit_inventory import build_inventory
+from build_representative_book_development_audit_inventory import build_inventory, private_file
 from build_representative_book_probability_audit import (
     first_pass_roster_seal,
     validate_design,
 )
 from representative_book_annotation_contract import VALID_POS
+from prepare_representative_book_development_calibration import prepare_package
 from representative_book_probability_audit_contract import (
     digest,
     human_reliability_summary,
@@ -229,17 +231,19 @@ ul{padding-left:24px}li{margin:8px 0}
 <h1>Development audit</h1>
 <p>Check the selected development inputs and the remaining setup requirements.</p>
 <button id="start">Start Development Audit</button>
+<button id="prepare" hidden>Prepare Calibration Package</button>
 <div id="status" role="status" aria-live="polite">Select Start to check readiness.</div>
 <ul id="gaps"></ul>
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
 const actionToken='__ACTION_TOKEN__';
 const button=document.getElementById('start');
+const prepare=document.getElementById('prepare');
 const status=document.getElementById('status');
 const gaps=document.getElementById('gaps');
 if(campaignEnabled){
   fetch('/api/development-campaign',{cache:'no-store'}).then(response=>response.json())
-    .then(result=>{if(result.started)button.textContent='Resume Development Audit';})
+    .then(result=>{if(result.started){button.textContent='Resume Development Audit';prepare.hidden=false;}})
     .catch(()=>{});
 }
 button.addEventListener('click',async()=>{
@@ -253,8 +257,20 @@ button.addEventListener('click',async()=>{
     status.textContent=result.message;
     for(const gap of result.gaps){const item=document.createElement('li');item.textContent=gap.action;gaps.append(item);}
     button.textContent=campaignEnabled?'Resume Development Audit':'Check Readiness Again';
+    if(campaignEnabled)prepare.hidden=false;
   }catch(error){status.textContent=error.message;}
   finally{button.disabled=false;}
+});
+prepare.addEventListener('click',async()=>{
+  prepare.disabled=true;status.textContent='Checking independent calibration references…';
+  try{
+    const response=await fetch('/api/development-prepare-calibration',{
+      method:'POST',headers:{'X-Development-Action':actionToken},cache:'no-store'});
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||'Calibration preparation failed');
+    status.textContent=`Prepared ${result.diagnosticCount} frozen tutorial/calibration items. Independent authorization remains pending.`;
+  }catch(error){status.textContent=error.message;}
+  finally{prepare.disabled=false;}
 });
 </script></body></html>"""
 
@@ -337,6 +353,53 @@ def start_development_campaign(private_root: Path) -> dict:
     result["stage"] = "setupPreflight"
     result["started"] = True
     return result
+
+
+def prepare_development_calibration(private_root: Path) -> dict:
+    """Prepare a private immutable diagnostic design without opening review access."""
+    if not development_campaign_status(private_root)["started"]:
+        raise ValueError("start the development campaign before calibration preparation")
+    # Revalidate the full selected inventory and the saved campaign binding.
+    start_development_campaign(private_root)
+    directory = development_campaign_dir(private_root)
+    root = private_root.resolve()
+    reference_path = private_file(root, root / "independent-diagnostic-reference.json",
+                                  "independent diagnostic reference")
+    frame_path = private_file(root, root / "source-frame.json", "source frame")
+    design_path = private_file(root, root / "audit-design.json", "original audit design")
+    reference_bytes = reference_path.read_bytes()
+    frame_bytes = frame_path.read_bytes()
+    design_bytes = design_path.read_bytes()
+    reference = json.loads(reference_bytes)
+    frame = json.loads(frame_bytes)
+    original = json.loads(design_bytes)
+    prepared, receipt = prepare_package(
+        frame, original, reference, root, hashlib.sha256(reference_bytes).hexdigest()
+    )
+    with state_transaction(directory):
+        if not development_campaign_status(private_root)["started"]:
+            raise ValueError("development campaign changed during preparation")
+        if any(path.read_bytes() != snapshot for path, snapshot in (
+            (reference_path, reference_bytes), (frame_path, frame_bytes), (design_path, design_bytes)
+        )):
+            raise ValueError("development calibration inputs changed during preparation")
+        # Validate the complete frozen pair before writing either file.
+        # Interrupted writes remain safely resumable under the same state lock.
+        for name, value in (("calibration-design.json", prepared),
+                            ("calibration-preparation.json", receipt)):
+            path = directory / name
+            if path.is_symlink():
+                raise ValueError("calibration preparation contains an unsafe path")
+            if path.exists():
+                if not path.is_file() or json.loads(path.read_text(encoding="utf-8")) != value:
+                    raise ValueError("frozen calibration preparation changed; explicit disposition required")
+        for name, value in (("calibration-design.json", prepared),
+                            ("calibration-preparation.json", receipt)):
+            path = directory / name
+            if not path.exists():
+                atomic_private_json(path, value)
+    return {"prepared": True, "diagnosticCount": len(prepared["diagnosticIDs"]),
+            "stage": "setupPreflight", "authorization": "pendingIndependentOperatorApproval"}
 
 
 def development_preflight_result(inventory: dict) -> dict:
@@ -1381,6 +1444,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length) or b"{}")
 
+    def _development_action_allowed(self) -> bool:
+        origin = self.headers.get("Origin")
+        return self.headers.get("X-Development-Action") == self.development_action_token \
+            and (not origin or origin == f"http://{self.headers.get('Host')}") \
+            and self.headers.get("Sec-Fetch-Site") in (None, "same-origin", "none")
+
     def do_GET(self) -> None:  # noqa: N802
         try:
             parsed = urlparse(self.path)
@@ -1447,14 +1516,19 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         try:
             if self.development_private_root is not None:
-                if self.path == "/api/development-start" and self.development_campaign_enabled:
-                    origin = self.headers.get("Origin")
-                    if self.headers.get("X-Development-Action") != self.development_action_token \
-                            or (origin and origin != f"http://{self.headers.get('Host')}") \
-                            or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
-                        self._json(403, {"error": "development start requires a same-origin operator action"})
+                if self.path in {"/api/development-start", "/api/development-prepare-calibration"} \
+                        and self.development_campaign_enabled:
+                    if not self._development_action_allowed():
+                        self._json(403, {"error": "development setup requires a same-origin operator action"})
                         return
-                    self._json(200, start_development_campaign(self.development_private_root))
+                    if self.path == "/api/development-start":
+                        self._json(200, start_development_campaign(self.development_private_root))
+                    elif not development_campaign_status(self.development_private_root)["started"]:
+                        self._json(422, {"error": "Start the development campaign before preparing calibration."})
+                    elif not (self.development_private_root / "independent-diagnostic-reference.json").exists():
+                        self._json(409, {"error": "Independent EN/DE diagnostic references and verification evidence must be supplied and approved before calibration preparation."})
+                    else:
+                        self._json(200, prepare_development_calibration(self.development_private_root))
                     return
                 self._json(403, {"error": "development review is awaiting guided authorization"})
                 return
