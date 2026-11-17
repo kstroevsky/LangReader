@@ -8,8 +8,10 @@ import inspect
 import json
 import math
 import os
+import socket
 import tempfile
 import time
+import webbrowser
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import wraps
@@ -18,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from build_representative_book_development_audit_inventory import build_inventory
 from build_representative_book_probability_audit import (
     first_pass_roster_seal,
     validate_design,
@@ -209,6 +212,65 @@ window.addEventListener('pagehide',()=>{
 });
 render();
 </script>"""
+
+
+DEVELOPMENT_PREFLIGHT_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LeafReader development audit</title>
+<style>
+body{font:16px/1.55 system-ui,sans-serif;max-width:700px;margin:8vh auto;padding:0 24px;color:#222}
+button{font:inherit;padding:12px 20px;cursor:pointer;border:0;border-radius:8px;background:#2456a6;color:white}
+button:disabled{opacity:.6;cursor:wait}button:focus-visible{outline:3px solid #d3a300;outline-offset:3px}
+#status{margin:24px 0;padding:16px;background:#f3f5f8;border-radius:8px;white-space:pre-wrap}
+ul{padding-left:24px}li{margin:8px 0}
+</style></head><body>
+<h1>Development audit</h1>
+<p>Check the selected development inputs and the remaining setup requirements.</p>
+<button id="start">Start Development Audit</button>
+<div id="status" role="status" aria-live="polite">Select Start to check readiness.</div>
+<ul id="gaps"></ul>
+<script>
+const button=document.getElementById('start');
+const status=document.getElementById('status');
+const gaps=document.getElementById('gaps');
+button.addEventListener('click',async()=>{
+  button.disabled=true;status.textContent='Checking selected private development inputs…';gaps.replaceChildren();
+  try{
+    const response=await fetch('/api/development-preflight',{cache:'no-store'});
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||'Preflight failed');
+    status.textContent=result.message;
+    for(const gap of result.gaps){const item=document.createElement('li');item.textContent=gap.action;gaps.append(item);}
+    button.textContent='Check Readiness Again';
+  }catch(error){status.textContent=error.message;}
+  finally{button.disabled=false;}
+});
+</script></body></html>"""
+
+
+DEVELOPMENT_GAP_ACTIONS = {
+    "currentAnalysisHarnessDiffersFromFrozenProducer": "Reconcile the current analysis harness with the frozen producer before proceeding.",
+    "currentCheckpointHarnessesDifferFromFrozenProducer": "Verify checkpoint exporter fidelity against the frozen producer.",
+    "currentAnalysisRulesDifferFromFrozenProducer": "Reconcile the analysis rules with the frozen producer.",
+    "currentReservationInventoryDiffersFromFrozenProducer": "Reconcile the reservation inventory with the frozen producer.",
+    "humanProbabilityReviewNotAuthorized": "Obtain explicit development human-review authorization bound to this campaign.",
+    "humanReviewBudgetNotFrozen": "Complete the calibration and freeze the shared human-review budget.",
+    "diagnosticCalibrationNotPrepared": "Prepare and verify independent diagnostic calibration references.",
+    "independentProducerFidelityIntegritySignoffMissing": "Obtain independent fidelity and integrity signoff for the selected producer and outputs.",
+}
+
+
+def development_preflight(private_root: Path) -> dict:
+    """Recheck inputs on every request and expose only redacted setup state."""
+    inventory = build_inventory(private_root, Path(__file__).resolve().parents[1])
+    return {
+        "status": inventory["status"],
+        "gaps": [{"code": code, "action": DEVELOPMENT_GAP_ACTIONS.get(code, "Resolve the pending development input validation requirement.")}
+                 for code in inventory["gaps"]],
+        "message": ("Input inventory validated. Guided authorization and review are pending."
+                    if not inventory["gaps"] else
+                    "Development setup needs the following checks before human review."),
+    }
 
 
 def utc_now() -> str:
@@ -1206,11 +1268,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
     frame: dict
     design: dict
     state_dir: Path
+    development_private_root: Path | None = None
 
     def _json(self, status: int, value: dict) -> None:
         payload = json.dumps(value, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -1222,6 +1286,21 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         try:
             parsed = urlparse(self.path)
+            if self.development_private_root is not None:
+                if parsed.path == "/":
+                    payload = DEVELOPMENT_PREFLIGHT_HTML.encode("utf-8")
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                if parsed.path == "/api/development-preflight":
+                    self._json(200, development_preflight(self.development_private_root))
+                    return
+                self._json(403, {"error": "development review is awaiting guided authorization"})
+                return
             if parsed.path == "/":
                 payload = HTML.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
@@ -1255,10 +1334,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 }); return
             self._json(404, {"error": "not found"})
         except Exception as error:
+            if self.development_private_root is not None:
+                self._json(422, {"error": "Selected development inputs failed validation. Check the private package with the operator inventory tool."})
+                return
             self._json(400, {"error": str(error)})
 
     def do_POST(self) -> None:  # noqa: N802
         try:
+            if self.development_private_root is not None:
+                self._json(403, {"error": "development review is awaiting guided authorization"})
+                return
             value = self._body()
             if self.path == "/api/reviewer":
                 result = register_reviewer(self.state_dir, value.get("reviewerID", ""), value.get("languages", []), value.get("ontologyAcknowledged")); self._json(200, result); return
@@ -1288,12 +1373,36 @@ class ReviewHandler(BaseHTTPRequestHandler):
         return
 
 
+def configured_review_handler(*, private_root: Path | None = None,
+                              frame: dict | None = None, design: dict | None = None,
+                              state_dir: Path | None = None) -> type[ReviewHandler]:
+    """Bind state to one HTTP server, avoiding cross-server configuration leakage."""
+    class ConfiguredReviewHandler(ReviewHandler):
+        pass
+
+    ConfiguredReviewHandler.development_private_root = private_root
+    if private_root is None:
+        if frame is None or design is None or state_dir is None:
+            raise ValueError("legacy review server requires frame, design and state directory")
+        ConfiguredReviewHandler.frame = frame
+        ConfiguredReviewHandler.design = design
+        ConfiguredReviewHandler.state_dir = state_dir
+    return ConfiguredReviewHandler
+
+
+class IPv6ReviewHTTPServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--frame", type=Path, required=True)
-    parser.add_argument("--bundle-index", type=Path, required=True, help="private documentID to sample bundle path JSON")
-    parser.add_argument("--design", type=Path, required=True)
-    parser.add_argument("--state-dir", type=Path, required=True)
+    parser.add_argument("--frame", type=Path)
+    parser.add_argument("--bundle-index", type=Path, help="private documentID to sample bundle path JSON")
+    parser.add_argument("--design", type=Path)
+    parser.add_argument("--state-dir", type=Path)
+    parser.add_argument("--development-preflight-root", type=Path,
+                        help="private development root for the read-only setup preflight")
+    parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--register-reviewer")
@@ -1313,7 +1422,37 @@ def main() -> int:
     parser.add_argument("--import-calibration", type=Path)
     args = parser.parse_args()
     if args.host not in {"127.0.0.1", "::1", "localhost"}:
-        raise ValueError("review interface may bind only to loopback")
+        parser.error("review interface may bind only to loopback")
+    server_type = IPv6ReviewHTTPServer if args.host == "::1" else ThreadingHTTPServer
+    display_host = "[::1]" if args.host == "::1" else args.host
+    if args.development_preflight_root is not None:
+        if any((args.frame, args.bundle_index, args.design, args.state_dir)) or any((
+            args.register_reviewer, args.qualify_reviewer, args.seal_first_pass,
+            args.export_human_log, args.export_calibration, args.import_calibration,
+            args.languages, args.qualification_language, args.calibration_item,
+            args.calibration_result, args.calibration_reference_sha256,
+            args.qualification_limitation,
+        )):
+            parser.error("development preflight cannot be combined with review state or mutations")
+        private_root = args.development_preflight_root
+        if any(part.is_symlink() for part in (private_root, *private_root.parents)) \
+                or not private_root.resolve().is_dir() \
+                or "confirmatory" in (part.casefold() for part in private_root.resolve().parts):
+            parser.error("select an existing private development root")
+        server = server_type((args.host, args.port), configured_review_handler(private_root=private_root))
+        url = f"http://{display_host}:{server.server_port}/"
+        print(f"development audit setup: {url}", flush=True)
+        if not args.no_browser:
+            webbrowser.open_new_tab(url)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+        return 0
+    if not all((args.frame, args.bundle_index, args.design, args.state_dir)):
+        parser.error("review requires --frame, --bundle-index, --design and --state-dir")
     frame = json.loads(args.frame.read_text(encoding="utf-8")); validate_frame(frame)
     validate_frame_source_bundles(frame, json.loads(args.bundle_index.read_text(encoding="utf-8")))
     design = json.loads(args.design.read_text(encoding="utf-8")); validate_design(frame, design)
@@ -1362,9 +1501,9 @@ def main() -> int:
         value = export_human_label_log(frame, design, args.state_dir, args.export_human_log)
         print(f"wrote private human-label log: {value['humanLabelLogSHA256']}")
         return 0
-    ReviewHandler.frame = frame; ReviewHandler.design = design; ReviewHandler.state_dir = args.state_dir
-    server = ThreadingHTTPServer((args.host, args.port), ReviewHandler)
-    print(f"blind representative-book review UI: http://{args.host}:{args.port}/")
+    handler = configured_review_handler(frame=frame, design=design, state_dir=args.state_dir)
+    server = server_type((args.host, args.port), handler)
+    print(f"blind representative-book review UI: http://{display_host}:{server.server_port}/")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

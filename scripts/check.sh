@@ -89,6 +89,8 @@ python3 ./scripts/run_representative_book_invariant_suite.py --self-test
 python3 ./scripts/validate_representative_book_scenario_registry.py
 python3 ./scripts/test_representative_book_experiment_contracts.py
 python3 ./scripts/test_representative_book_probability_audit.py
+python3 ./scripts/test_representative_book_development_audit_inventory.py
+python3 ./scripts/test_representative_book_development_audit_preflight.py
 python3 ./scripts/test_representative_book_release_evidence.py
 
 echo "==> Testing vocabulary cross-format fixtures"
