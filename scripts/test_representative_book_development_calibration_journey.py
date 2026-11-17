@@ -72,15 +72,47 @@ def test_browser_guided_calibration_and_role_isolation() -> None:
                                               method="POST", headers=headers, body=payload)
                 return status, json.loads(response)
 
+            def verify_next(token: str | None, *, origin: str | None = None):
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                if origin:
+                    headers["Origin"] = origin
+                status, _, payload = request(base, f"{path}/verify-next", headers=headers)
+                return status, json.loads(payload)
+
+            def qualify(token: str | None, body: dict, *, origin: str | None = None):
+                return post(token, "qualify", body, origin=origin)
+
+            def attestation(task: dict, assessment: str, reason: str) -> dict:
+                return {"reviewerID": task["reviewerID"], "language": task["language"],
+                        "rubricSHA256": task["rubricSHA256"],
+                        "referenceFileSHA256": task["referenceFileSHA256"],
+                        "decisions": [
+                            {"itemID": item["itemID"],
+                             "submissionSHA256": item["submissionSHA256"],
+                             "referenceItemSHA256": item["referenceItemSHA256"],
+                             "assessment": assessment, "reason": reason}
+                            for item in task["items"] if item["step"] == "scoredCalibration"
+                        ], "attested": True}
+
             status, html = request(base, "/")[0::2]
             assert status == 200 and "calibration-register" in html
             assert "calibration-proficiency" in html and "contextUtf16Location" in html
             assert "calibration-retry" in html and "Option/Alt+Enter to approve" in html
             assert "independent-diagnostic-reference" not in html
+            assert "verification-submit" in html and "verification-attested" in html
+            assert "synthetic-assessor" not in html and "synthetic-verifier" not in html
             assert get(None)[0] == 401
+            assert verify_next(None)[0] == 401
+            assert qualify(None, {})[0] == 401
             assert get(english, origin="https://cross-site.example")[0] == 401
+            assert verify_next(verifier, origin="https://cross-site.example")[0] == 401
+            assert qualify(verifier, {}, origin="https://cross-site.example")[0] == 401
             assert post(None, "register", register_en)[0] == 401
             assert post(english, "register", register_en, origin="https://cross-site.example")[0] == 401
+            for token in (english, german, operator):
+                assert verify_next(token)[0] == 403
+                assert qualify(token, {})[0] == 403
+            assert verify_next(verifier)[1]["stage"] == "waitingForDiagnosticResponses"
             for token in (operator, verifier):
                 assert get(token) == (200, {"stage": "calibrationInProgress" if token == operator
                                                 else "independentVerificationPending", "item": None})
@@ -223,6 +255,39 @@ def test_browser_guided_calibration_and_role_isolation() -> None:
                 assert post(english, "submit", response)[0] == 200
             assert get(english)[1]["stage"] == "awaitingQualification"
             assert get(english)[1]["completed"] == 3
+            verified = verify_next(verifier)[1]
+            assert verified["stage"] == "verify" and verified["reviewerID"] == "synthetic-English-reviewer"
+            assert len(verified["items"]) == 3 and len(verified["rubric"]) > 0
+            assert verified["items"][0]["step"] == "tutorial"
+            assert all(item["reference"] == {"lemma": "word", "pos": "noun"}
+                       for item in verified["items"])
+            assert all(item["source"]["contextUtf16Length"] == 5
+                       for item in verified["items"])
+            assert "reference" not in json.dumps(get(english)[1])
+            rejected = attestation(verified, "notAcceptable", "Cannot judge cannot pass the key")
+            assert qualify(verifier, {**rejected, "attested": False})[0] == 422
+            assert qualify(verifier, {**rejected, "decisions": rejected["decisions"][:1]})[0] == 422
+            assert qualify(verifier, {**rejected, "rubricSHA256": "0" * 64})[0] == 422
+            assert qualify(verifier, {**rejected, "decisions": [
+                {**rejected["decisions"][0], "submissionSHA256": "0" * 64},
+                rejected["decisions"][1]]})[0] == 422
+            assert qualify(verifier, {**rejected, "decisions": [
+                {**rejected["decisions"][0], "referenceItemSHA256": "0" * 64},
+                rejected["decisions"][1]]})[0] == 422
+            assert qualify(verifier, {**rejected, "decisions": [
+                {**row, "assessment": "acceptable", "reason": ""}
+                for row in rejected["decisions"]]})[0] == 422
+            assert qualify(verifier, {**rejected, "decisions": [
+                {**row, "reason": ""} for row in rejected["decisions"]]})[0] == 422
+            assert not (state_dir / "qualifications.jsonl").exists()
+            submissions_path = state_dir / "submissions.jsonl"
+            original_submissions = submissions_path.read_bytes()
+            tampered_submissions = server.read_jsonl(submissions_path)
+            tampered_submissions[1]["lemma"] = "modified-after-verifier-read"
+            submissions_path.write_text("".join(json.dumps(row) + "\n" for row in tampered_submissions),
+                                        encoding="utf-8")
+            assert qualify(verifier, rejected)[0] == 422
+            submissions_path.write_bytes(original_submissions)
             timer_events = server.read_jsonl(state_dir / "timer-events.jsonl")
             assert timer_events[-1]["reviewerID"] == "synthetic-English-reviewer"
             assert timer_events[-1]["action"] == "pause"
@@ -247,6 +312,8 @@ def test_browser_guided_calibration_and_role_isolation() -> None:
             altered["rubric"]["en"] += " changed"
             write_json(reference_path, altered)
             assert get(english)[0] == 422
+            assert verify_next(verifier)[0] == 422
+            assert qualify(verifier, rejected)[0] == 422
             assert post(german, "timer", {"action": "pause"})[0] == 422
             write_json(reference_path, reference)
             assert get(english)[1]["stage"] == "awaitingQualification"
@@ -256,11 +323,67 @@ def test_browser_guided_calibration_and_role_isolation() -> None:
             bundle_path.write_bytes(original_bundle)
             assert get(german)[1]["stage"] == "exercise"
 
+            with ThreadPoolExecutor(max_workers=4) as workers:
+                outcomes = list(workers.map(lambda _: qualify(verifier, rejected), range(4)))
+            assert all(status == 200 and result["status"] == "exploratory"
+                       for status, result in outcomes)
+            assert get(english)[1]["stage"] == "notQualified"
+            assert qualify(verifier, {**rejected, "decisions": [
+                {**row, "reason": "Changed later"} for row in rejected["decisions"]]})[0] == 422
+            assert len(server.read_jsonl(state_dir / "qualifications.jsonl")) == 1
+            assert verify_next(verifier)[1]["stage"] == "waitingForDiagnosticResponses"
+
+            for _ in range(3):
+                state = get(german)[1]
+                assert state["stage"] == "exercise"
+                assert post(german, "submit", {"itemID": state["item"]["itemID"],
+                       "action": "approve", "lemma": "word", "pos": "noun", "reason": ""})[0] == 200
+            assert get(german)[1]["stage"] == "awaitingQualification"
+            pass_task = verify_next(verifier)[1]
+            assert pass_task["stage"] == "verify" and pass_task["language"] == "de"
+            assert all(item["submitted"]["lemma"] == item["reference"]["lemma"]
+                       for item in pass_task["items"])
+            passing = attestation(pass_task, "acceptable", "")
+            assert qualify(verifier, passing)[1]["status"] == "qualified"
+            assert get(german)[1]["stage"] == "qualified"
+            assert verify_next(verifier)[1]["stage"] == "waitingForDiagnosticResponses"
+            qualifications = server.read_jsonl(state_dir / "qualifications.jsonl")
+            assert len(qualifications) == 2
+            assert all(row["independentVerification"]["verifierID"] == signed["independentVerifierID"]
+                       and row["independentVerification"]["authorizationVerificationSHA256"]
+                       for row in qualifications)
+            assert all("lemma" not in json.dumps(row["independentVerification"])
+                       for row in qualifications)
+            qualifications_path = state_dir / "qualifications.jsonl"
+            original_qualifications = qualifications_path.read_bytes()
+            for forged_field in ("verdict", "decisionBinding"):
+                forged = server.read_jsonl(qualifications_path)
+                if forged_field == "verdict":
+                    forged[0]["status"] = "qualified"
+                    forged[0]["calibrationResult"] = "passedKnownReferenceCalibration"
+                else:
+                    forged[0]["independentVerification"]["scoredDecisions"][0][
+                        "submissionSHA256"] = "0" * 64
+                forged[0]["qualificationSHA256"] = server.digest({
+                    key: value for key, value in forged[0].items() if key != "qualificationSHA256"
+                })
+                qualifications_path.write_text(
+                    "".join(json.dumps(row) + "\n" for row in forged), encoding="utf-8"
+                )
+                assert get(english)[0] == 422
+                assert verify_next(verifier)[0] == 422
+                qualifications_path.write_bytes(original_qualifications)
+            assert get(english)[1]["stage"] == "notQualified"
+            assert verify_next(verifier)[1]["remainingReviewers"] == 0
+            server.export_human_label_log_unlocked(*server.development_calibration_snapshot(root)[:2], state_dir)
+
         with running(server.configured_review_handler(private_root=root, campaign_enabled=True)) as base:
             status, _, raw = request(base, f"{path}/next",
                                      headers={"Authorization": f"Bearer {english}"})
-            assert status == 200 and json.loads(raw)["stage"] == "awaitingQualification"
-        assert not (state_dir / "qualifications.jsonl").exists()
+            assert status == 200 and json.loads(raw)["stage"] == "notQualified"
+            status, _, raw = request(base, f"{path}/next",
+                                     headers={"Authorization": f"Bearer {german}"})
+            assert status == 200 and json.loads(raw)["stage"] == "qualified"
 
 
 if __name__ == "__main__":

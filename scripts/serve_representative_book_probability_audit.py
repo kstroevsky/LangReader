@@ -232,6 +232,10 @@ ul{padding-left:24px}li{margin:8px 0}
 #calibration input,#calibration select{font:inherit;padding:8px}#calibration input[type=checkbox]{margin-right:8px}
 #calibration button{margin:8px 8px 8px 0}#calibration-context{white-space:pre-wrap;padding:16px;background:#f3f5f8}
 #calibration-context mark{background:#ffe28a}#calibration-surface{font-size:24px;font-weight:bold}
+#verification{margin-top:24px}#verification article{padding:16px;border:1px solid #bbb;border-radius:8px;margin:16px 0}
+#verification article p{white-space:pre-wrap}#verification label{display:block;margin:12px 0}
+#verification select,#verification textarea{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}
+#verification textarea{display:block;width:100%;min-height:76px}
 </style></head><body>
 <h1>Development audit</h1>
 <p>Check the selected development inputs and the remaining setup requirements.</p>
@@ -266,6 +270,18 @@ ul{padding-left:24px}li{margin:8px 0}
     <button data-calibration-action="cannotJudge">Cannot judge</button>
   </div>
 </section>
+<section id="verification" hidden>
+  <h2>Independent qualification verification</h2>
+  <p>Compare each submitted response with the independent known-reference answer and rubric. Record an assessment for both scored items. A discrepancy requires a reason. Tutorial responses are shown for orientation.</p>
+  <p id="verification-progress" role="status" aria-live="polite"></p>
+  <p id="verification-rubric"></p>
+  <div id="verification-items"></div>
+  <div id="verification-submit-section" hidden>
+    <label><input type="checkbox" id="verification-attested">I independently checked both scored responses against the frozen source and reference.</label>
+    <button id="verification-submit">Record qualification</button>
+  </div>
+  <button id="verification-retry">Refresh verification queue</button>
+</section>
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
 const actionToken='__ACTION_TOKEN__';
@@ -282,6 +298,8 @@ const element=id=>document.getElementById(id);
 let calibrationItem=null;
 let calibrationBusy=false;
 let calibrationLanguage=null;
+let verificationTask=null;
+let verificationBusy=false;
 async function calibrationAPI(path,body){
   const response=await fetch(path,{method:body?'POST':'GET',headers:{...actorHeader,'Content-Type':'application/json'},
     body:body?JSON.stringify(body):undefined,cache:'no-store'});
@@ -289,8 +307,7 @@ async function calibrationAPI(path,body){
   if(!response.ok)throw new Error(result.error||'Calibration request failed');
   return result;
 }
-function highlightCalibration(context,surface,location,length){
-  const target=element('calibration-context');
+function highlightCalibration(context,surface,location,length,target=element('calibration-context')){
   target.replaceChildren();
   if(!surface||!Number.isSafeInteger(location)||!Number.isSafeInteger(length)||
      location<0||length<=0||location+length>context.length||
@@ -301,6 +318,94 @@ function highlightCalibration(context,surface,location,length){
   target.append(document.createTextNode(context.slice(0,location)),mark,
     document.createTextNode(context.slice(location+length)));
 }
+function verificationLine(parent,label,value){
+  const line=document.createElement('p');
+  const strong=document.createElement('strong');strong.textContent=label+' ';
+  line.append(strong,document.createTextNode(value||'—'));parent.append(line);
+}
+function showVerificationItem(item){
+  const article=document.createElement('article');
+  verificationLine(article,item.step==='tutorial'?'Tutorial':'Scored calibration',item.itemID);
+  verificationLine(article,'Target',item.source.surface);
+  const context=document.createElement('p');
+  highlightCalibration(item.source.context,item.source.surface,
+    item.source.contextUtf16Location,item.source.contextUtf16Length,context);
+  article.append(context);
+  verificationLine(article,'Submitted',JSON.stringify(item.submitted));
+  verificationLine(article,'Independent reference',`${item.reference.lemma} · ${item.reference.pos}`);
+  if(item.step==='scoredCalibration'){
+    const assessmentLabel=document.createElement('label');assessmentLabel.textContent='Assessment';
+    const select=document.createElement('select');select.dataset.itemId=item.itemID;
+    select.replaceChildren(new Option('Select assessment…',''),new Option('Acceptable','acceptable'),
+      new Option('Not acceptable','notAcceptable'),new Option('Unable to assess','unableToAssess'));
+    assessmentLabel.append(select);article.append(assessmentLabel);
+    const reasonLabel=document.createElement('label');reasonLabel.textContent='Reason for discrepancy or non-acceptance';
+    const reason=document.createElement('textarea');reason.dataset.reasonFor=item.itemID;
+    reasonLabel.append(reason);article.append(reasonLabel);
+  }
+  return article;
+}
+async function loadVerification(){
+  const state=await calibrationAPI('/api/development-calibration/verify-next');
+  verificationTask=state.stage==='verify'?state:null;
+  element('verification-items').replaceChildren();
+  element('verification-submit-section').hidden=!verificationTask;
+  element('verification-rubric').textContent='';
+  if(!verificationTask){
+    element('verification-progress').textContent=state.remainingReviewers===0
+      ? 'All registered reviewer qualifications have been recorded.'
+      : 'Waiting for completed reviewer diagnostics. Select Refresh to check again.';
+    return;
+  }
+  element('verification-progress').textContent=`Reviewer ${state.reviewerID} · ${state.language.toUpperCase()}`;
+  element('verification-rubric').textContent=`Independent rubric · ${state.rubric}`;
+  element('verification-items').append(...state.items.map(showVerificationItem));
+  element('verification-attested').checked=false;
+}
+async function verificationAction(work){
+  if(verificationBusy)return;
+  verificationBusy=true;
+  element('verification-submit').disabled=true;
+  element('verification-retry').disabled=true;
+  try{await work();}
+  catch(error){element('verification-progress').textContent=error.message;}
+  finally{
+    verificationBusy=false;
+    element('verification-submit').disabled=false;
+    element('verification-retry').disabled=false;
+  }
+}
+element('verification-retry').addEventListener('click',()=>verificationAction(loadVerification));
+element('verification-submit').addEventListener('click',()=>verificationAction(async()=>{
+  if(!verificationTask||!element('verification-attested').checked){
+    throw new Error('Independent verification attestation is required.');
+  }
+  const decisions=verificationTask.items.filter(item=>item.step==='scoredCalibration').map(item=>({
+    itemID:item.itemID,submissionSHA256:item.submissionSHA256,
+    referenceItemSHA256:item.referenceItemSHA256,
+    assessment:[...element('verification-items').querySelectorAll('select')]
+      .find(select=>select.dataset.itemId===item.itemID).value,
+    reason:[...element('verification-items').querySelectorAll('textarea')]
+      .find(textarea=>textarea.dataset.reasonFor===item.itemID).value.trim(),
+  }));
+  if(decisions.some(decision=>!decision.assessment)){
+    throw new Error('Assess both scored responses.');
+  }
+  if(decisions.some(decision=>{
+    const item=verificationTask.items.find(entry=>entry.itemID===decision.itemID);
+    const matching=item.submitted.action==='approve'&&
+      item.submitted.lemma===item.reference.lemma&&item.submitted.pos===item.reference.pos;
+    return (decision.assessment!=='acceptable'||!matching)&&!decision.reason;
+  })){
+    throw new Error('Explain each non-acceptance or discrepancy from the reference.');
+  }
+  await calibrationAPI('/api/development-calibration/qualify',{
+    reviewerID:verificationTask.reviewerID,language:verificationTask.language,
+    rubricSHA256:verificationTask.rubricSHA256,
+    referenceFileSHA256:verificationTask.referenceFileSHA256,decisions,attested:true,
+  });
+  await loadVerification();
+}));
 async function loadCalibration(){
   const state=await calibrationAPI('/api/development-calibration/next');
   calibrationItem=state.item;
@@ -312,6 +417,8 @@ async function loadCalibration(){
   const messages={registration:'Acknowledge the instructions to begin.',
     paused:'Calibration is paused. Select Resume when ready.',
     awaitingQualification:'Exercises complete. Wait for independent qualification verification.',
+    qualified:'Independent calibration passed. Await the remaining campaign steps.',
+    notQualified:'Independent calibration did not pass. Ask the operator about the next steps.',
     blocked:state.statusMessage||'The shared calibration budget has reached its limit.'};
   element('calibration-progress').textContent=`${state.completed||0} / ${state.total||3} complete. ${messages[state.stage]||'Review the next blind item.'}`;
   if(state.stage==='exercise'){
@@ -427,8 +534,12 @@ if(campaignEnabled){
           calibration.hidden=false;
           status.textContent=`Reviewer ${actor.actorID} · ${actor.language.toUpperCase()} · Calibration only`;
           loadCalibration().catch(calibrationFailure);
+        }else if(actor.role==='verifier'){
+          status.textContent=`Independent verifier ${actor.actorID} · Guided qualification review`;
+          element('verification').hidden=false;
+          loadVerification().catch(error=>{element('verification-progress').textContent=error.message;});
         }else{
-          status.textContent=`${actor.role} ${actor.actorID} · Independent qualification verification is pending.`;
+          status.textContent=`${actor.role} ${actor.actorID} · Development calibration`;
         }
       }).catch(()=>{status.textContent='Actor session expired or invalid. Ask the operator for a new invitation.';});
   }else{showCampaignState();}
@@ -879,6 +990,15 @@ def development_calibration_next(private_root: Path, actor: dict) -> dict:
             raise ValueError("reviewer completed an unassigned diagnostic item")
         progress = {"completed": len(completed), "total": len(ids)}
         if len(completed) == len(ids):
+            qualifications = [row for row in read_jsonl(directory / "qualifications.jsonl")
+                              if row.get("reviewerID") == reviewer_id and row.get("language") == language]
+            if len(qualifications) > 1:
+                raise ValueError("duplicate guided reviewer qualification")
+            if qualifications:
+                _validate_guided_qualification(private_root, frame, design, preparation,
+                                               qualifications[0])
+                return {"stage": "qualified" if qualifications[0]["status"] == "qualified"
+                        else "notQualified", "item": None, **progress}
             return {"stage": "awaitingQualification", "item": None, **progress}
         item, message = next_item(frame, design, directory, reviewer_id,
                                   queue="diagnostic", review_pass="first")
@@ -952,6 +1072,208 @@ def development_calibration_mutation(private_root: Path, actor: dict,
         if set(ids) <= completed:
             record_timer_event.__wrapped__(directory, design, reviewer_id, "pause")
         return result
+
+
+def _guided_verification_task(private_root: Path, frame: dict, design: dict,
+                              preparation: dict, reviewer_id: str, language: str) -> dict | None:
+    """Reconstruct every diagnostic response and independently verified private key."""
+    directory = development_campaign_dir(private_root)
+    if guided_reviewer_registration(directory, reviewer_id, language) is None:
+        raise ValueError("qualification requires a signed, registered reviewer")
+    chosen = preparation["diagnostics"][language]
+    item_ids = [chosen["tutorial"], *chosen["calibration"]]
+    submissions = [row for row in read_jsonl(directory / "submissions.jsonl")
+                   if row.get("reviewerID") == reviewer_id and row.get("queue") == "diagnostic"
+                   and row.get("pass") == "first"]
+    if any(row.get("itemID") not in item_ids
+           or row.get("frameSHA256") != frame["frameSHA256"]
+           or row.get("auditDesignSHA256") != design["auditDesignSHA256"]
+           or row.get("humanProvenance") is not True for row in submissions):
+        raise ValueError("guided diagnostic responses do not match the frozen assignment")
+    by_id = {row["itemID"]: row for row in submissions}
+    if len(by_id) != len(submissions):
+        raise ValueError("duplicate guided diagnostic responses")
+    if len(by_id) != len(item_ids):
+        return None
+    root = private_root.resolve()
+    reference_path = private_file(root, root / "independent-diagnostic-reference.json",
+                                  "independent diagnostic reference")
+    reference = json.loads(reference_path.read_text(encoding="utf-8"))
+    reference_by_id = {row["itemID"]: row for row in reference["items"]}
+    if hashlib.sha256(reference_path.read_bytes()).hexdigest() != preparation["independentReferenceFileSHA256"] \
+            or digest(reference["rubric"]) != preparation["rubricSHA256"]:
+        raise ValueError("guided reference or scoring procedure changed")
+    physical_ranges = guided_context_ranges(private_root, frame)
+    items = []
+    for item_id in item_ids:
+        response = by_id[item_id]
+        answer = reference_by_id[item_id]
+        location, length = physical_ranges[item_id]
+        source = blind_item(frame, item_id)
+        items.append({
+            "step": "tutorial" if item_id == chosen["tutorial"] else "scoredCalibration",
+            "itemID": item_id,
+            "source": {"surface": source["surface"], "context": source["context"],
+                       "contextUtf16Location": location, "contextUtf16Length": length},
+            "submitted": {key: response.get(key) for key in ("action", "lemma", "pos", "reason")},
+            "reference": {"lemma": answer["lemma"], "pos": answer["pos"]},
+            "submissionSHA256": digest(response), "referenceItemSHA256": digest(answer),
+        })
+    return {"reviewerID": reviewer_id, "language": language,
+            "rubric": reference["rubric"][language],
+            "rubricSHA256": preparation["rubricSHA256"],
+            "referenceFileSHA256": preparation["independentReferenceFileSHA256"],
+            "items": items}
+
+
+def _validated_guided_decisions(task: dict, decisions: object) -> list[dict]:
+    scored = [item for item in task["items"] if item["step"] == "scoredCalibration"]
+    if not isinstance(decisions, list) or len(decisions) != len(scored):
+        raise ValueError("independent qualification requires both scored decisions")
+    checked = []
+    for item, decision in zip(scored, decisions):
+        if not isinstance(decision, dict) or set(decision) != {
+            "itemID", "submissionSHA256", "referenceItemSHA256", "assessment", "reason"
+        } or any(decision[name] != item[name] for name in (
+            "itemID", "submissionSHA256", "referenceItemSHA256"
+        )):
+            raise ValueError("scored decision differs from the frozen diagnostic evidence")
+        assessment, reason = decision["assessment"], decision["reason"]
+        if assessment not in {"acceptable", "notAcceptable", "unableToAssess"} \
+                or not isinstance(reason, str) or len(reason) > 3000:
+            raise ValueError("invalid independent scored decision")
+        same_answer = (item["submitted"]["action"] == "approve"
+                       and item["submitted"]["lemma"] == item["reference"]["lemma"]
+                       and item["submitted"]["pos"] == item["reference"]["pos"])
+        if assessment == "acceptable" and item["submitted"]["action"] != "approve":
+            raise ValueError("a non-answer cannot pass known-reference calibration")
+        if (assessment != "acceptable" or not same_answer) and not reason.strip():
+            raise ValueError("independent scoring discrepancy requires a reason")
+        checked.append({**decision, "reason": reason.strip()})
+    return checked
+
+
+def _validate_guided_qualification(private_root: Path, frame: dict, design: dict,
+                                   preparation: dict, row: dict) -> None:
+    """Recheck a stored verdict against the original frozen answers and attestation."""
+    if not isinstance(row, dict) or row.get("qualificationSHA256") != digest({
+        key: value for key, value in row.items() if key != "qualificationSHA256"
+    }):
+        raise ValueError("guided reviewer qualification changed")
+    reviewer_id, language = row.get("reviewerID"), row.get("language")
+    if not isinstance(reviewer_id, str) or language not in {"en", "de"}:
+        raise ValueError("guided reviewer qualification has an invalid reviewer or language")
+    task = _guided_verification_task(private_root, frame, design, preparation, reviewer_id, language)
+    attestation = row.get("independentVerification")
+    _, _, authorization = _calibration_session_authority(private_root)
+    if task is None or not isinstance(attestation, dict) \
+            or set(attestation) != {
+                "verifierID", "authorizationVerificationSHA256", "rubricSHA256",
+                "referenceFileSHA256", "tutorialSubmissionSHA256",
+                "tutorialReferenceItemSHA256", "scoredDecisions",
+            } or not isinstance(attestation["verifierID"], str) \
+            or not attestation["verifierID"].strip() \
+            or attestation["verifierID"] == reviewer_id \
+            or attestation["authorizationVerificationSHA256"] != authorization["verificationSHA256"] \
+            or attestation["rubricSHA256"] != task["rubricSHA256"] \
+            or attestation["referenceFileSHA256"] != task["referenceFileSHA256"] \
+            or attestation["tutorialSubmissionSHA256"] != task["items"][0]["submissionSHA256"] \
+            or attestation["tutorialReferenceItemSHA256"] != task["items"][0]["referenceItemSHA256"]:
+        raise ValueError("guided reviewer qualification lacks its signed independent evidence")
+    checked = _validated_guided_decisions(task, attestation["scoredDecisions"])
+    passed = all(decision["assessment"] == "acceptable" for decision in checked)
+    item_ids = [item["itemID"] for item in task["items"]]
+    if row.get("schemaVersion") != 1 or row.get("artifactKind") != "humanReviewerQualification" \
+            or row.get("humanProvenance") is not True \
+            or row.get("frameSHA256") != frame["frameSHA256"] \
+            or row.get("auditDesignSHA256") != design["auditDesignSHA256"] \
+            or row.get("calibrationItemIDs") != item_ids \
+            or row.get("calibrationSubmissionSHA256ByItemID") != {
+                item["itemID"]: item["submissionSHA256"] for item in task["items"]
+            } or row.get("calibrationReferenceSHA256") != task["referenceFileSHA256"] \
+            or row.get("calibrationResult") != ("passedKnownReferenceCalibration" if passed
+                                                    else "didNotPassKnownReferenceCalibration") \
+            or row.get("status") != ("qualified" if passed else "exploratory") \
+            or not isinstance(row.get("recordedAtUTC"), str) \
+            or not row["recordedAtUTC"].strip() \
+            or row.get("limitations") != ([] if passed else [
+                "Calibration did not pass the independently verified scored items"
+            ]):
+        raise ValueError("guided reviewer qualification verdict conflicts with independent evidence")
+
+
+def development_calibration_verification_next(private_root: Path, actor: dict) -> dict:
+    if actor["role"] != "verifier":
+        raise PermissionError("independent qualification requires a signed verifier session")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        frame, design, preparation = development_calibration_snapshot(private_root)
+        qualified = read_jsonl(directory / "qualifications.jsonl")
+        seen = set()
+        for row in qualified:
+            key = (row.get("reviewerID"), row.get("language"))
+            if key in seen:
+                raise ValueError("guided qualification evidence was duplicated")
+            _validate_guided_qualification(private_root, frame, design, preparation, row)
+            seen.add(key)
+        registrations = read_jsonl(directory / "reviewers.jsonl")
+        for row in sorted(registrations, key=lambda entry: entry["reviewerID"]):
+            reviewer_id, language = row["reviewerID"], row["proficiencyLanguage"]
+            if reviewer_id == actor["actorID"]:
+                raise ValueError("independent verifier cannot qualify their own review")
+            if (reviewer_id, language) in seen:
+                continue
+            task = _guided_verification_task(private_root, frame, design, preparation,
+                                              reviewer_id, language)
+            if task is not None:
+                return {"stage": "verify", **task}
+        return {"stage": "waitingForDiagnosticResponses", "remainingReviewers":
+                len(registrations) - len(seen)}
+
+
+def development_calibration_qualify(private_root: Path, actor: dict, body: dict) -> dict:
+    """Persist a signed-verifier attestation with immutable scored-answer bindings."""
+    if actor["role"] != "verifier":
+        raise PermissionError("independent qualification requires a signed verifier session")
+    if not isinstance(body, dict) or set(body) != {
+        "reviewerID", "language", "rubricSHA256", "referenceFileSHA256",
+        "decisions", "attested",
+    } or body["attested"] is not True:
+        raise ValueError("independent verifier must attest the exact frozen calibration")
+    reviewer_id, language = body["reviewerID"], body["language"]
+    if reviewer_id == actor["actorID"] or language not in {"en", "de"}:
+        raise ValueError("independent verifier cannot assess their own or another-language work")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        frame, design, preparation = development_calibration_snapshot(private_root)
+        task = _guided_verification_task(private_root, frame, design, preparation,
+                                         reviewer_id, language)
+        if task is None or body["rubricSHA256"] != task["rubricSHA256"] \
+                or body["referenceFileSHA256"] != task["referenceFileSHA256"]:
+            raise ValueError("qualification is incomplete or the frozen reference changed")
+        checked = _validated_guided_decisions(task, body["decisions"])
+        _, _, authorization = _calibration_session_authority(private_root)
+        attestation = {
+            "verifierID": actor["actorID"],
+            "authorizationVerificationSHA256": authorization["verificationSHA256"],
+            "rubricSHA256": task["rubricSHA256"],
+            "referenceFileSHA256": task["referenceFileSHA256"],
+            "tutorialSubmissionSHA256": task["items"][0]["submissionSHA256"],
+            "tutorialReferenceItemSHA256": task["items"][0]["referenceItemSHA256"],
+            "scoredDecisions": checked,
+        }
+        passed = all(decision["assessment"] == "acceptable" for decision in checked)
+        recorded = record_reviewer_qualification.__wrapped__(
+            frame, design, directory, reviewer_id=reviewer_id, language=language,
+            calibration_item_ids=[item["itemID"] for item in task["items"]],
+            calibration_result=("passedKnownReferenceCalibration" if passed
+                                else "didNotPassKnownReferenceCalibration"),
+            calibration_reference_sha256=task["referenceFileSHA256"],
+            limitations=["Calibration did not pass the independently verified scored items"]
+            if not passed else [], independent_verification=attestation,
+        )
+        return {"recorded": True, "reviewerID": reviewer_id,
+                "language": language, "status": recorded["status"]}
 
 
 def development_preflight_result(inventory: dict) -> dict:
@@ -1186,6 +1508,7 @@ def record_reviewer_qualification(
     calibration_result: str,
     calibration_reference_sha256: str,
     limitations: list[str],
+    independent_verification: dict | None = None,
 ) -> dict:
     evidence = imported_calibration(state_dir)
     if evidence is not None and any(
@@ -1254,6 +1577,8 @@ def record_reviewer_qualification(
         "recordedAtUTC": utc_now(),
         "humanProvenance": True,
     }
+    if independent_verification is not None:
+        value["independentVerification"] = independent_verification
     if prior:
         previous = prior[0]
         comparable = {key: entry for key, entry in value.items() if key != "recordedAtUTC"}
@@ -2068,6 +2393,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     else:
                         self._json(200, development_calibration_next(self.development_private_root, actor))
                     return
+                if parsed.path == "/api/development-calibration/verify-next" and self.development_campaign_enabled:
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "verifier":
+                        self._json(403, {"error": "independent verification requires a verifier session"})
+                    else:
+                        self._json(200, development_calibration_verification_next(
+                            self.development_private_root, actor))
+                    return
                 self._json(403, {"error": "development review is awaiting guided authorization"})
                 return
             if parsed.path == "/":
@@ -2126,6 +2461,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                         self._json(200, development_calibration_mutation(
                             self.development_private_root, actor, operations[self.path], self._body()
                         ))
+                    return
+                if self.development_campaign_enabled and self.path == "/api/development-calibration/qualify":
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "verifier":
+                        self._json(403, {"error": "independent qualification requires a verifier"})
+                    else:
+                        self._json(200, development_calibration_qualify(
+                            self.development_private_root, actor, self._body()))
                     return
                 if self.path in {"/api/development-start", "/api/development-prepare-calibration"} \
                         and self.development_campaign_enabled:
