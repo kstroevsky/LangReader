@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 from build_representative_book_development_audit_inventory import build_inventory, private_file
 from build_representative_book_probability_audit import (
     first_pass_roster_seal,
+    make_design,
     validate_design,
 )
 from representative_book_annotation_contract import VALID_POS
@@ -236,6 +237,11 @@ ul{padding-left:24px}li{margin:8px 0}
 #verification article p{white-space:pre-wrap}#verification label{display:block;margin:12px 0}
 #verification select,#verification textarea{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}
 #verification textarea{display:block;width:100%;min-height:76px}
+#freeze{margin-top:24px}#freeze label{display:block;margin:12px 0}
+#freeze input[type=number],#freeze textarea{font:inherit;padding:8px;max-width:100%;box-sizing:border-box}
+#freeze textarea{display:block;width:100%;min-height:80px}
+#freeze-procedures{white-space:pre-wrap;background:#f3f5f8;padding:16px;border-radius:8px}
+#freeze button{margin:8px 8px 8px 0}
 </style></head><body>
 <h1>Development audit</h1>
 <p>Check the selected development inputs and the remaining setup requirements.</p>
@@ -282,6 +288,24 @@ ul{padding-left:24px}li{margin:8px 0}
   </div>
   <button id="verification-retry">Refresh verification queue</button>
 </section>
+<section id="freeze" hidden>
+  <h2>Calibration budget freeze</h2>
+  <p>Complete independent EN and DE qualifications, then apply the signed timing and adjudication procedures to the observed effort. Record the numeric result and your reasoning before sealing the source.</p>
+  <p id="freeze-progress" role="status" aria-live="polite"></p>
+  <div id="freeze-fields" hidden>
+    <div id="freeze-procedures"></div>
+    <label>Forecast seconds per judgment
+      <input id="freeze-forecast" type="number" min="0" step="any" required></label>
+    <label>Adjudication reserve in seconds
+      <input id="freeze-reserve" type="number" min="0" step="1" required></label>
+    <label>Rationale for applying the signed procedures
+      <textarea id="freeze-rationale" maxlength="2000" required></textarea></label>
+    <label><input type="checkbox" id="freeze-authority">I applied the signed timing-estimator and adjudication-reserve procedures.</label>
+    <label><input type="checkbox" id="freeze-independent">The forecast and reserve were determined independently of response correctness.</label>
+    <button id="freeze-submit">Freeze budget and prepare review state</button>
+  </div>
+  <button id="freeze-refresh">Refresh calibration readiness</button>
+</section>
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
 const actionToken='__ACTION_TOKEN__';
@@ -300,6 +324,8 @@ let calibrationBusy=false;
 let calibrationLanguage=null;
 let verificationTask=null;
 let verificationBusy=false;
+let freezeProposal=null;
+let freezeBusy=false;
 async function calibrationAPI(path,body){
   const response=await fetch(path,{method:body?'POST':'GET',headers:{...actorHeader,'Content-Type':'application/json'},
     body:body?JSON.stringify(body):undefined,cache:'no-store'});
@@ -405,6 +431,55 @@ element('verification-submit').addEventListener('click',()=>verificationAction(a
     referenceFileSHA256:verificationTask.referenceFileSHA256,decisions,attested:true,
   });
   await loadVerification();
+}));
+async function loadFreezeProposal(){
+  const proposal=await calibrationAPI('/api/development-calibration/freeze');
+  freezeProposal=proposal;
+  element('freeze-fields').hidden=proposal.frozen;
+  if(proposal.frozen){
+    element('freeze-progress').textContent=`Frozen review state prepared. Design ${proposal.frozenAuditDesignSHA256}. Evidence ${proposal.calibrationEvidenceSHA256}.`;
+    return;
+  }
+  const recovery=proposal.stage==='freezeRecoveryRequired';
+  element('freeze-progress').textContent=`${recovery?'Freeze partially committed. Re-enter the exact original values to complete recovery.':'Ready for operator freeze.'}\n`+
+    `${proposal.reviewerCount} qualified reviewers · ${proposal.qualifiedLanguages.join('/').toUpperCase()} · ${proposal.diagnosticJudgments} calibration judgments · ${proposal.observedPersonSeconds} observed person-seconds.\n`+
+    `Source ${proposal.sourceJournalSHA256}. Proposal ${proposal.proposalSHA256}.`;
+  element('freeze-procedures').textContent=`Signed timing estimator procedure\n${proposal.timingEstimatorProcedure}\n\nSigned adjudication reserve procedure\n${proposal.adjudicationReserveProcedure}\n\nTime cap ${5400} active-person seconds.`;
+}
+async function freezeAction(work){
+  if(freezeBusy)return;
+  freezeBusy=true;
+  element('freeze-submit').disabled=true;
+  element('freeze-refresh').disabled=true;
+  try{await work();}
+  catch(error){element('freeze-progress').textContent=error.message;}
+  finally{
+    freezeBusy=false;
+    element('freeze-submit').disabled=false;
+    element('freeze-refresh').disabled=false;
+  }
+}
+element('freeze-refresh').addEventListener('click',()=>freezeAction(loadFreezeProposal));
+element('freeze-submit').addEventListener('click',()=>freezeAction(async()=>{
+  if(!freezeProposal||freezeProposal.frozen)throw new Error('Refresh the calibration freeze proposal.');
+  const forecast=Number(element('freeze-forecast').value);
+  const reserve=Number(element('freeze-reserve').value);
+  const rationale=element('freeze-rationale').value.trim();
+  if(!element('freeze-forecast').value||!Number.isFinite(forecast)||forecast<=0||
+     !element('freeze-reserve').value||!Number.isSafeInteger(reserve)||reserve<0||
+     !rationale||!element('freeze-authority').checked||!element('freeze-independent').checked){
+    throw new Error('Enter valid numeric values, a rationale, and both attestations.');
+  }
+  const response=await fetch('/api/development-calibration/freeze',{
+    method:'POST',headers:{...actorHeader,'Content-Type':'application/json',
+      'X-Development-Action':actionToken},cache:'no-store',body:JSON.stringify({
+        proposalSHA256:freezeProposal.proposalSHA256,
+        forecastSecondsPerJudgment:forecast,adjudicationReserveSeconds:reserve,
+        rationale,procedureAuthorityAttested:true,correctnessIndependentAttested:true,
+      })});
+  const result=await response.json();
+  if(!response.ok)throw new Error(result.error||'Calibration freeze failed');
+  await loadFreezeProposal();
 }));
 async function loadCalibration(){
   const state=await calibrationAPI('/api/development-calibration/next');
@@ -528,6 +603,8 @@ if(campaignEnabled){
       .then(actor=>{
         if(actor.role==='operator'){
           showCampaignState(true);
+          element('freeze').hidden=false;
+          loadFreezeProposal().catch(error=>{element('freeze-progress').textContent=error.message;});
         }else if(actor.role==='reviewer'){
           calibrationLanguage=actor.language;
           element('calibration-language').textContent=actor.language==='en'?'English':'German';
@@ -1039,6 +1116,9 @@ def development_calibration_next(private_root: Path, actor: dict) -> dict:
     directory = development_campaign_dir(private_root)
     with state_transaction(directory):
         frame, design, preparation = development_calibration_snapshot(private_root)
+        if (directory / "calibration-evidence-source.json").exists() \
+                or (directory / "calibration-evidence-source.json").is_symlink():
+            return {"stage": "calibrationFrozen", "item": None}
         if actor["role"] != "reviewer":
             return {"stage": "independentVerificationPending" if actor["role"] == "verifier"
                     else "calibrationInProgress", "item": None}
@@ -1096,6 +1176,9 @@ def development_calibration_mutation(private_root: Path, actor: dict,
         raise ValueError("calibration action includes unassigned fields")
     directory = development_campaign_dir(private_root)
     with state_transaction(directory):
+        if (directory / "calibration-evidence-source.json").exists() \
+                or (directory / "calibration-evidence-source.json").is_symlink():
+            raise ValueError("calibration is sealed; reviewer mutation is closed")
         frame, design, preparation = development_calibration_snapshot(private_root)
         reviewer_id, language = actor["actorID"], actor["language"]
         if operation == "register":
@@ -1274,6 +1357,9 @@ def development_calibration_verification_next(private_root: Path, actor: dict) -
     directory = development_campaign_dir(private_root)
     with state_transaction(directory):
         frame, design, preparation = development_calibration_snapshot(private_root)
+        if (directory / "calibration-evidence-source.json").exists() \
+                or (directory / "calibration-evidence-source.json").is_symlink():
+            return {"stage": "calibrationFrozen", "remainingReviewers": 0}
         qualified = read_jsonl(directory / "qualifications.jsonl")
         seen = set()
         for row in qualified:
@@ -1311,6 +1397,9 @@ def development_calibration_qualify(private_root: Path, actor: dict, body: dict)
         raise ValueError("independent verifier cannot assess their own or another-language work")
     directory = development_campaign_dir(private_root)
     with state_transaction(directory):
+        if (directory / "calibration-evidence-source.json").exists() \
+                or (directory / "calibration-evidence-source.json").is_symlink():
+            raise ValueError("calibration is sealed; qualification mutation is closed")
         frame, design, preparation = development_calibration_snapshot(private_root)
         task = _guided_verification_task(private_root, frame, design, preparation,
                                          reviewer_id, language)
@@ -1415,6 +1504,37 @@ def atomic_private_json(path: Path, value: dict) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def immutable_private_json(path: Path, value: dict) -> None:
+    """Commit a private evidence file once, preserving identical retries."""
+    payload = (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError("immutable development evidence path is unsafe")
+    if path.exists():
+        if not path.is_file() or stat.S_IMODE(path.stat().st_mode) != 0o600 \
+                or path.read_bytes() != payload:
+            raise ValueError("immutable development evidence conflicts with existing contents")
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+            temporary = Path(output.name)
+            os.chmod(temporary, 0o600)
+            output.write(payload)
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(temporary, path, follow_symlinks=False)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file() \
+                    or stat.S_IMODE(path.stat().st_mode) != 0o600 \
+                    or path.read_bytes() != payload:
+                raise ValueError("concurrent immutable development evidence conflicts")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def imported_calibration(state_dir: Path) -> dict | None:
     path = state_dir / "calibration-evidence.json"
     if not path.is_file():
@@ -1501,6 +1621,239 @@ def export_calibration_evidence(frame: dict, design: dict, state_dir: Path, outp
     validate_calibration_evidence(evidence, frame, design)
     atomic_private_json(output, evidence)
     return evidence
+
+
+_CALIBRATION_SOURCE_FILES = (
+    "reviewers.jsonl", "submissions.jsonl", "qualifications.jsonl",
+    "timer-events.jsonl", "adjudications.jsonl",
+)
+
+
+def _calibration_source_fingerprint(directory: Path) -> str:
+    """Bind the freeze to exact source bytes, including absent optional journals."""
+    hashes = {}
+    for name in _CALIBRATION_SOURCE_FILES:
+        path = directory / name
+        if path.is_symlink() or (path.exists() and (
+            not path.is_file() or stat.S_IMODE(path.stat().st_mode) != 0o600
+        )):
+            raise ValueError("calibration source journal is unsafe")
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    return digest(hashes)
+
+
+def _development_freeze_proposal_locked(private_root: Path) -> tuple[dict, dict, dict, dict]:
+    """Check complete signed EN/DE coverage and all source evidence under the writer lock."""
+    directory = development_campaign_dir(private_root)
+    frame, design, preparation = development_calibration_snapshot(private_root)
+    procedures = verified_development_calibration_procedures(private_root)
+    log = export_human_label_log_unlocked(frame, design, directory)
+    if log["timerSummary"]["activeReviewers"]:
+        raise ValueError("pause all calibration sessions before freezing the budget")
+    # An expired session must be explicitly settled before its source is sealed.
+    sessions = {}
+    for event in log["timerEvents"]:
+        sessions[event["reviewerID"]] = event["action"] == "start"
+    if any(sessions.values()):
+        raise ValueError("close all calibration timer intervals before freezing the budget")
+    registrations = log["reviewers"]
+    qualifications = log["qualifications"]
+    if not registrations or len(qualifications) != len(registrations):
+        raise ValueError("all registered calibration reviewers require independent qualification")
+    registered = {}
+    for row in registrations:
+        reviewer_id = row.get("reviewerID")
+        language = row.get("proficiencyLanguage")
+        guided_reviewer_registration(directory, reviewer_id, language)
+        registered[reviewer_id] = language
+    if len(registered) != len(registrations):
+        raise ValueError("calibration registration is duplicated")
+    seen = set()
+    qualified_languages = set()
+    for row in qualifications:
+        reviewer_id, language = row.get("reviewerID"), row.get("language")
+        if reviewer_id in seen or registered.get(reviewer_id) != language:
+            raise ValueError("calibration qualification does not match signed reviewer registration")
+        _validate_guided_qualification(private_root, frame, design, preparation, row)
+        seen.add(reviewer_id)
+        if row["status"] == "qualified":
+            qualified_languages.add(language)
+    if qualified_languages != {"en", "de"}:
+        raise ValueError("independently verified qualified reviewers are required in EN and DE")
+    source_sha = _calibration_source_fingerprint(directory)
+    proposal = {
+        "sourceJournalSHA256": source_sha,
+        "sourceFrameSHA256": frame["frameSHA256"],
+        "calibrationDesignSHA256": design["auditDesignSHA256"],
+        "authorizationVerificationSHA256": procedures["authorizationVerificationSHA256"],
+        "observedPersonSeconds": log["timerSummary"]["personSeconds"],
+        "diagnosticJudgments": len(log["entries"]),
+        "reviewerCount": len(registrations),
+        "qualifiedLanguages": sorted(qualified_languages),
+    }
+    proposal["proposalSHA256"] = digest(proposal)
+    return frame, design, log, {**proposal, **procedures}
+
+
+def _frozen_calibration_status_locked(private_root: Path, proposal: dict,
+                                      frame: dict, calibration_design: dict,
+                                      source_log: dict) -> dict:
+    directory = development_campaign_dir(private_root)
+    evidence_path = directory / "calibration-evidence-source.json"
+    if not evidence_path.exists() and not evidence_path.is_symlink():
+        return {"stage": "calibrationReadyToFreeze", "frozen": False}
+    if evidence_path.is_symlink() or not evidence_path.is_file() \
+            or stat.S_IMODE(evidence_path.stat().st_mode) != 0o600:
+        raise ValueError("sealed calibration source evidence is unsafe")
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    validate_calibration_evidence(evidence, frame, calibration_design)
+    sealed_log = evidence["sourceHumanLabelLog"]
+    if evidence["sourceFrame"] != frame or evidence["sourceDesign"] != calibration_design \
+            or any(sealed_log.get(key) != source_log.get(key) for key in (
+                "entries", "adjudications", "reviewers", "qualifications", "timerEvents",
+                "firstPassRosterSeal",
+            )):
+        raise ValueError("sealed calibration source differs from the current signed evidence")
+    receipt_path = directory / "calibration-freeze.json"
+    if not receipt_path.exists() and not receipt_path.is_symlink():
+        return {"stage": "freezeRecoveryRequired", "frozen": False}
+    if receipt_path.is_symlink() or not receipt_path.is_file() \
+            or stat.S_IMODE(receipt_path.stat().st_mode) != 0o600:
+        raise ValueError("calibration freeze receipt is unsafe")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    if receipt.get("freezeSHA256") != digest({
+        key: value for key, value in receipt.items() if key != "freezeSHA256"
+    }) or receipt.get("sourceJournalSHA256") != proposal["sourceJournalSHA256"] \
+            or receipt.get("proposalSHA256") != proposal["proposalSHA256"] \
+            or receipt.get("calibrationEvidenceSHA256") != evidence.get("calibrationEvidenceSHA256"):
+        raise ValueError("frozen calibration receipt conflicts with source evidence")
+    target = directory / "frozen-review-state"
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        raise ValueError("frozen review directory is unsafe")
+    design_path = target / "audit-design.json"
+    if design_path.is_symlink() or not design_path.is_file() \
+            or stat.S_IMODE(design_path.stat().st_mode) != 0o600:
+        raise ValueError("frozen review design is missing or unsafe")
+    design = json.loads(design_path.read_text(encoding="utf-8"))
+    frame = evidence["sourceFrame"]
+    validate_design(frame, design)
+    if design["auditDesignSHA256"] != receipt["frozenAuditDesignSHA256"]:
+        raise ValueError("frozen review design differs from approved freeze")
+    validate_calibration_evidence(evidence, frame, design)
+    imported = imported_calibration(target)
+    if imported != evidence:
+        return {"stage": "freezeRecoveryRequired", "frozen": False}
+    with state_transaction(target):
+        source_reviewers = evidence["sourceHumanLabelLog"]["reviewers"]
+        source_events = evidence["sourceHumanLabelLog"]["timerEvents"]
+        if read_jsonl(target / "reviewers.jsonl")[:len(source_reviewers)] != source_reviewers \
+                or read_jsonl(target / "timer-events.jsonl")[:len(source_events)] != source_events:
+            raise ValueError("frozen review state does not preserve calibration person-time and registrations")
+    return {"stage": "frozenReviewPrepared", "frozen": True,
+            "frozenAuditDesignSHA256": design["auditDesignSHA256"],
+            "calibrationEvidenceSHA256": evidence["calibrationEvidenceSHA256"]}
+
+
+def development_calibration_freeze_proposal(private_root: Path) -> dict:
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        frame, design, source_log, proposal = _development_freeze_proposal_locked(private_root)
+        return {**proposal, **_frozen_calibration_status_locked(
+            private_root, proposal, frame, design, source_log,
+        )}
+
+
+def freeze_development_calibration(private_root: Path, actor: dict, body: dict) -> dict:
+    """Seal one source snapshot, freeze its budget and idempotently import to review state."""
+    if actor["role"] != "operator" or not isinstance(body, dict) or set(body) != {
+        "proposalSHA256", "forecastSecondsPerJudgment", "adjudicationReserveSeconds",
+        "procedureAuthorityAttested", "correctnessIndependentAttested", "rationale",
+    } or body["procedureAuthorityAttested"] is not True \
+            or body["correctnessIndependentAttested"] is not True \
+            or not isinstance(body["rationale"], str) \
+            or not 1 <= len(body["rationale"].strip()) <= 2000:
+        raise ValueError("operator must attest the signed timing procedure and budget rationale")
+    forecast, reserve = body["forecastSecondsPerJudgment"], body["adjudicationReserveSeconds"]
+    try:
+        valid_forecast = (not isinstance(forecast, bool)
+                          and isinstance(forecast, (int, float))
+                          and math.isfinite(float(forecast)) and forecast > 0)
+    except (OverflowError, ValueError):
+        valid_forecast = False
+    if not valid_forecast or isinstance(reserve, bool) or not isinstance(reserve, int) or reserve < 0:
+        raise ValueError("forecast must be positive and finite; adjudication reserve must be nonnegative seconds")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        frame, design, source_log, proposal = _development_freeze_proposal_locked(private_root)
+        if body["proposalSHA256"] != proposal["proposalSHA256"]:
+            raise ValueError("calibration freeze proposal is stale; review the current observed effort")
+        frozen = make_design(
+            frame, seed=design["seed"], quotas=design["quotas"],
+            diagnostic_ids=design["diagnosticIDs"],
+            time_limit_person_seconds=design["timeLimitPersonSeconds"],
+            forecast_seconds_per_judgment=forecast, adjudication_reserve_seconds=reserve,
+            lambdas=design["registeredLambdas"],
+        )
+        if any(frozen[key] != value for key, value in design.items()
+               if key not in {"reviewBudget", "auditDesignSHA256"}):
+            raise ValueError("budget freeze changed the previously selected probability sample")
+        observed = source_log["timerSummary"]["personSeconds"]
+        if observed + 2 * forecast + reserve > design["timeLimitPersonSeconds"]:
+            raise ValueError("approved forecast and reserve leave no capacity for first and second review")
+        source_path = directory / "calibration-evidence-source.json"
+        if source_path.is_symlink():
+            raise ValueError("sealed calibration evidence is unsafe")
+        if source_path.exists():
+            if not source_path.is_file() or stat.S_IMODE(source_path.stat().st_mode) != 0o600:
+                raise ValueError("sealed calibration evidence is unsafe")
+            evidence = json.loads(source_path.read_text(encoding="utf-8"))
+            sealed_log = evidence.get("sourceHumanLabelLog", {})
+            if any(sealed_log.get(key) != source_log.get(key) for key in (
+                "entries", "adjudications", "reviewers", "qualifications", "timerEvents",
+                "firstPassRosterSeal",
+            )) or evidence.get("sourceFrame") != frame or evidence.get("sourceDesign") != design:
+                raise ValueError("sealed calibration source differs from current evidence")
+        else:
+            evidence = {
+                "schemaVersion": 1, "artifactKind": "humanCalibrationEvidence",
+                "sourceFrame": frame, "sourceDesign": design, "sourceHumanLabelLog": source_log,
+            }
+            evidence["calibrationEvidenceSHA256"] = digest(evidence)
+        validate_calibration_evidence(evidence, frame, frozen)
+        receipt = {
+            "schemaVersion": 1, "artifactKind": "developmentCalibrationBudgetFreeze",
+            "proposalSHA256": proposal["proposalSHA256"],
+            "sourceJournalSHA256": proposal["sourceJournalSHA256"],
+            "authorizationVerificationSHA256": proposal["authorizationVerificationSHA256"],
+            "operatorID": actor["actorID"],
+            "procedureAuthorityAttested": True,
+            "correctnessIndependentAttested": True,
+            "rationale": body["rationale"].strip(),
+            "observedPersonSeconds": observed,
+            "forecastSecondsPerJudgment": forecast,
+            "adjudicationReserveSeconds": reserve,
+            "plannedMaxJudgments": len(frozen["reviewOrder"]) + math.ceil(len(frozen["reviewOrder"]) / 5),
+            "projectedFullReviewSeconds": observed + forecast * (
+                len(frozen["reviewOrder"]) + math.ceil(len(frozen["reviewOrder"]) / 5)
+            ) + reserve,
+            "calibrationEvidenceSHA256": evidence["calibrationEvidenceSHA256"],
+            "frozenAuditDesignSHA256": frozen["auditDesignSHA256"],
+        }
+        receipt["freezeSHA256"] = digest(receipt)
+        target = directory / "frozen-review-state"
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError("frozen review directory is unsafe")
+        # Sealing the source first blocks every later guided state mutation, even if
+        # the subsequent target import is interrupted. Retrying restores that import.
+        immutable_private_json(source_path, evidence)
+        immutable_private_json(target / "audit-design.json", frozen)
+        immutable_private_json(directory / "calibration-freeze.json", receipt)
+        import_calibration_evidence(frame, frozen, target, evidence)
+        return {**_frozen_calibration_status_locked(
+                    private_root, proposal, frame, design, source_log,
+                ),
+                "projectedFullReviewSeconds": receipt["projectedFullReviewSeconds"],
+                "timeLimitPersonSeconds": design["timeLimitPersonSeconds"]}
 
 
 def item_index(frame: dict) -> dict[str, tuple[dict, dict]]:
@@ -2452,6 +2805,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     actor = self._development_actor()
                     self._json(200 if actor else 401, actor or {"error": "actor session expired or unavailable"})
                     return
+                if parsed.path == "/api/development-calibration/freeze" and self.development_campaign_enabled:
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "operator":
+                        self._json(403, {"error": "calibration freeze requires an operator"})
+                    else:
+                        self._json(200, development_calibration_freeze_proposal(self.development_private_root))
+                    return
                 if parsed.path == "/api/development-calibration/next" and self.development_campaign_enabled:
                     actor = self._development_actor()
                     if actor is None:
@@ -2512,6 +2874,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         try:
             if self.development_private_root is not None:
+                if self.development_campaign_enabled and self.path == "/api/development-calibration/freeze":
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "operator":
+                        self._json(403, {"error": "calibration freeze requires an operator"})
+                    elif not self._development_action_allowed():
+                        self._json(403, {"error": "calibration freeze requires a same-origin operator action"})
+                    else:
+                        self._json(200, freeze_development_calibration(
+                            self.development_private_root, actor, self._body()))
+                    return
                 operations = {
                     "/api/development-calibration/register": "register",
                     "/api/development-calibration/timer": "timer",
