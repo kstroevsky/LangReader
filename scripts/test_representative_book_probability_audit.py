@@ -2655,6 +2655,34 @@ def test_first_pass_assignment_reserve_and_recovery() -> None:
             ), "stale or expired",
         )
 
+    # An invitation can shorten a lease, and replacement credentials cannot
+    # restart the same timer or extend it beyond the session cap.
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+        expect_error(lambda: claim_first_pass_item(
+            frame, short_design, state, "r1", epoch_seconds=1000, resume=True, authority_deadline=1000,
+        ), "authority expired")
+        lease = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1000,
+                                      resume=True, authority_deadline=1030)
+        assert lease["expiresEpochSeconds"] == 1030
+        assert claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1005,
+                                     resume=True, authority_deadline=1020)["expiresEpochSeconds"] == 1020
+        assert renew_first_pass_assignment(state, short_design, "r1", lease["assignmentID"],
+                                          epoch_seconds=1010, authority_deadline=1040)["expiresEpochSeconds"] == 1040
+        assert renew_first_pass_assignment(state, short_design, "r1", lease["assignmentID"],
+                                          epoch_seconds=1015, authority_deadline=1025)["expiresEpochSeconds"] == 1025
+        expect_error(lambda: submit_first_pass_assignment(
+            frame, short_design, state, response("r1", lease["item"]["itemID"]),
+            lease["assignmentID"], epoch_seconds=1040,
+        ), "stale or expired")
+        timer = review_timer_summary(read_jsonl(state / "timer-events.jsonl"), short_design, now=1040)
+        assert timer["personSeconds"] == 25
+        assert not timer["activeReviewers"]
+        assert not read_jsonl(state / "submissions.jsonl")
+
     # A crash after the response append but before the assignment completion
     # event must preserve the answer and unblock subsequent assignment claims.
     with tempfile.TemporaryDirectory() as raw, patch(

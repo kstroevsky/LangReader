@@ -194,6 +194,42 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
         expect_invalid(lambda: server.development_probability_actor_session(root, probability_token), "")
         path.write_bytes(original)
         assert server.current_development_probability_admission(root) == admission
+
+    # Internal synthetic integration only. The production HTTP queue remains closed.
+    def mutate(operation, body, token=probability_token):
+        return server._development_first_pass_mutation(root, token, operation, body)
+
+    second = server.issue_development_probability_actor_session(root, "synthetic-en-second", "second", "en")
+    german = server.issue_development_probability_actor_session(root, "synthetic-German-reviewer", "first", "de")
+    expect_invalid(lambda: mutate("claim", {}, second), "first reviewer session")
+    expect_invalid(lambda: mutate("claim", {}, "x" * 43), "first reviewer session")
+    expect_invalid(lambda: mutate("claim", {"reviewerID": "another"}), "request fields")
+    original_costs = costs.read_bytes()
+    costs.write_bytes(original_costs + b" ")
+    expect_invalid(lambda: mutate("claim", {}), "")
+    costs.write_bytes(original_costs)
+    claim = mutate("claim", {})
+    item = claim["item"]
+    assert item["language"] == "en"
+    assert item["contextUtf16Length"] == item["utf16Length"]
+    assert set(item) == {"itemID", "language", "surface", "context", "contextFingerprint", "sourceUnitNumber",
+                         "sampledUnitIndex", "utf16Location", "utf16Length", "contextUtf16Location", "contextUtf16Length"}
+    assignment = {"assignmentID": claim["assignmentID"]}
+    assert mutate("claim", {})["assignmentID"] == claim["assignmentID"]
+    expect_invalid(lambda: mutate("renew", assignment, german), "signed scope")
+    assert mutate("renew", assignment)["assignmentID"] == claim["assignmentID"]
+    assert mutate("pause", assignment) == {"paused": True}
+    expect_invalid(lambda: mutate("renew", assignment), "stale or expired")
+    replacement = mutate("claim", {})
+    assert replacement["item"] == item and replacement["assignmentID"] != claim["assignmentID"]
+    answer = {"assignmentID": replacement["assignmentID"], "itemID": item["itemID"],
+              "action": "cannotJudge", "reason": "Synthetic uncertainty"}
+    expect_invalid(lambda: mutate("submit", {**answer, "pass": "second"}), "request fields")
+    accepted = mutate("submit", answer)
+    assert accepted["accepted"] and not accepted["replayed"]
+    assert mutate("submit", answer) == {**accepted, "replayed": True}
+    expect_invalid(lambda: mutate("submit", {**answer, "reason": "Changed"}), "immutable")
+    assert not server._first_pass_assignments(server.development_campaign_dir(root) / "frozen-review-state")[1]
     return probability_token
 
 

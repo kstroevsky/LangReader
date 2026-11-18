@@ -2176,6 +2176,83 @@ def development_probability_actor_session(private_root: Path, token: str) -> dic
         return _development_probability_actor_session_locked(private_root, token)
 
 
+def _development_first_pass_mutation(private_root: Path, token: str, operation: str,
+                                     value: dict) -> dict:
+    """Admission-bound first-pass operations; internal until lifecycle verification is complete."""
+    fields = {
+        "claim": set(),
+        "renew": {"assignmentID"},
+        "pause": {"assignmentID"},
+        "submit": {"assignmentID", "itemID", "action", "lemma", "pos", "reason"},
+    }
+    if operation not in fields or not isinstance(value, dict) or set(value) - fields[operation]:
+        raise ValueError("invalid guided first-pass request fields")
+    if operation != "claim" and (not isinstance(value.get("assignmentID"), str)
+                                  or not value["assignmentID"]):
+        raise ValueError("guided first-pass operation requires an assignment ID")
+    if operation == "submit" and any(not isinstance(field, str) for field in value.values()):
+        raise ValueError("guided first-pass response fields must be strings")
+
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        raise ValueError("first-pass work requires a signed first reviewer session")
+    with state_transaction(directory):
+        actor = _development_probability_actor_session_locked(private_root, token)
+        if actor is None or actor["role"] != "first":
+            raise ValueError("first-pass work requires a signed first reviewer session")
+        root, frame, design, _ = _development_regeneration_inputs_locked(private_root)
+        ranges = guided_context_ranges(root, frame)
+        state_dir = directory / "frozen-review-state"
+        reviewer_id, language = actor["actorID"], actor["language"]
+        with state_transaction(state_dir):
+            now = time.time()
+            deadline = actor["expiresAtEpoch"]
+            if now >= deadline:
+                raise ValueError("review authority expired")
+            if guided_reviewer_registration(state_dir, reviewer_id, language) is None or not reviewer_is_qualified(
+                state_dir, reviewer_id, language, frame_sha256=frame["frameSHA256"],
+                audit_design_sha256=design["auditDesignSHA256"],
+            ):
+                raise ValueError("first reviewer lacks the imported language qualification")
+            if operation == "claim":
+                result = claim_first_pass_item.__wrapped__(
+                    frame, design, state_dir, reviewer_id, epoch_seconds=now, resume=True,
+                    authority_deadline=deadline,
+                )
+                if result["item"] is not None:
+                    item = result["item"]
+                    if item["language"] != language:
+                        raise ValueError("assigned item differs from signed language")
+                    location, length = ranges[item["itemID"]]
+                    result["item"] = {**item, "contextUtf16Location": location, "contextUtf16Length": length}
+                return result
+
+            assignment_id = value["assignmentID"]
+            claims, _ = _first_pass_assignments(state_dir)
+            claim = claims.get(assignment_id)
+            if claim is None or claim["reviewerID"] != reviewer_id \
+                    or claim["frameSHA256"] != frame["frameSHA256"] \
+                    or claim["auditDesignSHA256"] != design["auditDesignSHA256"] \
+                    or blind_item(frame, claim["itemID"])["language"] != language \
+                    or claim["itemID"] not in ranges:
+                raise ValueError("first-pass assignment does not belong to the signed scope")
+            if operation == "renew":
+                return renew_first_pass_assignment.__wrapped__(
+                    state_dir, design, reviewer_id, assignment_id, epoch_seconds=now,
+                    authority_deadline=deadline,
+                )
+            if operation == "pause":
+                record_timer_event.__wrapped__(state_dir, design, reviewer_id, "pause",
+                                               epoch_seconds=now, assignment_id=assignment_id)
+                return {"paused": True}
+            response = {key: field for key, field in value.items() if key != "assignmentID"}
+            response.update(reviewerID=reviewer_id, queue="probability", **{"pass": "first"})
+            # A submission closes its lease and timer. The next prompt requires a new claim.
+            return submit_first_pass_assignment.__wrapped__(
+                frame, design, state_dir, response, assignment_id, epoch_seconds=now,
+            )
+
+
 def development_probability_readiness(private_root: Path, actor: dict) -> dict:
     """Operator-only setup status, with outcome-free workload and effort projections."""
     directory = development_campaign_dir(private_root)
@@ -3046,16 +3123,21 @@ def save_submission(frame: dict, design: dict, state_dir: Path, value: dict) -> 
 
 @serialized_state_change
 def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
-                          *, epoch_seconds: float | None = None, resume: bool = False) -> dict:
+                          *, epoch_seconds: float | None = None, resume: bool = False,
+                          authority_deadline: float | None = None) -> dict:
     """Exclusively assign one first-pass item within the frozen budget."""
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
     active = _settle_first_pass_assignments(state_dir, design, now)
-    return _claim_first_pass_item_locked(frame, design, state_dir, reviewer_id, now, active, resume=resume)
+    return _claim_first_pass_item_locked(frame, design, state_dir, reviewer_id, now, active,
+                                         resume=resume, authority_deadline=authority_deadline)
 
 
 def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
                                  reviewer_id: str, now: float, active: dict[str, dict],
-                                 *, predecessor_id: str | None = None, resume: bool = False) -> dict:
+                                 *, predecessor_id: str | None = None, resume: bool = False,
+                                 authority_deadline: float | None = None) -> dict:
+    if authority_deadline is not None and now >= authority_deadline:
+        raise ValueError("review authority expired")
     timer_events = read_jsonl(state_dir / "timer-events.jsonl")
     timer = review_timer_summary(timer_events, design, now=now)
     starting = reviewer_id not in timer["activeReviewers"]
@@ -3067,9 +3149,16 @@ def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
         if claim["frameSHA256"] != frame["frameSHA256"] or \
                 claim["auditDesignSHA256"] != design["auditDesignSHA256"]:
             raise ValueError("active assignment belongs to a different frozen design")
+        expires = claim["expiresEpochSeconds"]
+        if authority_deadline is not None and authority_deadline < expires:
+            expires = authority_deadline
+            append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+                "action": "renew", "assignmentID": claim["assignmentID"], "epochSeconds": now,
+                "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
+            })
         return {
             "item": blind_item(frame, claim["itemID"]), "assignmentID": claim["assignmentID"],
-            "expiresEpochSeconds": claim["expiresEpochSeconds"], "statusMessage": "Assigned first-pass item resumed.",
+            "expiresEpochSeconds": expires, "statusMessage": "Assigned first-pass item resumed.",
             "allowedPOS": sorted(VALID_POS),
             "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first"),
         }
@@ -3086,6 +3175,8 @@ def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
         if event["reviewerID"] == reviewer_id and event["action"] == "start"
     )
     expires = min(now + FIRST_PASS_LEASE_SECONDS, session_start + design["sessionLimitSeconds"])
+    if authority_deadline is not None:
+        expires = min(expires, authority_deadline)
     claim = {
         "action": "claim", "assignmentID": secrets.token_hex(16),
         "frameSHA256": frame["frameSHA256"], "auditDesignSHA256": design["auditDesignSHA256"],
@@ -3111,8 +3202,11 @@ def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
 
 @serialized_state_change
 def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
-                                assignment_id: str, *, epoch_seconds: float | None = None) -> dict:
+                                assignment_id: str, *, epoch_seconds: float | None = None,
+                                authority_deadline: float | None = None) -> dict:
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
+    if authority_deadline is not None and now >= authority_deadline:
+        raise ValueError("review authority expired")
     active = _settle_first_pass_assignments(state_dir, design, now)
     claim = active.get(assignment_id)
     if claim is None or claim["reviewerID"] != reviewer_id or \
@@ -3122,12 +3216,16 @@ def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
     session_start = max(event["epochSeconds"] for event in events
                         if event["reviewerID"] == reviewer_id and event["action"] == "start")
     expires = min(now + FIRST_PASS_LEASE_SECONDS, session_start + design["sessionLimitSeconds"])
-    if expires > claim["expiresEpochSeconds"]:
+    if authority_deadline is not None:
+        expires = min(expires, authority_deadline)
+    else:
+        expires = max(expires, claim["expiresEpochSeconds"])
+    if expires != claim["expiresEpochSeconds"]:
         append_jsonl(state_dir / "first-pass-assignments.jsonl", {
             "action": "renew", "assignmentID": assignment_id, "epochSeconds": now,
             "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
         })
-    return {"assignmentID": assignment_id, "expiresEpochSeconds": max(expires, claim["expiresEpochSeconds"])}
+    return {"assignmentID": assignment_id, "expiresEpochSeconds": expires}
 
 
 @serialized_state_change
