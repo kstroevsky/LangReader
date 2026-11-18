@@ -6,6 +6,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from analyze_representative_book_probability_audit import (
     _deterministic_difference,
     _load_predictions,
     binomial_cdf,
+    capture_scheduled_outputs,
     cp_bounds,
     evaluate,
     joint_region,
@@ -44,6 +46,7 @@ from build_representative_book_development_feasibility import (
     _unique_to_absent_diagnostics,
     _weighted_bounds,
     _wilson_lower,
+    build_feasibility_report,
 )
 from simulate_representative_book_probability_audit import (
     SCENARIOS, _compressed_population, _synthetic_outcome, simulate,
@@ -69,9 +72,12 @@ from freeze_representative_book_experiment import (
 import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 from representative_book_lexical_identity import canonical_lemma, lexical_key
 from representative_book_probability_audit_contract import (
+    DEVELOPMENT_REGENERATION_INPUTS,
     MODES,
     certificate_identity,
     development_producer_binding,
+    development_package_path,
+    validate_development_regeneration_selection,
     read_development_source_bundles,
     validate_development_producer_outputs,
     digest,
@@ -700,6 +706,16 @@ def test_unique_to_absent_analysis_evidence() -> None:
 
         manifest = {"runs": runs}
         result = _unique_to_absent_diagnostics(frame, design, manifest, predictions)
+        snapshot = {row["outputPath"]: Path(row["outputPath"]).read_bytes() for row in runs}
+        changed_path = Path(runs[0]["outputPath"])
+        changed_path.write_bytes(b"invalid replacement")
+        assert _unique_to_absent_diagnostics(
+            frame, design, manifest, predictions, output_bytes=snapshot,
+        ) == result
+        expect_error(lambda: _unique_to_absent_diagnostics(
+            frame, design, manifest, predictions, output_bytes={},
+        ), "missing from captured snapshot")
+        changed_path.write_bytes(snapshot[str(changed_path)])
         assert result["total"]["occurrenceCount"] == 8
         confidence = result["breakdowns"]["analysisConfidence"]
         assert {name: summary["occurrenceCount"] for name, summary in confidence.items()} == {
@@ -1086,7 +1102,15 @@ def test_development_feasibility_diagnostics() -> None:
                 "outputSHA256": hashlib.sha256(output.read_bytes()).hexdigest(),
             }]}
 
-        split = _split_event_diagnostics(frame, manifest_for([event]))
+        original_manifest = manifest_for([event])
+        split = _split_event_diagnostics(frame, original_manifest)
+        snapshot = {str(output): output.read_bytes()}
+        output.write_bytes(b"invalid replacement")
+        assert _split_event_diagnostics(frame, original_manifest, output_bytes=snapshot) == split
+        expect_error(lambda: _split_event_diagnostics(
+            frame, original_manifest, output_bytes={},
+        ), "missing from captured snapshot")
+        output.write_bytes(snapshot[str(output)])
         assert split["A-requested"]["minimumEvaluableEventsForClaim"] is None
         assert split["B-requested"]["actualEmittedEvents"] == 1
         assert split["B-requested"]["minimumAdditionalEmittedEventsForClaim"] == 249
@@ -1379,7 +1403,10 @@ def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
 
     stanza_module.Pipeline = fake_pipeline
     with tempfile.TemporaryDirectory() as raw:
-        directory = Path(raw)
+        campaign = Path(raw).resolve() / ".development-audit-campaign"
+        campaign.mkdir(mode=0o700)
+        directory = campaign / "regeneration"
+        directory.mkdir(mode=0o700)
         model_dir = directory / "models"
         model_dir.mkdir()
         model = model_dir / "tokenize.pt"
@@ -1453,6 +1480,8 @@ def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
             design_path = directory / "audit-design.json"
             design_path.write_text(json.dumps(design))
             certificate_path = directory / "pre-output-certificate.json"
+            (directory / "source-frame.json").write_text(json.dumps(frame))
+            (directory / "bundle-index.json").write_text(json.dumps(index))
             reference_path = directory / "machine-reference.json"
             manifest_path = directory / "scheduled-run-manifest.json"
             export_dir = directory / "checkpoint-exports"
@@ -1475,6 +1504,82 @@ def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
                 certificate_path.write_text(json.dumps(certificate))
                 captured, binding_hash = read_development_source_bundles(frame, index)
                 binding = development_producer_binding(certificate, binding_hash)
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "select the development regeneration")
+                with patch.object(checkpoint_exports, "compile_exporter") as compile:
+                    expect_error(lambda: checkpoint_exports.export_probability_audit_schedule(
+                        ROOT, frame, index, export_dir, manifest_path, certificate_path),
+                        "select the development regeneration")
+                    compile.assert_not_called()
+                assert not (directory / ".machine-reference-attempt.json").exists() and not export_dir.exists()
+
+                def select_synthetic_run():
+                    # This fixture tests producer enforcement, independently of
+                    # the signed campaign transition exercised by the server tests.
+                    status = directory.stat()
+                    record = {
+                        "schemaVersion": 1, "artifactKind": "developmentRegenerationSelection",
+                        "role": "development", "operatorID": "synthetic-operator",
+                        "campaignSHA256": "a" * 64, "authorizationVerificationSHA256": "b" * 64,
+                        "calibrationEvidenceSHA256": "c" * 64,
+                        "frozenAuditDesignSHA256": design["auditDesignSHA256"],
+                        "packageRoot": str(directory.resolve()), "packageDevice": status.st_dev,
+                        "packageInode": status.st_ino, "producerBinding": binding,
+                        "inputFileSHA256": {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+                                            for name in DEVELOPMENT_REGENERATION_INPUTS},
+                    }
+                    record["selectionSHA256"] = digest(record)
+                    selection = campaign / "regeneration-selection.json"
+                    selection.write_text(json.dumps(record))
+                    selection.chmod(0o600)
+                select_synthetic_run()
+                # Only the standard system temp aliases may represent this root.
+                for alias in (Path("/var"), Path("/tmp")):
+                    canonical = Path("/private") / alias.name
+                    if alias.resolve() == canonical and directory.is_relative_to(canonical):
+                        alias_root = alias / directory.relative_to(canonical)
+                        assert development_package_path(alias_root, certificate_path) == alias_root / certificate_path.name
+                        assert development_package_path(directory, alias_root / certificate_path.name) == certificate_path
+                arbitrary_alias = campaign.parent / "alias"
+                arbitrary_alias.symlink_to(campaign, target_is_directory=True)
+                expect_error(lambda: development_package_path(
+                    arbitrary_alias / "regeneration", certificate_path,
+                ), "private development package")
+                expect_error(lambda: development_package_path(
+                    directory, directory / ".." / "regeneration" / certificate_path.name,
+                ), "parent traversal")
+                expect_error(lambda: development_package_path(
+                    directory / ".." / "regeneration", certificate_path,
+                ), "parent traversal")
+                confirmatory = campaign / "confirmatory"
+                confirmatory.mkdir(mode=0o700)
+                expect_error(lambda: development_package_path(
+                    confirmatory, confirmatory / "input.json",
+                ), "private development package")
+                hard_link = directory / "reference-configurations-copy.json"
+                os.link(config_path, hard_link)
+                expect_error(lambda: validate_development_regeneration_selection(
+                    directory, frame, index, certificate, binding,
+                ), "independent regular input")
+                hard_link.unlink()
+                saved_directory = campaign / "prior-regeneration"
+                directory.rename(saved_directory)
+                directory.mkdir(mode=0o700)
+                try:
+                    expect_error(lambda: validate_development_regeneration_selection(
+                        directory, frame, index, certificate, binding,
+                    ), "selected package or producer identity")
+                finally:
+                    directory.rmdir()
+                    saved_directory.rename(directory)
+                bundle_index_path = directory / "bundle-index.json"
+                index_bytes = bundle_index_path.read_bytes()
+                bundle_index_path.write_bytes(index_bytes + b" ")
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "inputs differ from the pre-output selection")
+                bundle_index_path.write_bytes(index_bytes)
                 original = bundle_path.read_bytes()
                 bundle_path.write_bytes(original + b" ")
                 expect_error(lambda: write_bound_development_reference(
@@ -1538,6 +1643,10 @@ def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
                 certificate = freeze()
                 certificate_path.write_text(json.dumps(certificate))
                 binding = development_producer_binding(certificate, binding_hash)
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "differs from the selected package or producer identity")
+                select_synthetic_run()
                 reference = write_bound_development_reference(
                     frame, {document["documentID"]: "bundle.json"}, config_path,
                     certificate_path, reference_path, ROOT)
@@ -3191,6 +3300,8 @@ def test_certificates_and_release_isolation() -> None:
                 output.write_text(json.dumps({
                     "sourceSHA256": doc["sourceSHA256"],
                     "sampledTextSHA256": doc["sampledTextSHA256"],
+                    "sampledUnitNumbers": sorted({item["sourceUnitNumber"] for item in doc["occurrences"]}),
+                    "sourceUnitKind": "page" if doc["sourceFormat"] == "pdf" else "chapter",
                     "records": [],
                     "splitEvents": [],
                 }))
@@ -3220,6 +3331,20 @@ def test_certificates_and_release_isolation() -> None:
             "notes": ["Local tooling wall time only."],
         }
         automated = build_automated_report(frame, design, reference, runs, pre, costs)
+        feasibility = build_feasibility_report(frame, design, reference, runs, pre, costs=costs)
+        snapshot = capture_scheduled_outputs(frame, runs)
+        changed_output = Path(run_rows[0]["outputPath"])
+        changed_output.write_bytes(b"invalid after capture")
+        try:
+            assert build_automated_report(frame, design, reference, runs, pre, costs,
+                                          output_bytes=snapshot) == automated
+            assert build_feasibility_report(frame, design, reference, runs, pre,
+                                            costs=costs, output_bytes=snapshot) == feasibility
+            expect_error(lambda: build_automated_report(frame, design, reference, runs, pre, costs,
+                                                        output_bytes={}),
+                         "scheduled output missing from captured snapshot")
+        finally:
+            changed_output.write_bytes(snapshot[str(changed_output)])
         assert automated["status"] == "provisionalMachineOnly"
         assert automated["releaseEvidenceAuthorized"] is False
         assert automated["humanGoldUsed"] is False

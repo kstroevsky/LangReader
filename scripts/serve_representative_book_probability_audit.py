@@ -23,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from build_representative_book_development_audit_inventory import build_inventory, private_file
+from build_representative_book_development_audit_inventory import build_inventory, private_file, read_private
 from build_representative_book_probability_audit import (
     first_pass_roster_seal,
     make_design,
@@ -33,14 +33,21 @@ from representative_book_annotation_contract import VALID_POS
 from prepare_representative_book_development_calibration import prepare_package
 from verify_representative_book_development_calibration_authorization import verify_authorization
 from representative_book_probability_audit_contract import (
+    DEVELOPMENT_REGENERATION_INPUTS,
+    development_package_bundles,
+    development_package_path,
+    development_producer_binding,
     digest,
     human_reliability_summary,
     human_response_key,
+    read_development_source_bundles,
+    validate_certificate,
     validate_calibration_evidence,
     validate_frame,
     validate_frame_source_bundles,
     validate_human_label_log,
 )
+from run_representative_book_checkpoint_exports import validate_probability_audit_execution_certificate
 
 
 HTML = """<!doctype html>
@@ -717,9 +724,8 @@ def development_campaign_status(private_root: Path) -> dict:
     return {"started": True, "stage": record["stage"], "record": record}
 
 
-def start_development_campaign(private_root: Path) -> dict:
-    inventory = build_inventory(private_root, Path(__file__).resolve().parents[1])
-    identity = {
+def development_campaign_identity(inventory: dict) -> dict:
+    return {
         "frameSHA256": inventory["frameSHA256"],
         "auditDesignSHA256": inventory["auditDesignSHA256"],
         "originalProducerCertificateSHA256": inventory["originalProducerCertificateSHA256"],
@@ -727,6 +733,11 @@ def start_development_campaign(private_root: Path) -> dict:
         "rawInputFileSHA256": inventory["rawInputFileSHA256"],
         "currentEnvironment": inventory["currentEnvironment"],
     }
+
+
+def start_development_campaign(private_root: Path) -> dict:
+    inventory = build_inventory(private_root, Path(__file__).resolve().parents[1])
+    identity = development_campaign_identity(inventory)
     directory = development_campaign_dir(private_root)
     directory.mkdir(mode=0o700, exist_ok=True)
     if directory.is_symlink() or stat.S_IMODE(directory.stat().st_mode) & 0o077:
@@ -910,8 +921,8 @@ def _calibration_session_authority(private_root: Path) -> tuple[dict, dict, dict
     return campaign["record"], preparation, receipt
 
 
-def verified_development_calibration_procedures(private_root: Path) -> dict:
-    """Recheck the original signed approval before exposing its procedures to an operator."""
+def _verified_development_calibration_authorization(private_root: Path) -> tuple[dict, dict]:
+    """Recheck the original signed approval and return its exact verified contents."""
     directory = development_campaign_dir(private_root)
     campaign, preparation, receipt = _calibration_session_authority(private_root)
     path = directory / "calibration-authorization-locator.json"
@@ -944,9 +955,15 @@ def verified_development_calibration_procedures(private_root: Path) -> dict:
     )
     if independently_verified != receipt:
         raise ValueError("signed calibration authorization differs from verified approval")
-    signed = json.loads(authorization.read_text(encoding="utf-8"))
-    if hashlib.sha256(authorization.read_bytes()).hexdigest() != receipt["authorizationFileSHA256"]:
+    signed_bytes = authorization.read_bytes()
+    if hashlib.sha256(signed_bytes).hexdigest() != receipt["authorizationFileSHA256"]:
         raise ValueError("signed calibration authorization changed during procedure retrieval")
+    return json.loads(signed_bytes), receipt
+
+
+def verified_development_calibration_procedures(private_root: Path) -> dict:
+    """Recheck the original signed approval before exposing its procedures to an operator."""
+    signed, receipt = _verified_development_calibration_authorization(private_root)
     return {
         "timingEstimatorProcedure": signed["timingEstimatorProcedure"],
         "adjudicationReserveProcedure": signed["adjudicationReserveProcedure"],
@@ -1784,6 +1801,98 @@ def development_calibration_freeze_proposal(private_root: Path) -> dict:
         return {**proposal, **_frozen_calibration_status_locked(
             private_root, proposal, frame, design, source_log,
         )}
+
+
+def _development_regeneration_inputs_locked(private_root: Path) -> tuple[Path, dict, dict, dict]:
+    """Revalidate original campaign custody, the completed freeze, and the selected producer inputs."""
+    repo = Path(__file__).resolve().parents[1]
+    directory = development_campaign_dir(private_root)
+    campaign, _, authorization = _calibration_session_authority(private_root)
+    inventory = build_inventory(private_root, repo)
+    if campaign["selectedRoot"] != str(private_root.resolve()) \
+            or campaign["identity"] != development_campaign_identity(inventory):
+        raise ValueError("original development campaign inputs changed")
+    frame, calibration_design, source_log, proposal = _development_freeze_proposal_locked(private_root)
+    status = _frozen_calibration_status_locked(private_root, proposal, frame, calibration_design, source_log)
+    if not status["frozen"]:
+        raise ValueError("complete the signed calibration freeze before selecting a regeneration")
+    lexical_root = directory / "regeneration"
+    development_package_path(lexical_root, lexical_root / DEVELOPMENT_REGENERATION_INPUTS[0])
+    root = lexical_root.resolve()
+    names = DEVELOPMENT_REGENERATION_INPUTS
+    paths = {name: development_package_path(root, root / name) for name in names}
+    root_status = root.stat()
+    if any(not path.is_file() or path.stat().st_nlink != 1 for path in paths.values()):
+        raise ValueError("regeneration requires independent regular input files")
+    loaded = {name: read_private(root, path, name) for name, path in paths.items()}
+    frozen = json.loads((directory / "frozen-review-state" / "audit-design.json").read_bytes())
+    selected_frame, selected_design = loaded[names[0]][0], loaded[names[1]][0]
+    if selected_frame != frame or selected_design != frozen \
+            or selected_design["auditDesignSHA256"] != status["frozenAuditDesignSHA256"]:
+        raise ValueError("regeneration differs from the original frame or frozen review design")
+    certificate, certificate_file_sha = loaded[names[4]]
+    validate_certificate(certificate, phase="preOutput")
+    if "developmentProducerRunID" not in certificate:
+        raise ValueError("regeneration requires a producer-bound development certificate")
+    if validate_probability_audit_execution_certificate(root / names[4], frame, repo) != certificate:
+        raise ValueError("regeneration certificate changed during validation")
+    if certificate["auditDesignSHA256"] != frozen["auditDesignSHA256"] \
+            or certificate["referenceConfigurationSHA256"] != loaded[names[2]][1] \
+            or loaded[names[2]][1] != inventory["rawInputFileSHA256"]["configurations"]:
+        raise ValueError("regeneration differs from the frozen design or original reference configuration")
+    selected_bundles = development_package_bundles(root, loaded[names[3]][0])
+    if any(not Path(path).is_file() or Path(path).stat().st_nlink != 1 for path in selected_bundles.values()):
+        raise ValueError("regeneration requires independent regular source bundle files")
+    _, bundle_binding = read_development_source_bundles(frame, selected_bundles)
+    if bundle_binding != inventory["sourceBundleBindingSHA256"]:
+        raise ValueError("regeneration source bytes differ from the original campaign")
+    producer = development_producer_binding(certificate, bundle_binding)
+    current_status = root.stat()
+    if (root_status.st_dev, root_status.st_ino) != (current_status.st_dev, current_status.st_ino) \
+            or any(read_private(root, path, name) != loaded[name] for name, path in paths.items()):
+        raise ValueError("regeneration inputs changed during selection validation")
+    identity = {
+        "campaignSHA256": campaign["campaignSHA256"],
+        "authorizationVerificationSHA256": authorization["verificationSHA256"],
+        "frozenAuditDesignSHA256": status["frozenAuditDesignSHA256"],
+        "calibrationEvidenceSHA256": status["calibrationEvidenceSHA256"],
+        "packageRoot": str(root),
+        "packageDevice": root_status.st_dev,
+        "packageInode": root_status.st_ino,
+        "inputFileSHA256": {name: loaded[name][1] for name in names},
+        "producerBinding": producer,
+    }
+    return root, frame, frozen, identity
+
+
+def select_development_regeneration(private_root: Path, actor: dict) -> dict:
+    """Record one pre-output package under the campaign lock before inspecting its outputs."""
+    if actor["role"] != "operator":
+        raise ValueError("regeneration selection requires an operator")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        signed, _ = _verified_development_calibration_authorization(private_root)
+        if actor.get("actorID") != signed["operatorID"] or actor.get("language") is not None:
+            raise ValueError("regeneration selection requires the authorized named operator")
+        root, _, _, identity = _development_regeneration_inputs_locked(private_root)
+        path = directory / "regeneration-selection.json"
+        if path.is_symlink():
+            raise ValueError("regeneration selection record is unsafe")
+        if not path.exists():
+            for name in ("machine-reference.json", "scheduled-run-manifest.json", "checkpoint-exports",
+                         ".machine-reference-attempt.json"):
+                output = development_package_path(root, root / name)
+                if output.exists():
+                    raise ValueError("select the regeneration before any producer attempt")
+        elif not path.is_file() or path.stat().st_nlink != 1 or stat.S_IMODE(path.stat().st_mode) != 0o600:
+            raise ValueError("regeneration selection record is unsafe")
+        record = {
+            "schemaVersion": 1, "artifactKind": "developmentRegenerationSelection",
+            "role": "development", "operatorID": actor["actorID"], **identity,
+        }
+        record["selectionSHA256"] = digest(record)
+        immutable_private_json(path, record)
+        return {"stage": "regenerationSelected", "selectionSHA256": record["selectionSHA256"]}
 
 
 def freeze_development_calibration(private_root: Path, actor: dict, body: dict) -> dict:
@@ -3166,6 +3275,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         try:
             if self.development_private_root is not None:
+                if self.development_campaign_enabled and self.path == "/api/development-regeneration/select":
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "operator" or not self._development_action_allowed():
+                        self._json(403, {"error": "regeneration selection requires a same-origin operator action"})
+                    elif self._body() != {}:
+                        raise ValueError("regeneration selection uses the canonical campaign package")
+                    else:
+                        self._json(200, select_development_regeneration(self.development_private_root, actor))
+                    return
                 if self.development_campaign_enabled and self.path == "/api/development-calibration/freeze":
                     actor = self._development_actor()
                     if actor is None:

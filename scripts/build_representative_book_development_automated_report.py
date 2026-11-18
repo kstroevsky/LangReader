@@ -16,7 +16,9 @@ from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import Path
 
-from analyze_representative_book_probability_audit import _load_predictions
+from analyze_representative_book_probability_audit import (
+    _load_predictions, capture_scheduled_outputs, captured_output,
+)
 from build_representative_book_probability_audit import validate_design
 from representative_book_lexical_identity import lexical_key
 from representative_book_probability_audit_contract import (
@@ -190,7 +192,7 @@ def _machine_reference_proxy_summary(
     return result
 
 
-def _scheduled_output_summary(manifest: dict) -> dict:
+def _scheduled_output_summary(manifest: dict, *, output_bytes: dict[str, bytes]) -> dict:
     rows_by_mode: dict[str, list[dict]] = defaultdict(list)
     for row in manifest["runs"]:
         rows_by_mode[row["mode"]].append(row)
@@ -203,9 +205,10 @@ def _scheduled_output_summary(manifest: dict) -> dict:
             if row["status"] not in {"validOutput", "undetermined"}:
                 continue
             path = Path(row["outputPath"])
-            if hashlib.sha256(path.read_bytes()).hexdigest() != row["outputSHA256"]:
+            raw = captured_output(path, output_bytes)
+            if hashlib.sha256(raw).hexdigest() != row["outputSHA256"]:
                 raise ValueError("scheduled development output checksum mismatch")
-            output = json.loads(path.read_text(encoding="utf-8"))
+            output = json.loads(raw)
             split_events += len(output.get("splitEvents", []))
             emitted_records += len(output.get("records", []))
         result[mode] = {
@@ -217,14 +220,8 @@ def _scheduled_output_summary(manifest: dict) -> dict:
     return result
 
 
-def build_report(
-    frame: dict,
-    design: dict,
-    reference: dict,
-    manifest: dict,
-    pre_output_certificate: dict,
-    costs: dict | None = None,
-) -> dict:
+def validate_report_inputs(frame: dict, design: dict, reference: dict, manifest: dict,
+                           pre_output_certificate: dict) -> None:
     validate_frame(frame)
     validate_design(frame, design)
     validate_reference_output(reference, frame)
@@ -242,7 +239,20 @@ def build_report(
     if not required_actions <= set(pre_output_certificate.get("actionAuthorization", [])):
         raise ValueError("development certificate does not authorize all automated milestone actions")
 
-    predictions = _load_predictions(frame, manifest)
+
+def build_report(
+    frame: dict,
+    design: dict,
+    reference: dict,
+    manifest: dict,
+    pre_output_certificate: dict,
+    costs: dict | None = None,
+    *, output_bytes: dict[str, bytes] | None = None,
+) -> dict:
+    validate_report_inputs(frame, design, reference, manifest, pre_output_certificate)
+    if output_bytes is None:
+        output_bytes = capture_scheduled_outputs(frame, manifest)
+    predictions = _load_predictions(frame, manifest, output_bytes=output_bytes)
     prediction_modes, contrasts = _prediction_summaries(frame, design, predictions)
     proxy_diagnostics = _machine_reference_proxy_summary(frame, design, reference, predictions)
     resource_costs, resource_costs_sha = _resource_cost_summary(costs)
@@ -277,7 +287,7 @@ def build_report(
             "alignmentCounts": dict(sorted(alignments.items())),
             "exactUniqueRate": (alignments["exactUnique"] / reference_total) if reference_total else None,
         },
-        "scheduledOutputs": _scheduled_output_summary(manifest),
+        "scheduledOutputs": _scheduled_output_summary(manifest, output_bytes=output_bytes),
         "predictionCoverage": prediction_modes,
         "changedOutcomeMass": contrasts,
         "machineReferenceProxyDiagnostics": proxy_diagnostics,

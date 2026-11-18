@@ -21,10 +21,12 @@ from analyze_representative_book_probability_audit import (
     _correctness,
     _deterministic_difference,
     _load_predictions,
+    capture_scheduled_outputs,
+    captured_output,
     joint_region,
     precision_preflight,
 )
-from build_representative_book_development_automated_report import build_report
+from build_representative_book_development_automated_report import build_report, validate_report_inputs
 from build_representative_book_probability_audit import make_design
 from representative_book_lexical_identity import lexical_key
 from representative_book_probability_audit_contract import MODES, digest
@@ -557,7 +559,8 @@ def _lemma_anchor_group_observation(records: list[dict], anchor_key: str) -> dic
 
 
 def _unique_to_absent_diagnostics(
-    frame: dict, design: dict, manifest: dict, predictions: dict
+    frame: dict, design: dict, manifest: dict, predictions: dict,
+    *, output_bytes: dict[str, bytes] | None = None,
 ) -> dict:
     """Join A→B losses to B's emitted state without treating it as a cause or gold."""
     population = {row["itemID"]: row for row in design["population"]}
@@ -593,9 +596,10 @@ def _unique_to_absent_diagnostics(
         if document["disposition"] != "eligible":
             continue
         source = Path(run["outputPath"])
-        if hashlib.sha256(source.read_bytes()).hexdigest() != run["outputSHA256"]:
+        raw = captured_output(source, output_bytes)
+        if hashlib.sha256(raw).hexdigest() != run["outputSHA256"]:
             raise ValueError("unique-to-absent output checksum mismatch")
-        export = json.loads(source.read_text(encoding="utf-8"))
+        export = json.loads(raw)
         if (export.get("sourceSHA256") != document["sourceSHA256"]
                 or export.get("sampledTextSHA256") != document["sampledTextSHA256"]):
             raise ValueError("unique-to-absent output belongs to a different document")
@@ -806,7 +810,9 @@ def _abstention_diagnostics(frame: dict, design: dict, predictions: dict) -> dic
     return result
 
 
-def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
+def _split_event_diagnostics(
+    frame: dict, manifest: dict, *, output_bytes: dict[str, bytes] | None = None,
+) -> dict:
     documents = {doc["documentID"]: doc for doc in frame["documents"]}
     result = {}
     mode_signatures = {}
@@ -829,9 +835,10 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
             if run["mode"] != mode or run["status"] not in {"validOutput", "undetermined"}:
                 continue
             path = Path(run["outputPath"])
-            if hashlib.sha256(path.read_bytes()).hexdigest() != run["outputSHA256"]:
+            raw = captured_output(path, output_bytes)
+            if hashlib.sha256(raw).hexdigest() != run["outputSHA256"]:
                 raise ValueError("split-event output checksum mismatch")
-            export = json.loads(path.read_text(encoding="utf-8"))
+            export = json.loads(raw)
             events = export.get("splitEvents")
             if not isinstance(events, list):
                 raise ValueError("invalid split-event array")
@@ -1007,15 +1014,19 @@ def _split_event_diagnostics(frame: dict, manifest: dict) -> dict:
 
 
 def build_feasibility_report(
-    frame: dict, design: dict, reference: dict, manifest: dict, certificate: dict
+    frame: dict, design: dict, reference: dict, manifest: dict, certificate: dict,
+    *, output_bytes: dict[str, bytes] | None = None, costs: dict | None = None,
 ) -> dict:
     # Reuse all existing development-only custody and role checks.
-    milestone = build_report(frame, design, reference, manifest, certificate)
-    predictions = _load_predictions(frame, manifest)
+    if output_bytes is None:
+        validate_report_inputs(frame, design, reference, manifest, certificate)
+        output_bytes = capture_scheduled_outputs(frame, manifest)
+    milestone = build_report(frame, design, reference, manifest, certificate, costs, output_bytes=output_bytes)
+    predictions = _load_predictions(frame, manifest, output_bytes=output_bytes)
     transitions = _transition_diagnostics(frame, design, reference, predictions)
-    loss_attribution = _unique_to_absent_diagnostics(frame, design, manifest, predictions)
+    loss_attribution = _unique_to_absent_diagnostics(frame, design, manifest, predictions, output_bytes=output_bytes)
     abstentions = _abstention_diagnostics(frame, design, predictions)
-    event_support = _split_event_diagnostics(frame, manifest)
+    event_support = _split_event_diagnostics(frame, manifest, output_bytes=output_bytes)
     precision = precision_preflight(frame, design)
     synthetic = _synthetic_precision(design, predictions)
     first_pass = len(design["reviewOrder"])
@@ -1083,12 +1094,15 @@ def main() -> None:
     design = load(args.design)
     reference = load(args.reference)
     manifest = load(args.scheduled_run_manifest)
+    certificate = load(args.pre_output_certificate)
+    validate_report_inputs(frame, design, reference, manifest, certificate)
+    output_bytes = capture_scheduled_outputs(frame, manifest)
     report = build_feasibility_report(
-        frame, design, reference, manifest, load(args.pre_output_certificate),
+        frame, design, reference, manifest, certificate, output_bytes=output_bytes,
     )
     hypothetical = (
         _lambda_one_synthetic_precision(
-            frame, design, reference, _load_predictions(frame, manifest)
+            frame, design, reference, _load_predictions(frame, manifest, output_bytes=output_bytes)
         )
         if args.lambda_one_output else None
     )

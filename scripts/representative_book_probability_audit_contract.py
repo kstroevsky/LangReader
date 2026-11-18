@@ -916,19 +916,31 @@ def development_source_bundle_binding(frame: dict, bundle_index: dict[str, str])
 
 def development_package_path(root: Path, path: Path) -> Path:
     """Keep a regenerated package's inputs and outputs under its private root."""
-    root = root.absolute()
-    path = path.absolute()
-    if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077 \
-            or "confirmatory" in root.resolve().parts:
+    def canonical_alias(value: Path) -> Path:
+        value = value.absolute()
+        if ".." in value.parts:
+            raise ValueError("producer path contains parent traversal")
+        for alias in (Path("/var"), Path("/tmp")):
+            canonical = Path("/private") / alias.name
+            if value.is_relative_to(alias) and alias.resolve() == canonical:
+                return canonical / value.relative_to(alias)
+        return value
+
+    lexical_root = root.absolute()
+    root = canonical_alias(root)
+    path = canonical_alias(path)
+    if any(component.is_symlink() for component in (root, *root.parents)) \
+            or not root.is_dir() or root.stat().st_mode & 0o077 \
+            or "confirmatory" in root.parts:
         raise ValueError("regeneration requires an existing private development package directory")
-    if path == root or not path.is_relative_to(root) or not path.resolve().is_relative_to(root.resolve()):
+    if path == root or not path.is_relative_to(root) or not path.resolve().is_relative_to(root):
         raise ValueError("producer path must stay within its private development package")
     for component in (path, *path.parents):
         if component == root:
             break
-        if component.is_symlink() or component.name == "..":
+        if component.is_symlink():
             raise ValueError("producer path contains a symlink or parent traversal")
-    return path
+    return lexical_root / path.relative_to(root)
 
 
 def development_package_bundles(root: Path, bundle_index: dict[str, str]) -> dict[str, str]:
@@ -938,6 +950,62 @@ def development_package_bundles(root: Path, bundle_index: dict[str, str]) -> dic
         doc_id: str(development_package_path(root, Path(path) if Path(path).is_absolute() else root / path))
         for doc_id, path in bundle_index.items()
     }
+
+
+DEVELOPMENT_REGENERATION_INPUTS = ("source-frame.json", "audit-design.json",
+                                   "reference-configurations.json", "bundle-index.json",
+                                   "pre-output-certificate.json")
+
+
+def validate_development_regeneration_selection(root: Path, frame: dict, bundle_index: dict[str, str],
+                                                certificate: dict, binding: dict) -> dict:
+    """Require a published campaign selection before either bound producer can start."""
+    if root.name != "regeneration" or root.parent.name != ".development-audit-campaign" \
+            or root.parent.is_symlink() or root.is_symlink() or not root.parent.is_dir() \
+            or root.parent.stat().st_mode & 0o077:
+        raise ValueError("bound producers require the selected canonical campaign regeneration")
+    development_package_path(root, root / DEVELOPMENT_REGENERATION_INPUTS[0])
+    path = root.parent / "regeneration-selection.json"
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o777 != 0o600 \
+            or path.stat().st_nlink != 1:
+        raise ValueError("select the development regeneration before starting either producer")
+    record = json.loads(path.read_bytes())
+    if not isinstance(record, dict) or record.get("schemaVersion") != 1 \
+            or record.get("artifactKind") != "developmentRegenerationSelection" \
+            or record.get("role") != "development" \
+            or record.get("selectionSHA256") != digest({
+                key: value for key, value in record.items() if key != "selectionSHA256"
+            }):
+        raise ValueError("development regeneration selection failed integrity validation")
+    for field in ("campaignSHA256", "authorizationVerificationSHA256", "frozenAuditDesignSHA256",
+                  "calibrationEvidenceSHA256"):
+        require_hash(record.get(field), field)
+    if not isinstance(record.get("operatorID"), str) or not record["operatorID"].strip():
+        raise ValueError("regeneration selection requires the named operator")
+    root_status = root.stat()
+    if (record.get("packageRoot"), record.get("packageDevice"), record.get("packageInode")) != (
+        str(root.resolve()), root_status.st_dev, root_status.st_ino,
+    ) or record.get("producerBinding") != binding:
+        raise ValueError("regeneration selection differs from the selected package or producer identity")
+    raw = {}
+    for name in DEVELOPMENT_REGENERATION_INPUTS:
+        selected = development_package_path(root, root / name)
+        if not selected.is_file() or selected.stat().st_nlink != 1:
+            raise ValueError("regeneration requires independent regular input files")
+        raw[name] = selected.read_bytes()
+    hashes = {name: hashlib.sha256(value).hexdigest() for name, value in raw.items()}
+    if hashes != record.get("inputFileSHA256") or json.loads(raw["source-frame.json"]) != frame \
+            or json.loads(raw["pre-output-certificate.json"]) != certificate \
+            or json.loads(raw["audit-design.json"]).get("auditDesignSHA256") != record["frozenAuditDesignSHA256"] \
+            or hashes["reference-configurations.json"] != certificate["referenceConfigurationSHA256"]:
+        raise ValueError("regeneration inputs differ from the pre-output selection")
+    selected_bundles = development_package_bundles(root, json.loads(raw["bundle-index.json"]))
+    if selected_bundles != bundle_index:
+        raise ValueError("producer bundle paths differ from the selected bundle index")
+    if any(not Path(bundle).is_file() or Path(bundle).stat().st_nlink != 1
+           for bundle in selected_bundles.values()):
+        raise ValueError("regeneration requires independent regular source bundle files")
+    return record
 
 
 def validate_development_producer_outputs(certificate: dict, manifest: dict, reference: dict,

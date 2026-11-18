@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import subprocess
 import tempfile
@@ -84,14 +85,18 @@ def fixture(root: Path) -> dict:
             "preflight": preflight}
 
 
-def build(root: Path, data: dict, **kwargs) -> dict:
+def build(root: Path, data: dict, *, with_feasibility=False, **kwargs):
     """Patch upstream scientific validation only, retaining real inventory checks."""
-    def predictions(frame: dict, verified: dict) -> dict:
+    captured = None
+
+    def predictions(frame: dict, verified: dict, *, output_bytes: dict) -> dict:
+        nonlocal captured
+        captured = output_bytes
         assert set(verified) == {"doc-one"}
         assert set(verified["doc-one"]) == set(MODES)
         for source in verified["doc-one"].values():
-            assert Path(source["path"]).is_relative_to(root)
-            assert sha(Path(source["path"])) == source["sha256"]
+            assert (root / source["path"]).resolve().is_relative_to(root)
+            assert hashlib.sha256(output_bytes[source["path"]]).hexdigest() == source["sha256"]
         return {"item-one": {mode: {"status": "absent"} for mode in MODES}}
 
     with ExitStack() as stack:
@@ -108,6 +113,17 @@ def build(root: Path, data: dict, **kwargs) -> dict:
         stack.enter_context(patch.object(inventory, "_load_predictions", side_effect=predictions))
         stack.enter_context(patch.object(inventory, "probability_audit_harness_sha256", return_value=HASH))
         stack.enter_context(patch.object(inventory, "harness_sha256", return_value=HASH))
+        if with_feasibility:
+            def feasibility(frame, design, reference, manifest, cert, *, output_bytes, costs):
+                assert output_bytes is captured
+                assert manifest == data["manifest"]
+                assert costs == {"schemaVersion": 1}
+                for row in manifest["runs"]:
+                    assert hashlib.sha256(output_bytes[row["outputPath"]]).hexdigest() == row["outputSHA256"]
+                return {"captured": True}
+
+            stack.enter_context(patch.object(inventory, "build_feasibility_report", side_effect=feasibility))
+            return inventory.build_inventory_with_feasibility(root, REPO, **kwargs)
         return inventory.build_inventory(root, REPO, **kwargs)
 
 
@@ -131,6 +147,19 @@ def test_selected_inputs_and_tamper() -> None:
         assert len(selected["gaps"]) == 4
         assert selected["selectedPrecisionBinding"]["sourceBundleBindingSHA256"] == selected["sourceBundleBindingSHA256"]
         assert selected["selectedPrecisionBinding"]["scheduledRunManifestFileSHA256"] == selected["rawInputFileSHA256"]["schedule"]
+        combined, diagnostics = build(root, data, with_feasibility=True)
+        assert combined == selected
+        assert diagnostics == {"captured": True}
+
+        manifest = copy.deepcopy(data["manifest"])
+        manifest["runs"][0]["outputPath"] = Path(manifest["runs"][0]["outputPath"]).name
+        manifest["scheduledRunManifestSHA256"] = digest({
+            field: value for field, value in manifest.items() if field != "scheduledRunManifestSHA256"
+        })
+        write_json(root / "scheduled-run-manifest.json", manifest)
+        _, diagnostics = build(root, dict(data, manifest=manifest), with_feasibility=True)
+        assert diagnostics == {"captured": True}
+        write_json(root / "scheduled-run-manifest.json", data["manifest"])
 
         output = root / "A-requested.json"
         original = output.read_bytes()

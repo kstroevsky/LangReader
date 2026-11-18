@@ -29,9 +29,9 @@
         "sha256": "88d1c74f4c30859faa2e7f1900825fc3c4613faecc41f7c02fc3bd0e909768a7"
       },
       "checkpointExportHarnessSHA256": {
-        "A": "537ef313cdc91b254bd49264a0c7337d9d251caf3c9cb08be03a60d0bed4c7a4",
-        "B": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713",
-        "C": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713"
+        "A": "a7f2b858c90deafacf21b49867cf4c9d8e633d4e192d00b553fced0c1483102a",
+        "B": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d",
+        "C": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d"
       }
     },
     "analysisIdentityAmendment": {
@@ -60,6 +60,15 @@
         "A": "13a9772f8aebe5b21ae69cec4d558504b11e7174b2ffdcd199e1fffb46f5dfb3",
         "B": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
         "C": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d"
+      }
+    },
+    "regenerationSelectionAmendment": {
+      "date": "2026-11-18",
+      "reason": "Regeneration selection enforcement and captured-byte checkpoint validation changed the prospective exporter identity. Historical outputs retain their original harness identities. This amendment authorizes no execution.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "537ef313cdc91b254bd49264a0c7337d9d251caf3c9cb08be03a60d0bed4c7a4",
+        "B": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713",
+        "C": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713"
       }
     },
     "requiredMeasurements": [

@@ -177,7 +177,31 @@ def joint_region(
     }
 
 
-def _load_predictions(frame: dict, exports: dict) -> dict:
+def captured_output(path: Path, output_bytes: dict[str, bytes] | None) -> bytes:
+    if output_bytes is None:
+        return path.read_bytes()
+    try:
+        return output_bytes[str(path)]
+    except KeyError as error:
+        raise ValueError("scheduled output missing from captured snapshot") from error
+
+
+def capture_scheduled_outputs(frame: dict, manifest: dict) -> dict[str, bytes]:
+    validate_frame(frame)
+    if frame.get("role") != "development" or manifest.get("role") != "development" \
+            or manifest.get("frameSHA256") != frame["frameSHA256"]:
+        raise ValueError("development diagnostic snapshot requires the exact development frame")
+    validate_run_dispositions(manifest, frame["documents"])
+    outputs = {}
+    for row in manifest["runs"]:
+        if row["status"] in {"validOutput", "undetermined"}:
+            path = Path(row["outputPath"])
+            if str(path) not in outputs:
+                outputs[str(path)] = path.read_bytes()
+    return outputs
+
+
+def _load_predictions(frame: dict, exports: dict, *, output_bytes: dict[str, bytes] | None = None) -> dict:
     validate_frame(frame)
     if not isinstance(exports, dict):
         raise ValueError("scheduled outputs must be a document index or run manifest")
@@ -223,9 +247,10 @@ def _load_predictions(frame: dict, exports: dict) -> dict:
             if not isinstance(source.get("path"), str) or not source["path"]:
                 raise ValueError("scheduled checkpoint output is missing its path")
             path = Path(source["path"])
-            if require_hash(source.get("sha256"), "output hash") != hashlib.sha256(path.read_bytes()).hexdigest():
+            raw = captured_output(path, output_bytes)
+            if require_hash(source.get("sha256"), "output hash") != hashlib.sha256(raw).hexdigest():
                 raise ValueError("scheduled output custody checksum mismatch")
-            export = json.loads(path.read_text())
+            export = json.loads(raw)
             if not isinstance(export, dict) or not isinstance(export.get("records"), list):
                 raise ValueError("scheduled checkpoint output has invalid records")
             if export.get("sourceSHA256") != doc["sourceSHA256"] or export.get("sampledTextSHA256") != doc["sampledTextSHA256"]:

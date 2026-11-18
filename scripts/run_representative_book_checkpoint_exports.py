@@ -21,6 +21,7 @@ from representative_book_probability_audit_contract import (
     digest as audit_digest,
     probability_audit_harness_sha256,
     validate_certificate as validate_audit_certificate,
+    validate_development_regeneration_selection,
     validate_frame as validate_audit_frame,
     validate_run_dispositions,
 )
@@ -364,8 +365,10 @@ def validate_export(
     language_mode: str,
     bundle: dict,
     harness_sha: str,
+    *,
+    output_bytes: bytes | None = None,
 ) -> None:
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = json.loads(path.read_bytes() if output_bytes is None else output_bytes)
     run_id = f"{checkpoint}-{language_mode}"
     if value.get("schemaVersion") != 2:
         raise ValueError(f"{checkpoint}: unexpected export schema")
@@ -717,6 +720,7 @@ def export_probability_audit_schedule(
                 raise ValueError("unsafe document identifier for regeneration output")
         captured_bundles, source_binding = read_development_source_bundles(frame, bundle_index)
         producer_binding = development_producer_binding(certificate, source_binding)
+        selection = validate_development_regeneration_selection(root, frame, bundle_index, certificate, producer_binding)
         output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
     else:
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -825,9 +829,10 @@ def export_probability_audit_schedule(
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
                     )
-                    validate_export(output, checkpoint, language_mode, bound_bundle, harness_sha)
-                    exported = json.loads(output.read_text(encoding="utf-8"))
-                    output_hash = hashlib.sha256(output.read_bytes()).hexdigest()
+                    output_bytes = output.read_bytes()
+                    validate_export(output, checkpoint, language_mode, bound_bundle, harness_sha, output_bytes=output_bytes)
+                    exported = json.loads(output_bytes)
+                    output_hash = hashlib.sha256(output_bytes).hexdigest()
                     if exported.get("executionStatus") == "completedWithUndeterminedLanguage":
                         rows.append({
                             **base_row,
@@ -869,6 +874,8 @@ def export_probability_audit_schedule(
             raise ValueError("source bundles changed during development regeneration")
         if validate_probability_audit_execution_certificate(execution_certificate, frame, repo) != certificate:
             raise ValueError("pre-output certificate changed during development regeneration")
+        if validate_development_regeneration_selection(root, frame, bundle_index, certificate, producer_binding) != selection:
+            raise ValueError("regeneration selection changed during checkpoint exports")
         manifest["developmentProducerBinding"] = producer_binding
     manifest["scheduledRunManifestSHA256"] = audit_digest(manifest)
     validate_run_dispositions(manifest, frame["documents"])

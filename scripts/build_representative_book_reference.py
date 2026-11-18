@@ -14,7 +14,8 @@ from representative_book_lexical_identity import canonical_lemma
 from representative_book_probability_audit_contract import (
     SCHEMA, development_package_bundles, development_package_path,
     development_producer_binding, development_source_bundle_binding,
-    digest, read_development_source_bundles, require_hash, validate_frame_source_bundles, validate_reference_output,
+    digest, read_development_source_bundles, require_hash, validate_development_regeneration_selection,
+    validate_frame_source_bundles, validate_reference_output,
 )
 
 UPOS = {"NOUN": "noun", "PROPN": "noun", "VERB": "verb", "AUX": "verb", "ADJ": "adjective",
@@ -303,6 +304,7 @@ def write_bound_development_reference(frame: dict, bundle_index: dict[str, str],
     if hashlib.sha256(configuration_bytes).hexdigest() != certificate["referenceConfigurationSHA256"]:
         raise ValueError("reference configuration differs from producer certificate")
     configurations = json.loads(configuration_bytes)
+    selection = validate_development_regeneration_selection(root, frame, bundle_index, certificate, binding)
     if output.exists() or output.is_symlink():
         raise ValueError("regeneration requires a new machine reference destination")
     # An interrupted inference retains its attempt identity. A new run needs a
@@ -318,6 +320,8 @@ def write_bound_development_reference(frame: dict, bundle_index: dict[str, str],
     if configuration_path.read_bytes() != configuration_bytes or \
             validate_probability_audit_execution_certificate(certificate_path, frame, repo) != certificate:
         raise ValueError("frozen reference inputs changed during regeneration")
+    if validate_development_regeneration_selection(root, frame, bundle_index, certificate, binding) != selection:
+        raise ValueError("regeneration selection changed during reference inference")
     for language in result["configurations"]:
         validate_stanza_resources(stanza_config(configurations[language]))
     validate_configuration_output(frame, configurations, result)

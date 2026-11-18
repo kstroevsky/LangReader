@@ -17,11 +17,12 @@ from pathlib import Path
 
 from analyze_representative_book_probability_audit import _load_predictions, precision_preflight
 from build_representative_book_development_automated_report import _resource_cost_summary
+from build_representative_book_development_feasibility import build_feasibility_report
 from build_representative_book_probability_audit import validate_design
 from build_representative_book_reference import UPOS, validate_configuration_output
 from freeze_representative_book_experiment import _safe_frame_documents
 from representative_book_probability_audit_contract import (
-    certificate_identity, digest, probability_audit_harness_sha256,
+    certificate_identity, development_package_path, digest, probability_audit_harness_sha256,
     read_development_source_bundles, require_hash, sha, validate_certificate, validate_frame_source_bundles,
     validate_reference_output, validate_run_dispositions,
     validate_development_producer_outputs,
@@ -105,10 +106,18 @@ def verify_independent_signoff(
 ) -> dict:
     """Accept only an externally pinned verifier key and exact selected-package signature."""
     selected = private_file(root, signoff, "validation-owner signoff")
-    signed, signed_sha = read_private(root, signoff, "validation-owner signoff")
+    signed_bytes = selected.read_bytes()
+    signed = json.loads(signed_bytes)
+    signed_sha = hashlib.sha256(signed_bytes).hexdigest()
+    if not isinstance(signed, dict):
+        raise ValueError("validation-owner signoff must be an object")
     signature = private_file(root, signature, "independent verifier signature")
+    signature_bytes = signature.read_bytes()
     require_hash(trusted_key_sha, "trusted verifier key SHA256")
-    if not key.is_file() or sha(key) != trusted_key_sha or key.resolve().is_relative_to(root):
+    if not key.is_file() or key.resolve().is_relative_to(root):
+        raise ValueError("independent verifier key must be externally pinned outside private inputs")
+    key_bytes = key.read_bytes()
+    if hashlib.sha256(key_bytes).hexdigest() != trusted_key_sha:
         raise ValueError("independent verifier key must be externally pinned outside private inputs")
     required = {
         "schemaVersion": 1,
@@ -138,24 +147,29 @@ def verify_independent_signoff(
         evidence = private_file(root, Path(evidence_path), label)
         if sha(evidence) != require_hash(signed.get(hash_field), hash_field):
             raise ValueError(f"{label} differs from signed evidence hash")
-    verified = subprocess.run(
-        ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(key),
-         "-rawin", "-in", str(selected), "-sigfile", str(signature)],
-        capture_output=True, check=False,
-    )
+    with tempfile.TemporaryDirectory(prefix="development-signoff-") as temporary:
+        snapshot = Path(temporary)
+        for name, raw in (("signoff", signed_bytes), ("signature", signature_bytes), ("key", key_bytes)):
+            (snapshot / name).write_bytes(raw)
+        verified = subprocess.run(
+            ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(snapshot / "key"),
+             "-rawin", "-in", str(snapshot / "signoff"), "-sigfile", str(snapshot / "signature")],
+            capture_output=True, check=False,
+        )
     if verified.returncode:
         raise ValueError("independent verifier signature invalid for selected signoff bytes")
     return {"status": "independentlyVerified", "signoffFileSHA256": signed_sha,
-            "signatureSHA256": sha(signature), "trustedVerifierKeySHA256": trusted_key_sha,
+            "signatureSHA256": hashlib.sha256(signature_bytes).hexdigest(), "trustedVerifierKeySHA256": trusted_key_sha,
             "validationOwnerID": signed["validationOwnerID"],
             "independentVerifierID": signed["independentVerifierID"]}
 
 
-def build_inventory(
+def _build_inventory(
     private_root: Path, repo_root: Path, *, schedule: Path | None = None,
     signoff: Path | None = None, signature: Path | None = None,
     verifier_key: Path | None = None, trusted_key_sha: str | None = None,
-) -> dict:
+    include_feasibility: bool = False,
+) -> tuple[dict, dict | None]:
     root = private_root.resolve()
     if private_root.is_symlink() or not root.is_dir() or "confirmatory" in root.parts:
         raise ValueError("select an existing private development root")
@@ -163,7 +177,19 @@ def build_inventory(
     paths = {name: root / filename for name, filename in INPUT_FILES.items()}
     if schedule is not None:
         paths["schedule"] = schedule
-    loaded = {name: read_private(root, path, name) for name, path in paths.items()}
+    certificate_input = read_private(root, paths["certificate"], "certificate")
+    bound = "developmentProducerRunID" in certificate_input[0]
+    if bound:
+        # Retain the caller's lexical root for alias and traversal checks.
+        development_package_path(private_root, private_root / INPUT_FILES["certificate"])
+        for name, path in paths.items():
+            selected = development_package_path(root, path if path.is_absolute() else root / path)
+            if not selected.is_file() or selected.stat().st_nlink != 1:
+                raise ValueError(f"{name} must be an independent regular file")
+            paths[name] = selected
+    loaded = {name: read_private(root, path, name) for name, path in paths.items()
+              if name != "certificate"}
+    loaded["certificate"] = certificate_input
     values = {name: result[0] for name, result in loaded.items()}
     hashes = {name: result[1] for name, result in loaded.items()}
     frame, design = values["frame"], values["design"]
@@ -192,17 +218,22 @@ def build_inventory(
     eligible = {doc["documentID"] for doc in frame["documents"] if doc["disposition"] == "eligible"}
     if set(bundles) != eligible:
         raise ValueError("private bundle inventory differs from selected eligible documents")
-    selected_bundles = {
-        doc_id: str(private_file(root, Path(path), f"bundle {doc_id}"))
-        for doc_id, path in bundles.items()
-    }
-    if "developmentProducerRunID" in cert:
+    def package_file(path: Path, label: str) -> Path:
+        if bound:
+            path = development_package_path(root, path if path.is_absolute() else root / path)
+        selected = private_file(root, path, label)
+        if bound and selected.stat().st_nlink != 1:
+            raise ValueError(f"{label} must be an independent regular file")
+        return selected
+    selected_bundles = {doc_id: str(package_file(Path(path), f"bundle {doc_id}"))
+                        for doc_id, path in bundles.items()}
+    if bound:
         captured, bundle_binding = read_development_source_bundles(frame, selected_bundles)
-        bundle_hashes = {doc_id: hashlib.sha256(raw).hexdigest() for doc_id, raw in captured.items()}
     else:
-        validate_frame_source_bundles(frame, selected_bundles)
-        bundle_hashes = {doc_id: sha(Path(path)) for doc_id, path in sorted(selected_bundles.items())}
-        bundle_binding = digest(bundle_hashes)
+        captured = {doc_id: Path(path).read_bytes() for doc_id, path in selected_bundles.items()}
+        validate_frame_source_bundles(frame, selected_bundles, bundle_bytes=captured)
+        bundle_binding = digest({doc_id: hashlib.sha256(raw).hexdigest() for doc_id, raw in captured.items()})
+    bundle_hashes = {doc_id: hashlib.sha256(raw).hexdigest() for doc_id, raw in captured.items()}
     validate_development_producer_outputs(cert, manifest, reference, source_bundle_binding=bundle_binding)
     doc_by_id = {doc["documentID"]: doc for doc in frame["documents"]}
     historical_harnesses = cert.get("checkpointExportHarnessSHA256")
@@ -212,6 +243,7 @@ def build_inventory(
         require_hash(expected_hash, f"historical {checkpoint} harness")
     rows = []
     verified_predictions = {doc_id: {} for doc_id in eligible}
+    captured_outputs = {}
     for row in sorted(manifest["runs"], key=lambda item: (item["documentID"], item["mode"])):
         doc = doc_by_id[row["documentID"]]
         status = row["status"]
@@ -223,20 +255,25 @@ def build_inventory(
                         "sourceSHA256": row["sourceSHA256"]}
         prediction_source = {"runStatus": status}
         if status in {"validOutput", "undetermined"}:
-            output = private_file(root, Path(row["outputPath"]), "scheduled checkpoint output")
-            actual_sha = sha(output)
+            output = package_file(Path(row["outputPath"]), "scheduled checkpoint output")
+            raw = output.read_bytes()
+            actual_sha = hashlib.sha256(raw).hexdigest()
             if actual_sha != row["outputSHA256"]:
                 raise ValueError("scheduled checkpoint output bytes differ from frozen manifest")
             checkpoint, language_mode = AUDIT_MODE_BINDINGS[row["mode"]]
-            bundle = json.loads(Path(selected_bundles[doc["documentID"]]).read_text(encoding="utf-8"))
-            validate_export(output, checkpoint, language_mode, bundle, historical_harnesses[checkpoint])
+            bundle = json.loads(captured[doc["documentID"]])
+            validate_export(output, checkpoint, language_mode, bundle, historical_harnesses[checkpoint], output_bytes=raw)
+            snapshot_path = str(Path(row["outputPath"]))
+            if snapshot_path in captured_outputs and captured_outputs[snapshot_path] != raw:
+                raise ValueError("scheduled output changed during capture")
+            captured_outputs[snapshot_path] = raw
             selected_row["outputSHA256"] = actual_sha
-            prediction_source.update(path=str(output), sha256=actual_sha)
+            prediction_source.update(path=snapshot_path, sha256=actual_sha)
         if doc["documentID"] in verified_predictions:
             verified_predictions[doc["documentID"]][row["mode"]] = prediction_source
         rows.append(selected_row)
     # The analyzer additionally validates per-occurrence UTF-16 identities and lexical records.
-    predictions = _load_predictions(frame, verified_predictions)
+    predictions = _load_predictions(frame, verified_predictions, output_bytes=captured_outputs)
     preflight = precision_preflight(frame, design)
     if values["preflight"] != preflight:
         raise ValueError("design precision preflight differs from recomputed frozen design")
@@ -363,7 +400,24 @@ def build_inventory(
     if not gaps:
         result["status"] = "packageValidatedForAuthorizedDevelopmentReviewPreparation"
     result["inventorySHA256"] = digest(result)
-    return result
+    feasibility = None
+    if include_feasibility:
+        feasibility = build_feasibility_report(
+            frame, design, reference, manifest, cert,
+            output_bytes=captured_outputs, costs=values["costs"],
+        )
+    return result, feasibility
+
+
+def build_inventory(private_root: Path, repo_root: Path, **kwargs) -> dict:
+    inventory, _ = _build_inventory(private_root, repo_root, **kwargs)
+    return inventory
+
+
+def build_inventory_with_feasibility(private_root: Path, repo_root: Path, **kwargs) -> tuple[dict, dict]:
+    inventory, feasibility = _build_inventory(private_root, repo_root, include_feasibility=True, **kwargs)
+    assert feasibility is not None
+    return inventory, feasibility
 
 
 def main() -> None:
