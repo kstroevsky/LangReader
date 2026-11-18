@@ -3,29 +3,187 @@
 from __future__ import annotations
 
 import json
+import io
 import stat
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import serve_representative_book_probability_audit as server
+import build_representative_book_reference as reference_builder
+from analyze_representative_book_probability_audit import precision_preflight
+from build_representative_book_development_audit_inventory import build_inventory
+from test_representative_book_probability_audit import make_reference
+from test_representative_book_development_calibration_preparation import expect_invalid
 import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 from freeze_representative_book_experiment import build_probability_audit_preoutput_certificate
 from representative_book_probability_audit_contract import (
-    development_producer_binding, read_development_source_bundles, sha,
+    development_producer_binding, digest, read_development_source_bundles, sha,
     validate_development_regeneration_selection,
 )
 from run_representative_book_checkpoint_exports import (
-    CONFIRMATORY_ANALYSIS_RULES, CONFIRMATORY_RESERVATION_INVENTORY,
+    AUDIT_MODE_BINDINGS, CHECKPOINTS, CONFIRMATORY_ANALYSIS_RULES, CONFIRMATORY_RESERVATION_INVENTORY,
 )
 from test_representative_book_development_audit_inventory import write_json
 from test_representative_book_development_audit_preflight import request, running
 from test_representative_book_development_calibration_authorization import (
     generate_key_pair,
-    signed_artifacts,
+    signed_artifacts, sign,
 )
 from test_representative_book_development_calibration_preparation import setup
+
+
+
+def synthetic_configurations(base: Path) -> dict:
+    configurations = {}
+    for language in ("en", "de"):
+        model_dir = base / f"models-{language}"
+        model_dir.mkdir()
+        model = model_dir / "tokenize.pt"
+        model.write_bytes(b"synthetic model")
+        resources = model_dir / "resources.json"
+        resources.write_bytes(b"synthetic resources")
+        configurations[language] = {
+            "schemaVersion": 1, "language": language,
+            "pipeline": ["tokenize", "mwt", "pos", "lemma"],
+            "pipelineVersion": reference_builder.REFERENCE_PIPELINE_VERSION,
+            "contextPolicy": reference_builder.REFERENCE_CONTEXT_POLICY,
+            "normalizationPolicy": reference_builder.REFERENCE_NORMALIZATION_POLICY,
+            "alignmentPolicy": reference_builder.REFERENCE_ALIGNMENT_POLICY,
+            "device": "cpu", "downloadMethod": "none",
+            "resourcesSHA256": sha(resources),
+            "modelFilesSHA256": digest({"tokenize.pt": sha(model)}),
+            "mappingPolicySHA256": digest(reference_builder.UPOS),
+            "modelDirectory": str(model_dir), "package": "synthetic",
+            "stanzaVersion": "synthetic-stanza",
+            "assetProvenance": {"license": "synthetic", "trainingTreebanks": ["synthetic"],
+                                "publicGoldOverlapStatus": "notUsedForBookClaims"},
+        }
+    return configurations
+
+
+def exercise_probability_admission(root, package, repo, frame, design, configurations,
+                                   bundles, certificate, binding, private_key, calibration):
+    """Use real package validators and signatures on synthetic producer outputs."""
+    reference = make_reference(frame)
+    reference.pop("referenceOutputSHA256")
+    reference["configurations"] = {
+        language: reference_builder.configuration_record(config)
+        for language, config in configurations.items()
+    }
+    reference["developmentProducerBinding"] = binding
+    reference["referenceOutputSHA256"] = digest(reference)
+    write_json(package / "machine-reference.json", reference)
+    runs = []
+    outputs = []
+    for doc in frame["documents"]:
+        for mode, (checkpoint, language_mode) in AUDIT_MODE_BINDINGS.items():
+            row = {"documentID": doc["documentID"], "mode": mode, "sourceSHA256": doc["sourceSHA256"]}
+            if doc["disposition"] != "eligible":
+                row.update(status=doc["disposition"], reason="synthetic unavailable source")
+            else:
+                bundle = json.loads(Path(bundles[doc["documentID"]]).read_bytes())
+                language = bundle["languageCode"]
+                decision = {"mode": language_mode, "requestedLanguage": language,
+                            "status": "resolved", "routedLanguage": language}
+                if language_mode == "automatic":
+                    decision["detectedLanguage"] = language
+                output = {
+                    "schemaVersion": 2, "checkpoint": {"id": checkpoint, "revision": CHECKPOINTS[checkpoint]},
+                    "languageMode": language_mode, "languageDecision": decision, "executionStatus": "completed",
+                    **{key: bundle[key] for key in ("sourceSHA256", "annotationSHA256",
+                        "candidateSelectionPolicyVersion", "sampledTextSHA256", "sampledUnitNumbers")},
+                    "sourceUnitKind": "page" if doc["sourceFormat"] == "pdf" else "chapter",
+                    "environment": {**{key: "synthetic" for key in ("osVersion", "osBuildVersion",
+                        "machineArchitecture", "xcodeVersion", "swiftVersion", "naturalLanguageRuntime",
+                        "languageSelectionMode", "dictionaryAttestationState")},
+                        "experimentHarnessSHA256": certificate["checkpointExportHarnessSHA256"][checkpoint]},
+                    "records": [], "splitEvents": [],
+                    "splitEventCapability": "unavailableHistoricalBaseline" if checkpoint == "A"
+                    else "actualReconcilerEvents",
+                }
+                path = write_json(package / f"{doc['documentID']}-{mode}.json", output)
+                outputs.append(path)
+                row.update(status="validOutput", outputPath=str(path), outputSHA256=sha(path))
+            runs.append(row)
+    manifest = {"schemaVersion": 1, "evidenceRoute": "probabilityAudit", "artifactKind": "scheduledRunManifest",
+                "frameSHA256": frame["frameSHA256"], "role": "development",
+                "developmentProducerBinding": binding, "runs": runs}
+    manifest["scheduledRunManifestSHA256"] = digest(manifest)
+    write_json(package / "scheduled-run-manifest.json", manifest)
+    write_json(package / "precision-preflight.json", precision_preflight(frame, design))
+    costs = write_json(package / "resource-costs.json", {
+        "schemaVersion": 1, "scope": "development-machine-only-probability-audit",
+        "measurements": {"sourceFrameGenerationWallSeconds": 1.25}, "notes": ["Synthetic fixture."],
+    })
+    inventory = build_inventory(package, repo)
+    assert inventory["gaps"] == ["independentProducerFidelityIntegritySignoffMissing"], inventory["gaps"]
+    raw = inventory["rawInputFileSHA256"]
+    owner = write_json(package / "fidelity.json", {"conclusion": "synthetic pass"})
+    verifier = write_json(package / "verification.json", {"conclusion": "synthetic checked"})
+    fidelity = {
+        "schemaVersion": 1, "artifactKind": "developmentFidelityIntegritySignoff",
+        "role": "development", "sampledScope": "sampledTextAndIndex",
+        "fidelityDecision": "passed", "integrityDecision": "passed",
+        **{key: inventory[key] for key in ("frameSHA256", "auditDesignSHA256", "referenceOutputSHA256",
+            "scheduledRunManifestSHA256", "selectedOutputSHA256", "sourceBundleBindingSHA256",
+            "originalProducerCertificateSHA256")},
+        "referenceConfigurationFileSHA256": raw["configurations"], "referenceFileSHA256": raw["reference"],
+        "scheduledRunManifestFileSHA256": raw["schedule"], "originalProducerCertificateFileSHA256": raw["certificate"],
+        **{key: inventory["selectedPrecisionBinding"][key] for key in
+           ("referenceResourcesBindingSHA256", "selectedPrecisionBindingSHA256")},
+        "validationOwnerID": "synthetic-owner", "independentVerifierID": calibration["independentVerifierID"],
+        "validationEvidencePath": str(owner), "validationEvidenceSHA256": sha(owner),
+        "independentVerificationEvidencePath": str(verifier), "independentVerificationEvidenceSHA256": sha(verifier),
+    }
+    signoff, fidelity_signature = package / "signoff.json", package / "signoff.sig"
+    sign(fidelity, signoff, fidelity_signature, private_key)
+    proposal = server.development_probability_proposal(root, signoff, fidelity_signature)
+    cli = ["audit", "--development-preflight-root", str(root),
+           "--development-fidelity-signoff", str(signoff),
+           "--development-fidelity-signature", str(fidelity_signature)]
+    output = io.StringIO()
+    with patch.object(sys, "argv", cli + ["--export-development-probability-proposal"]), redirect_stdout(output):
+        assert server.main() == 0
+    assert json.loads(output.getvalue()) == proposal
+    assert len(proposal["qualifiedStaff"]) == 6
+    assert proposal["feasibility"]["humanGoldUsed"] is False
+    assignments = [
+        {"actorID": "synthetic-English-reviewer" if language == "en" else "synthetic-German-reviewer",
+         "language": language, "role": "first"} for language in ("en", "de")
+    ] + [
+        {"actorID": f"synthetic-{language}-{role}", "language": language, "role": role}
+        for language in ("en", "de") for role in ("second", "adjudicator")
+    ]
+    staffing = root / "staffing.txt"
+    staffing.write_text("synthetic staffing and availability", encoding="utf-8")
+    approval = {
+        "schemaVersion": 1, "artifactKind": "developmentProbabilityAuthorization",
+        "role": "development", "action": "humanProbabilityReview", "decision": "approved",
+        **{key: proposal[key] for key in ("proposalSHA256", "operatorID", "independentVerifierID", "validationOwnerID")},
+        "distinctPeopleAndAvailabilityAttested": True, "assignments": assignments,
+        "staffingEvidencePath": str(staffing), "staffingEvidenceSHA256": sha(staffing),
+    }
+    authorization, signature = root / "probability-authorization.json", root / "probability-authorization.sig"
+    sign(approval, authorization, signature, private_key)
+    args = (root, signoff, fidelity_signature, authorization, signature)
+    admission = server.admit_development_probability(*args)
+    output = io.StringIO()
+    with patch.object(sys, "argv", cli + ["--admit-development-probability",
+                      "--probability-authorization", str(authorization),
+                      "--probability-signature", str(signature)]), redirect_stdout(output):
+        assert server.main() == 0
+    assert admission["admissionSHA256"] in output.getvalue()
+    assert server.current_development_probability_admission(root) == admission
+    for path in (outputs[0], costs, package / "machine-reference.json", package / "bundle-index.json"):
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        expect_invalid(lambda: server.current_development_probability_admission(root), "")
+        path.write_bytes(original)
+        assert server.current_development_probability_admission(root) == admission
 
 
 def test_operator_freeze_and_recover_interrupted_import() -> None:
@@ -34,6 +192,14 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
         inventory, _, reference = setup(root)
         frame = json.loads((root / "source-frame.json").read_bytes())
         original_bundles = json.loads((root / "bundle-index.json").read_bytes())
+        configurations = synthetic_configurations(Path(temporary).resolve())
+        write_json(root / "reference-configurations.json", configurations)
+        inventory["rawInputFileSHA256"]["configurations"] = sha(root / "reference-configurations.json")
+        for original in original_bundles.values():
+            path = Path(original)
+            bundle = json.loads(path.read_bytes())
+            bundle["annotationSHA256"] = digest({"syntheticAnnotation": bundle["sourceSHA256"]})
+            write_json(path, bundle)
         _, inventory["sourceBundleBindingSHA256"] = read_development_source_bundles(frame, original_bundles)
         write_json(root / "independent-diagnostic-reference.json", reference)
         private_key, public_key = generate_key_pair(Path(temporary).resolve())
@@ -41,6 +207,12 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
             server.start_development_campaign(root)
             server.prepare_development_calibration(root)
             signed, authorization, signature = signed_artifacts(root, private_key)
+            for language in ("en", "de"):
+                for role in ("second", "adjudicator"):
+                    signed["calibrationReviewers"].append({
+                        "actorID": f"synthetic-{language}-{role}", "languages": [language],
+                    })
+            sign(signed, authorization, signature, private_key)
             server.verify_development_calibration_authorization(
                 root, authorization, signature, public_key, sha(public_key)
             )
@@ -54,6 +226,9 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
 
             english = invite("synthetic-English-reviewer", "reviewer", "en")
             german = invite("synthetic-German-reviewer", "reviewer", "de")
+            reviewers = [(english, "en"), (german, "de")]
+            reviewers.extend((invite(row["actorID"], "reviewer", row["languages"][0]),
+                              row["languages"][0]) for row in signed["calibrationReviewers"][2:])
             verifier = invite(signed["independentVerifierID"], "verifier")
             operator = invite(signed["operatorID"], "operator")
 
@@ -99,7 +274,7 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
 
             registration = {"ontologyAcknowledged": True, "privacyAcknowledged": True,
                             "languageProficiencyDeclared": True}
-            for token, language in ((english, "en"), (german, "de")):
+            for token, language in reviewers:
                 assert post("register", token, {
                     **registration, "proficiencyLanguage": language,
                 })[0] == 200
@@ -133,14 +308,14 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
 
             assert post("qualify", verifier, attest(task))[1]["status"] == "qualified"
             assert get("freeze", operator)[0] == 422
-            first_language = task["language"]
-            task = get("verify-next", verifier)[1]
-            assert task["stage"] == "verify" and task["language"] in {"en", "de"} - {first_language}
-            assert post("qualify", verifier, attest(task))[1]["status"] == "qualified"
+            for _ in reviewers[1:]:
+                task = get("verify-next", verifier)[1]
+                assert task["stage"] == "verify"
+                assert post("qualify", verifier, attest(task))[1]["status"] == "qualified"
             status, proposal = get("freeze", operator)
             assert status == 200 and proposal["stage"] == "calibrationReadyToFreeze"
             assert proposal["qualifiedLanguages"] == ["de", "en"]
-            assert proposal["reviewerCount"] == 2 and proposal["diagnosticJudgments"] == 6
+            assert proposal["reviewerCount"] == 6 and proposal["diagnosticJudgments"] == 18
             assert proposal["observedPersonSeconds"] >= 0
             assert proposal["timingEstimatorProcedure"] == signed["timingEstimatorProcedure"]
             assert proposal["adjudicationReserveProcedure"] == signed["adjudicationReserveProcedure"]
@@ -317,11 +492,23 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                 assert select(operator)[0] == 422
                 index.write_bytes(raw)
                 assert select(operator) == results[0]
+                exercise_probability_admission(root, package, repo, frame, frozen, configurations,
+                                               bundles, cert, binding, private_key, signed)
+
 
         with running(server.configured_review_handler(private_root=root, campaign_enabled=True)) as base:
             status, _, payload = request(base, "/api/development-calibration/freeze",
                                          headers={"Authorization": f"Bearer {operator}"})
             assert status == 200 and json.loads(payload)["stage"] == "frozenReviewPrepared"
+            # Admission alone cannot repurpose a calibration bearer or expose the legacy queues.
+            for token in (english, operator, verifier):
+                headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+                for method, endpoint in (("GET", "/api/next"), ("GET", "/api/adjudication-next"),
+                                         ("POST", "/api/first-pass/claim"), ("POST", "/api/first-pass/renew"),
+                                         ("POST", "/api/submit"), ("POST", "/api/timer")):
+                    status, _, payload = request(base, endpoint, method=method, headers=headers,
+                                                 body=b"{}" if method == "POST" else None)
+                    assert status == 403, (method, endpoint, status, payload)
 
         source_path.write_bytes(source_bytes.replace(b"humanCalibrationEvidence", b"alteredCalibrationEvidence"))
         try:

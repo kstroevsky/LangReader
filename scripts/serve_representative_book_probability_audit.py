@@ -23,7 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from build_representative_book_development_audit_inventory import build_inventory, private_file, read_private
+from build_representative_book_development_audit_inventory import (
+    INPUT_FILES, build_inventory, build_inventory_with_feasibility, private_file, read_private,
+)
+from verify_representative_book_development_probability_authorization import (
+    qualified_staff, verify_probability_authorization,
+)
 from build_representative_book_probability_audit import (
     first_pass_roster_seal,
     make_design,
@@ -42,6 +47,7 @@ from representative_book_probability_audit_contract import (
     human_response_key,
     read_development_source_bundles,
     validate_certificate,
+    validate_development_regeneration_selection,
     validate_calibration_evidence,
     validate_frame,
     validate_frame_source_bundles,
@@ -1895,6 +1901,151 @@ def select_development_regeneration(private_root: Path, actor: dict) -> dict:
         return {"stage": "regenerationSelected", "selectionSHA256": record["selectionSHA256"]}
 
 
+def _development_probability_proposal_locked(private_root: Path, signoff: Path,
+                                             signature: Path) -> tuple[dict, Path]:
+    """Recompute the admission proposal from the selected, independently verified package."""
+    directory = development_campaign_dir(private_root)
+    signed, calibration = _verified_development_calibration_authorization(private_root)
+    root, frame, design, identity = _development_regeneration_inputs_locked(private_root)
+    certificate, _ = read_private(root, root / INPUT_FILES["certificate"], "certificate")
+    index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+    selection = validate_development_regeneration_selection(
+        root, frame, development_package_bundles(root, index), certificate, identity["producerBinding"],
+    )
+    expected_selection = {
+        "schemaVersion": 1, "artifactKind": "developmentRegenerationSelection",
+        "role": "development", "operatorID": signed["operatorID"], **identity,
+    }
+    expected_selection["selectionSHA256"] = digest(expected_selection)
+    if selection != expected_selection:
+        raise ValueError("regeneration selection differs from the signed campaign")
+    if set(certificate["actionAuthorization"]) != {
+        "humanProbabilityReview", "machineReference", "checkpointExports", "analysis",
+    }:
+        raise ValueError("probability admission requires the complete producer action authorization")
+    locator, _ = read_private(directory, directory / "calibration-authorization-locator.json", "calibration locator")
+    verifier_key = Path(locator["verifierKeyPath"])
+    if locator["trustedVerifierKeySHA256"] != calibration["trustedVerifierKeySHA256"]:
+        raise ValueError("probability verifier key differs from calibration authority")
+    if verifier_key.resolve().is_relative_to(private_root.resolve()):
+        raise ValueError("probability verifier key must be pinned outside private inputs")
+    signoff = private_file(root, signoff, "fidelity signoff")
+    signature = private_file(root, signature, "fidelity signature")
+    if any(path.stat().st_nlink != 1 for path in (signoff, signature)):
+        raise ValueError("probability admission requires independent signoff files")
+    inventory, feasibility = build_inventory_with_feasibility(
+        root, Path(__file__).resolve().parents[1], signoff=signoff, signature=signature,
+        verifier_key=verifier_key, trusted_key_sha=calibration["trustedVerifierKeySHA256"],
+    )
+    for name, filename in INPUT_FILES.items():
+        if filename in identity["inputFileSHA256"] and inventory["rawInputFileSHA256"][name] != identity["inputFileSHA256"][filename]:
+            raise ValueError("inventory differs from the selected regeneration inputs")
+    validation = inventory["independentValidation"]
+    if inventory["gaps"] or validation["status"] != "independentlyVerified" \
+            or validation["independentVerifierID"] != signed["independentVerifierID"]:
+        raise ValueError("probability admission requires current independent fidelity and integrity approval")
+    if feasibility["status"] != "provisionalMachineOnly" or feasibility["humanGoldUsed"] is not False \
+            or feasibility["releaseEvidenceAuthorized"] is not False:
+        raise ValueError("probability admission requires outcome-free development feasibility")
+    # The sealed evidence has already passed current source-journal and import validation.
+    evidence, _ = read_private(directory, directory / "calibration-evidence-source.json", "sealed calibration")
+    if evidence["calibrationEvidenceSHA256"] != identity["calibrationEvidenceSHA256"] or evidence != imported_calibration(directory / "frozen-review-state"):
+        raise ValueError("probability staffing differs from frozen calibration evidence")
+    source_log = evidence["sourceHumanLabelLog"]
+    staff = qualified_staff(signed, source_log)
+    proposal = {
+        "schemaVersion": 1, "artifactKind": "developmentProbabilityAdmissionProposal",
+        "role": "development", "action": "humanProbabilityReview",
+        "campaignSHA256": identity["campaignSHA256"],
+        "calibrationAuthorizationVerificationSHA256": calibration["verificationSHA256"],
+        "calibrationEvidenceSHA256": identity["calibrationEvidenceSHA256"],
+        "frozenAuditDesignSHA256": design["auditDesignSHA256"],
+        "selectionSHA256": selection["selectionSHA256"],
+        "producerBinding": identity["producerBinding"],
+        "inventorySHA256": inventory["inventorySHA256"],
+        "feasibilitySHA256": feasibility["developmentMachineFeasibilitySHA256"],
+        "feasibility": feasibility,
+        "independentValidation": validation,
+        "operatorID": signed["operatorID"],
+        "independentVerifierID": signed["independentVerifierID"],
+        "validationOwnerID": validation["validationOwnerID"],
+        "trustedVerifierKeySHA256": calibration["trustedVerifierKeySHA256"],
+        "qualifiedStaff": staff,
+    }
+    proposal["proposalSHA256"] = digest(proposal)
+    return proposal, verifier_key
+
+
+def development_probability_proposal(private_root: Path, signoff: Path, signature: Path) -> dict:
+    with state_transaction(development_campaign_dir(private_root)):
+        proposal, _ = _development_probability_proposal_locked(private_root, signoff, signature)
+        return proposal
+
+
+def _development_probability_admission_locked(private_root: Path, signoff: Path,
+                                              signoff_signature: Path, authorization: Path,
+                                              signature: Path) -> dict:
+    root = private_root.resolve()
+    regeneration = development_campaign_dir(private_root) / "regeneration"
+    paths = {
+        "signoffPath": private_file(regeneration, signoff, "fidelity signoff"),
+        "signoffSignaturePath": private_file(regeneration, signoff_signature, "fidelity signature"),
+        "authorizationPath": private_file(root, authorization, "probability authorization"),
+        "signaturePath": private_file(root, signature, "probability signature"),
+    }
+    if any(path.stat().st_nlink != 1 for path in paths.values()):
+        raise ValueError("probability admission requires independent evidence files")
+    proposal, key = _development_probability_proposal_locked(
+        private_root, paths["signoffPath"], paths["signoffSignaturePath"],
+    )
+    verification = verify_probability_authorization(
+        root, proposal, paths["authorizationPath"], paths["signaturePath"], key,
+    )
+    record = {
+        "schemaVersion": 1, "artifactKind": "developmentProbabilityAdmission",
+        "role": "development", "proposal": proposal, "verification": verification,
+        "evidencePaths": {name: str(path) for name, path in paths.items()},
+    }
+    record["admissionSHA256"] = digest(record)
+    return record
+
+
+def admit_development_probability(private_root: Path, signoff: Path, signoff_signature: Path,
+                                  authorization: Path, signature: Path) -> dict:
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        record = _development_probability_admission_locked(
+            private_root, signoff, signoff_signature, authorization, signature,
+        )
+        path = directory / "probability-admission.json"
+        if path.exists() and path.stat().st_nlink != 1:
+            raise ValueError("existing probability admission is unsafe")
+        immutable_private_json(path, record)
+        if path.stat().st_nlink != 1:
+            raise ValueError("published probability admission is unsafe")
+        return record
+
+
+def current_development_probability_admission(private_root: Path) -> dict:
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        path = directory / "probability-admission.json"
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 \
+                or stat.S_IMODE(path.stat().st_mode) != 0o600:
+            raise ValueError("current signed probability admission is missing or unsafe")
+        record, _ = read_private(directory, path, "probability admission")
+        paths = record.get("evidencePaths")
+        names = ("signoffPath", "signoffSignaturePath", "authorizationPath", "signaturePath")
+        if not isinstance(paths, dict) or set(paths) != set(names) or any(
+            not isinstance(paths[name], str) or not Path(paths[name]).is_absolute() for name in names
+        ):
+            raise ValueError("probability admission has invalid evidence locators")
+        current = _development_probability_admission_locked(private_root, *(Path(paths[name]) for name in names))
+        if current != record:
+            raise ValueError("probability admission differs from current independently verified evidence")
+        return current
+
+
 def freeze_development_calibration(private_root: Path, actor: dict, body: dict) -> dict:
     """Seal one source snapshot, freeze its budget and idempotently import to review state."""
     if actor["role"] != "operator" or not isinstance(body, dict) or set(body) != {
@@ -3434,6 +3585,14 @@ def main() -> int:
     parser.add_argument("--calibration-signature", type=Path)
     parser.add_argument("--calibration-verifier-key", type=Path)
     parser.add_argument("--trusted-calibration-verifier-key-sha256")
+    parser.add_argument("--export-development-probability-proposal", action="store_true",
+                        help="print the current private proposal for independent approval")
+    parser.add_argument("--admit-development-probability", action="store_true",
+                        help="verify and persist distinct signed probability authority")
+    parser.add_argument("--development-fidelity-signoff", type=Path)
+    parser.add_argument("--development-fidelity-signature", type=Path)
+    parser.add_argument("--probability-authorization", type=Path)
+    parser.add_argument("--probability-signature", type=Path)
     parser.add_argument("--issue-development-actor-session", action="store_true",
                         help="issue a short-lived role-bound invitation after signed calibration approval")
     parser.add_argument("--actor-authorization", type=Path,
@@ -3465,6 +3624,18 @@ def main() -> int:
         parser.error("review interface may bind only to loopback")
     server_type = IPv6ReviewHTTPServer if args.host == "::1" else ThreadingHTTPServer
     display_host = "[::1]" if args.host == "::1" else args.host
+    probability_inputs = (args.development_fidelity_signoff, args.development_fidelity_signature,
+                          args.probability_authorization, args.probability_signature)
+    if args.export_development_probability_proposal or args.admit_development_probability:
+        if args.export_development_probability_proposal == args.admit_development_probability \
+                or args.development_preflight_root is None or not all(probability_inputs[:2]) \
+                or (args.admit_development_probability and not all(probability_inputs)) \
+                or (args.export_development_probability_proposal and any(probability_inputs[2:])) \
+                or args.development_campaign or args.verify_development_calibration_authorization \
+                or args.issue_development_actor_session:
+            parser.error("select one development probability operation with its required signed evidence")
+    elif any(probability_inputs):
+        parser.error("probability evidence inputs require a development probability operation")
     if args.development_preflight_root is not None:
         verification_inputs = (args.calibration_authorization, args.calibration_signature,
                                args.calibration_verifier_key,
@@ -3498,6 +3669,14 @@ def main() -> int:
                 or not private_root.resolve().is_dir() \
                 or "confirmatory" in (part.casefold() for part in private_root.resolve().parts):
             parser.error("select an existing private development root")
+        if args.export_development_probability_proposal:
+            proposal = development_probability_proposal(private_root, *probability_inputs[:2])
+            print(json.dumps(proposal, ensure_ascii=False, indent=2, sort_keys=True))
+            return 0
+        if args.admit_development_probability:
+            admission = admit_development_probability(private_root, *probability_inputs)
+            print(f"verified signed probability admission: {admission['admissionSHA256']}")
+            return 0
         if args.verify_development_calibration_authorization:
             result = verify_development_calibration_authorization(
                 private_root, args.calibration_authorization, args.calibration_signature,

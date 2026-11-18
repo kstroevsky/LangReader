@@ -96,6 +96,7 @@ python3 ./scripts/test_representative_book_development_calibration_authorization
 python3 ./scripts/test_representative_book_development_actor_sessions.py
 python3 ./scripts/test_representative_book_development_calibration_journey.py
 python3 ./scripts/test_representative_book_development_calibration_freeze.py
+python3 ./scripts/test_representative_book_development_probability_admission.py
 python3 ./scripts/test_representative_book_release_evidence.py
 
 echo "==> Testing vocabulary cross-format fixtures"

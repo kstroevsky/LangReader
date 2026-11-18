@@ -49,6 +49,8 @@ RESERVATION = "docs/plans/vocabulary-validation-evidence/development-confirmatio
 def private_file(root: Path, path: Path, label: str) -> Path:
     """Confine all selected inputs and their nested references to one private root."""
     candidate = path if path.is_absolute() else root / path
+    if ".." in path.parts:
+        raise ValueError(f"{label} contains path traversal")
     resolved = candidate.resolve()
     if resolved == root or not resolved.is_relative_to(root):
         raise ValueError(f"{label} must stay within the selected private development root")
@@ -111,10 +113,11 @@ def verify_independent_signoff(
     signed_sha = hashlib.sha256(signed_bytes).hexdigest()
     if not isinstance(signed, dict):
         raise ValueError("validation-owner signoff must be an object")
-    signature = private_file(root, signature, "independent verifier signature")
-    signature_bytes = signature.read_bytes()
+    signature_path = private_file(root, signature, "independent verifier signature")
+    signature_bytes = signature_path.read_bytes()
     require_hash(trusted_key_sha, "trusted verifier key SHA256")
-    if not key.is_file() or key.resolve().is_relative_to(root):
+    if any(part.is_symlink() for part in (key, *key.parents)) \
+            or not key.is_file() or key.resolve().is_relative_to(root):
         raise ValueError("independent verifier key must be externally pinned outside private inputs")
     key_bytes = key.read_bytes()
     if hashlib.sha256(key_bytes).hexdigest() != trusted_key_sha:
@@ -136,6 +139,7 @@ def verify_independent_signoff(
             or not signed["independentVerifierID"] \
             or signed["validationOwnerID"] == signed["independentVerifierID"]:
         raise ValueError("signoff requires distinct named validation owner and verifier")
+    evidence_checks = []
     for label, path_field, hash_field in (
         ("validation-owner evidence", "validationEvidencePath", "validationEvidenceSHA256"),
         ("independent-verifier evidence", "independentVerificationEvidencePath",
@@ -145,8 +149,10 @@ def verify_independent_signoff(
         if not isinstance(evidence_path, str) or not evidence_path:
             raise ValueError(f"{label} requires a private evidence path")
         evidence = private_file(root, Path(evidence_path), label)
-        if sha(evidence) != require_hash(signed.get(hash_field), hash_field):
+        expected_sha = require_hash(signed.get(hash_field), hash_field)
+        if evidence.stat().st_nlink != 1 or sha(evidence) != expected_sha:
             raise ValueError(f"{label} differs from signed evidence hash")
+        evidence_checks.append((Path(evidence_path), label, expected_sha))
     with tempfile.TemporaryDirectory(prefix="development-signoff-") as temporary:
         snapshot = Path(temporary)
         for name, raw in (("signoff", signed_bytes), ("signature", signature_bytes), ("key", key_bytes)):
@@ -158,6 +164,16 @@ def verify_independent_signoff(
         )
     if verified.returncode:
         raise ValueError("independent verifier signature invalid for selected signoff bytes")
+    if private_file(root, signoff, "validation-owner signoff") != selected \
+            or private_file(root, signature, "independent verifier signature") != signature_path \
+            or selected.stat().st_nlink != 1 or signature_path.stat().st_nlink != 1 \
+            or selected.read_bytes() != signed_bytes or signature_path.read_bytes() != signature_bytes \
+            or any(part.is_symlink() for part in (key, *key.parents)) \
+            or key.read_bytes() != key_bytes or any(
+                (evidence := private_file(root, path, label)).stat().st_nlink != 1
+                or sha(evidence) != expected_sha for path, label, expected_sha in evidence_checks
+            ):
+        raise ValueError("independent signoff inputs changed during verification")
     return {"status": "independentlyVerified", "signoffFileSHA256": signed_sha,
             "signatureSHA256": hashlib.sha256(signature_bytes).hexdigest(), "trustedVerifierKeySHA256": trusted_key_sha,
             "validationOwnerID": signed["validationOwnerID"],
