@@ -20,6 +20,7 @@ from urllib.request import Request, urlopen
 
 import serve_representative_book_probability_audit as server
 from test_representative_book_development_audit_inventory import build, fixture, write_json
+from test_representative_book_probability_audit import make_frame, make_design
 
 
 @contextmanager
@@ -86,7 +87,8 @@ def test_preflight_read_only_and_integrity_errors() -> None:
             for path in ("/api/next?queue=probability", "/api/adjudication-next", "/private", "/api/qualification"):
                 status, _, raw = request(base, path)
                 assert status == 403 and "awaiting guided authorization" in raw
-            for path in ("/api/reviewer", "/api/qualification", "/api/session", "/api/submit", "/api/adjudicate"):
+            for path in ("/api/reviewer", "/api/qualification", "/api/session", "/api/submit", "/api/adjudicate",
+                         "/api/first-pass/claim", "/api/first-pass/renew"):
                 status, _, raw = request(base, path, method="POST", body=b'{"reviewerID":"someone"}')
                 assert status == 403 and "awaiting guided authorization" in raw
 
@@ -130,6 +132,66 @@ def test_two_servers_and_legacy_isolation() -> None:
                 status, _, raw = request(old, "/api/development-preflight")
                 assert status == 404 and "not found" in raw
                 assert server.ReviewHandler.development_private_root is None
+
+
+def test_first_pass_assignment_http() -> None:
+    frame = make_frame()
+    design = make_design(frame, seed="http-assignment", quotas={"en": 8, "de": 8},
+                         forecast_seconds_per_judgment=1, adjudication_reserve_seconds=0)
+    with tempfile.TemporaryDirectory() as temporary, patch.object(
+        server, "reviewer_is_qualified", return_value=True
+    ), patch.object(server.time, "time", return_value=1000) as clock:
+        state = Path(temporary)
+        handler = server.configured_review_handler(frame=frame, design=design, state_dir=state)
+        with running(handler) as base:
+            def post(path: str, **value):
+                status, _, raw = request(base, path, method="POST", body=json.dumps(value).encode())
+                return status, json.loads(raw)
+
+            for reviewer in ("r1", "r2"):
+                assert post("/api/reviewer", reviewerID=reviewer, languages=["en", "de"],
+                            ontologyAcknowledged=True)[0] == 200
+
+            status, _, raw = request(base, "/api/next?reviewer=r1&queue=probability&pass=first")
+            assert status == 405 and "item" not in json.loads(raw)
+            assert post("/api/first-pass/claim", reviewerID="r1")[0] == 400
+            status, first = post("/api/first-pass/claim", reviewerID="r1", resume=True)
+            assert status == 200 and first["assignmentID"] and first["expiresEpochSeconds"] == 1060
+            assert first["progress"] and first["allowedPOS"]
+            status, duplicate = post("/api/first-pass/claim", reviewerID="r1", resume=True)
+            assert status == 200 and duplicate["assignmentID"] == first["assignmentID"]
+            status, second = post("/api/first-pass/claim", reviewerID="r2", resume=True)
+            assert status == 200 and second["item"]["itemID"] != first["item"]["itemID"]
+
+            answer = dict(reviewerID="r1", queue="probability", **{"pass": "first"},
+                          itemID=first["item"]["itemID"], action="approve", lemma="word", pos="noun")
+            assert post("/api/submit", **answer)[0] == 400
+            assert post("/api/submit", **answer, assignmentID=second["assignmentID"])[0] == 400
+            clock.return_value = 1030
+            status, renewal = post("/api/first-pass/renew", reviewerID="r1", assignmentID=first["assignmentID"])
+            assert status == 200 and renewal["expiresEpochSeconds"] == 1090
+            assert post("/api/first-pass/renew", reviewerID="r2", assignmentID=first["assignmentID"])[0] == 400
+            status, accepted = post("/api/submit", **answer, assignmentID=first["assignmentID"])
+            assert status == 200 and accepted["accepted"] and not accepted["replayed"]
+            successor = accepted["next"]
+            assert successor["assignmentID"] != first["assignmentID"]
+            assert successor["item"]["itemID"] not in (first["item"]["itemID"], second["item"]["itemID"])
+            assert successor["allowedPOS"] and successor["progress"]["completed"] == 1
+            status, replay = post("/api/submit", **answer, assignmentID=first["assignmentID"])
+            assert status == 200 and replay["replayed"] and replay["submissionSHA256"] == accepted["submissionSHA256"]
+            assert replay["next"]["assignmentID"] == successor["assignmentID"]
+            assert post("/api/session", reviewerID="r1", action="pause", assignmentID=first["assignmentID"])[0] == 400
+            assert post("/api/first-pass/renew", reviewerID="r1", assignmentID=successor["assignmentID"])[0] == 200
+
+            clock.return_value = 1061
+            other_answer = dict(answer, reviewerID="r2", itemID=second["item"]["itemID"])
+            assert post("/api/submit", **other_answer, assignmentID=second["assignmentID"])[0] == 400
+            status, recovered = post("/api/first-pass/claim", reviewerID="r2", resume=True)
+            assert status == 200 and recovered["item"]["itemID"] == second["item"]["itemID"]
+            assert recovered["assignmentID"] != second["assignmentID"]
+            assert post("/api/session", reviewerID="r2", action="pause", assignmentID=recovered["assignmentID"])[0] == 200
+            assert post("/api/submit", **other_answer, assignmentID=recovered["assignmentID"])[0] == 400
+            assert len(server.read_jsonl(state / "submissions.jsonl")) == 1
 
 
 def test_campaign_start_resume_and_identity_integrity() -> None:
@@ -278,6 +340,7 @@ def test_cli_rejects_unsafe_and_mixed_modes() -> None:
 def main() -> None:
     test_preflight_read_only_and_integrity_errors()
     test_two_servers_and_legacy_isolation()
+    test_first_pass_assignment_http()
     test_campaign_start_resume_and_identity_integrity()
     test_campaign_lease_and_symlink_boundaries()
     test_campaign_cli_single_active_server()

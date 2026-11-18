@@ -93,7 +93,7 @@ const status=field('status');
 field('reviewer').value=qs.get('reviewer')||'';
 field('queue').value=['diagnostic','probability','adjudication'].includes(qs.get('queue'))?qs.get('queue'):'probability';
 field('pass').value=qs.get('pass')==='second'?'second':'first';
-let phase='paused',item=null,reviewer='',queue='',passName='',operations=Promise.resolve();
+let phase='paused',item=null,assignmentID=null,reviewer='',queue='',passName='',operations=Promise.resolve();
 
 async function api(path,body){
   const response=await fetch(path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined,cache:'no-store'});
@@ -130,6 +130,7 @@ function highlight(context,surface){
 }
 function showItem(result){
   item=result.item;
+  assignmentID=result.assignmentID||null;
   status.textContent=result.statusMessage;
   const progress=result.progress;
   field('progress').textContent=progress?`${progress.completed} of ${progress.total} completed · ${progress.remaining} remaining`:'';
@@ -145,10 +146,19 @@ function nextPath(){
   const id=encodeURIComponent(reviewer);
   return queue==='adjudication'?`/api/adjudication-next?reviewer=${id}`:`/api/next?reviewer=${id}&queue=${queue}&pass=${passName}`;
 }
+function assignedFirstPass(){return queue==='probability'&&passName==='first';}
+function nextReview(resumeSession=false){
+  if(assignedFirstPass())return api('/api/first-pass/claim',{reviewerID:reviewer,resume:resumeSession});
+  return api(nextPath());
+}
+function clearAnswer(){
+  field('lemma').value='';field('reason').value='';field('pos').value='';
+}
 async function stopReview(message){
-  phase='paused';item=null;render();
+  const pausedAssignment=assignmentID;
+  phase='paused';item=null;assignmentID=null;clearAnswer();render();
   try{
-    if(reviewer)await api('/api/session',{reviewerID:reviewer,action:'pause'});
+    if(reviewer&&(!assignedFirstPass()||pausedAssignment))await api('/api/session',{reviewerID:reviewer,action:'pause',...(assignedFirstPass()?{assignmentID:pausedAssignment}:{})});
   }catch(error){message=`${message} · Unable to pause timer: ${error.message}`;}
   status.textContent=message;
 }
@@ -159,11 +169,11 @@ async function resume(){
   passName=queue==='diagnostic'?'first':field('pass').value;
   if(!reviewer){status.textContent='Enter your reviewer ID first.';return;}
   phase='loading';render();
-  const result=await api(nextPath());
+  const result=await nextReview(true);
   showItem(result);
   if(!item){await stopReview(result.statusMessage);return;}
   if(document.hidden){await stopReview('Tab hidden. Select Resume when you return.');return;}
-  await api('/api/session',{reviewerID:reviewer,action:'start'});
+  if(!assignedFirstPass())await api('/api/session',{reviewerID:reviewer,action:'start'});
   if(document.hidden){await stopReview('Tab hidden. Select Resume when you return.');return;}
   phase='active';render();
   const url=new URL(location.href);
@@ -177,11 +187,15 @@ async function submit(action){
   if(phase!=='active'||!item||document.hidden)return;
   phase='loading';render();
   const body={reviewerID:reviewer,itemID:item.itemID,action,lemma:field('lemma').value,pos:field('pos').value,reason:field('reason').value};
+  let result;
   if(queue==='adjudication')await api('/api/adjudicate',body);
-  else await api('/api/submit',{...body,queue,pass:passName});
-  item=null;
-  field('lemma').value='';field('reason').value='';field('pos').value='';
-  const result=await api(nextPath());
+  else {
+    const accepted=await api('/api/submit',{...body,queue,pass:passName,...(assignedFirstPass()?{assignmentID}:{})});
+    if(assignedFirstPass())result=accepted.next||{item:null,statusMessage:'Answer saved. Select Resume to continue.'};
+  }
+  item=null;assignmentID=null;clearAnswer();
+  if(!result&&document.hidden){await stopReview('Tab hidden. Select Resume when you return.');return;}
+  if(!result)result=await nextReview();
   showItem(result);
   if(!item||document.hidden){await stopReview(document.hidden?'Tab hidden. Select Resume when you return.':result.statusMessage);return;}
   phase='active';render();field('lemma').focus();
@@ -190,6 +204,15 @@ function queueSubmission(action){
   const selectedItem=item?.itemID;
   schedule(()=>selectedItem===item?.itemID?submit(action):undefined);
 }
+setInterval(()=>{
+  if(phase!=='active'||document.hidden||!assignmentID)return;
+  const selectedAssignment=assignmentID;
+  schedule(async()=>{
+    if(phase==='active'&&!document.hidden&&assignmentID===selectedAssignment){
+      await api('/api/first-pass/renew',{reviewerID:reviewer,assignmentID:selectedAssignment});
+    }
+  });
+},15000);
 field('register').onclick=()=>schedule(async()=>{
   const id=field('reviewer').value.trim();
   const languages=['en','de'].filter(language=>field(language).checked);
@@ -214,7 +237,7 @@ document.addEventListener('visibilitychange',()=>{
   if(document.hidden&&reviewer){phase='paused';render();schedule(()=>stopReview('Tab hidden. Select Resume when you return.'));}
 });
 window.addEventListener('pagehide',()=>{
-  if(reviewer)navigator.sendBeacon('/api/session',new Blob([JSON.stringify({reviewerID:reviewer,action:'pause'})],{type:'application/json'}));
+  if(reviewer&&(!assignedFirstPass()||assignmentID))navigator.sendBeacon('/api/session',new Blob([JSON.stringify({reviewerID:reviewer,action:'pause',...(assignedFirstPass()?{assignmentID}:{})})],{type:'application/json'}));
 });
 render();
 </script>"""
@@ -2213,12 +2236,19 @@ def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) ->
         for row in read_jsonl(state_dir / "submissions.jsonl")
         if row.get("queue") == "probability" and row.get("pass") == "first"
     }
-    for assignment_id, claim in list(open_claims.items()):
+    # Resolve elapsed lease cutoffs before using the aggregate timer to
+    # decide whether any still-live assignment has reached the cap.
+    for assignment_id, claim in sorted(open_claims.items(), key=lambda pair: pair[1]["expiresEpochSeconds"]):
         submission = accepted.get((claim["reviewerID"], claim["itemID"],
                                    claim["frameSHA256"], claim["auditDesignSHA256"]))
         if submission is not None:
             # Recovery from a process failure after the submission append and
-            # before the assignment completion append.
+            # before the assignment completion append. A durable successor
+            # keeps the same session; otherwise settle the abandoned timer.
+            if not any(other_id != assignment_id and other.get("predecessorAssignmentID") == assignment_id
+                       for other_id, other in open_claims.items()):
+                _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
+                                       min(now, claim["expiresEpochSeconds"]), "assignmentCompletionRecovered")
             append_jsonl(state_dir / "first-pass-assignments.jsonl", {
                 "assignmentID": assignment_id, "action": "complete", "epochSeconds": now,
                 "submissionSHA256": digest(submission), "recordedAtUTC": utc_now(),
@@ -2226,19 +2256,22 @@ def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) ->
             })
             open_claims.pop(assignment_id)
             continue
-        timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design, now=now)
-        expired = claim["expiresEpochSeconds"] <= now
-        stopped = claim["reviewerID"] not in timer["activeReviewers"]
-        if not expired and not stopped and not timer["capReached"]:
+        if claim["expiresEpochSeconds"] > now:
             continue
-        if expired:
-            _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
-                                   claim["expiresEpochSeconds"], "assignmentLeaseExpired")
-        elif timer["capReached"]:
-            _pause_reviewer_locked(state_dir, design, claim["reviewerID"], now, "personTimeCap")
+        _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
+                               claim["expiresEpochSeconds"], "assignmentLeaseExpired")
         append_jsonl(state_dir / "first-pass-assignments.jsonl", {
             "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
-            "reason": "expired" if expired else "sessionStopped", "recordedAtUTC": utc_now(),
+            "reason": "expired", "recordedAtUTC": utc_now(),
+        })
+        open_claims.pop(assignment_id)
+    timer = review_timer_summary(read_jsonl(state_dir / "timer-events.jsonl"), design, now=now)
+    for assignment_id, claim in list(open_claims.items()):
+        if claim["reviewerID"] in timer["activeReviewers"] and not timer["capReached"]:
+            continue
+        append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+            "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
+            "reason": "sessionStopped", "recordedAtUTC": utc_now(),
         })
         open_claims.pop(assignment_id)
     return open_claims
@@ -2246,30 +2279,43 @@ def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) ->
 
 @serialized_state_change
 def record_timer_event(state_dir: Path, design: dict, reviewer_id: str, action: str,
-                       *, epoch_seconds: float | None = None) -> dict:
+                       *, epoch_seconds: float | None = None, assignment_id: str | None = None) -> dict:
+    now = time.time() if epoch_seconds is None else epoch_seconds
+    if assignment_id is not None:
+        if action != "pause":
+            raise ValueError("assignment-scoped session action must be pause")
+        active = _settle_first_pass_assignments(state_dir, design, now)
+        claim = active.get(assignment_id)
+        if claim is None or claim["reviewerID"] != reviewer_id or \
+                claim["auditDesignSHA256"] != design["auditDesignSHA256"]:
+            raise ValueError("first-pass assignment is stale or expired")
+    return _record_timer_event_locked(state_dir, design, reviewer_id, action, now)
+
+
+def _record_timer_event_locked(state_dir: Path, design: dict, reviewer_id: str, action: str,
+                               now: float) -> dict:
     if action not in {"start", "pause"}:
         raise ValueError("timer action must be start or pause")
     reviewers = {row["reviewerID"] for row in read_jsonl(state_dir / "reviewers.jsonl")}
     if reviewer_id not in reviewers:
         raise ValueError("reviewer is not registered")
-    now = time.time() if epoch_seconds is None else epoch_seconds
     open_claims = _settle_first_pass_assignments(state_dir, design, now)
     events = read_jsonl(state_dir / "timer-events.jsonl")
     before = review_timer_summary(events, design, now=now)
     active = reviewer_id in before["activeReviewers"]
-    if action == "pause" or (action == "start" and not active):
-        for assignment_id, claim in open_claims.items():
-            if claim["reviewerID"] == reviewer_id:
-                append_jsonl(state_dir / "first-pass-assignments.jsonl", {
-                    "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
-                    "reason": "reviewerSessionChanged", "recordedAtUTC": utc_now(),
-                })
     if (action == "start" and active) or (action == "pause" and not active):
         return before
     if action == "start" and before["personSeconds"] >= design["timeLimitPersonSeconds"]:
         raise ValueError("combined reviewer person-time cap has been reached")
     event = {"reviewerID": reviewer_id, "action": action, "epochSeconds": now, "recordedAtUTC": utc_now()}
     append_jsonl(state_dir / "timer-events.jsonl", event)
+    if action == "pause":
+        for assignment_id, claim in open_claims.items():
+            if claim["reviewerID"] == reviewer_id:
+                append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+                    "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
+                    "reason": "reviewerSessionChanged", "recordedAtUTC": utc_now(),
+                })
     summary = review_timer_summary(events + [event], design, now=now)
     return summary
 
@@ -2561,13 +2607,20 @@ def save_submission(frame: dict, design: dict, state_dir: Path, value: dict) -> 
 
 @serialized_state_change
 def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
-                          *, epoch_seconds: float | None = None) -> dict:
+                          *, epoch_seconds: float | None = None, resume: bool = False) -> dict:
     """Exclusively assign one first-pass item within the frozen budget."""
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
     active = _settle_first_pass_assignments(state_dir, design, now)
+    return _claim_first_pass_item_locked(frame, design, state_dir, reviewer_id, now, active, resume=resume)
+
+
+def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
+                                 reviewer_id: str, now: float, active: dict[str, dict],
+                                 *, predecessor_id: str | None = None, resume: bool = False) -> dict:
     timer_events = read_jsonl(state_dir / "timer-events.jsonl")
     timer = review_timer_summary(timer_events, design, now=now)
-    if reviewer_id not in timer["activeReviewers"]:
+    starting = reviewer_id not in timer["activeReviewers"]
+    if starting and not resume:
         raise ValueError("reviewer session is paused or expired; resume before claiming")
     for claim in active.values():
         if claim["reviewerID"] != reviewer_id:
@@ -2578,6 +2631,8 @@ def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_i
         return {
             "item": blind_item(frame, claim["itemID"]), "assignmentID": claim["assignmentID"],
             "expiresEpochSeconds": claim["expiresEpochSeconds"], "statusMessage": "Assigned first-pass item resumed.",
+            "allowedPOS": sorted(VALID_POS),
+            "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first"),
         }
     item, message = next_item(
         frame, design, state_dir, reviewer_id, queue="probability", review_pass="first",
@@ -2585,8 +2640,9 @@ def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_i
     )
     if item is None:
         _pause_reviewer_locked(state_dir, design, reviewer_id, now, "noEligibleAssignment")
-        return {"item": None, "assignmentID": None, "statusMessage": message}
-    session_start = max(
+        return {"item": None, "assignmentID": None, "statusMessage": message,
+                "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first")}
+    session_start = now if starting else max(
         event["epochSeconds"] for event in timer_events
         if event["reviewerID"] == reviewer_id and event["action"] == "start"
     )
@@ -2597,10 +2653,20 @@ def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_i
         "reviewerID": reviewer_id, "itemID": item["itemID"],
         "epochSeconds": now, "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
     }
+    if predecessor_id is not None:
+        claim["predecessorAssignmentID"] = predecessor_id
     append_jsonl(state_dir / "first-pass-assignments.jsonl", claim)
+    # Persist the lease before opening a new timer. If the process stops
+    # between these writes, settlement releases the unstarted assignment.
+    if starting:
+        append_jsonl(state_dir / "timer-events.jsonl", {
+            "reviewerID": reviewer_id, "action": "start", "epochSeconds": now, "recordedAtUTC": utc_now(),
+        })
     return {
         "item": item, "assignmentID": claim["assignmentID"],
         "expiresEpochSeconds": expires, "statusMessage": message,
+        "allowedPOS": sorted(VALID_POS),
+        "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first"),
     }
 
 
@@ -2627,7 +2693,8 @@ def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
 
 @serialized_state_change
 def submit_first_pass_assignment(frame: dict, design: dict, state_dir: Path, value: dict,
-                                 assignment_id: str, *, epoch_seconds: float | None = None) -> dict:
+                                 assignment_id: str, *, epoch_seconds: float | None = None,
+                                 advance: bool = False) -> dict:
     """Accept only the holder of a live assignment, retaining exact retry acknowledgments."""
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
     active = _settle_first_pass_assignments(state_dir, design, now)
@@ -2640,21 +2707,42 @@ def submit_first_pass_assignment(frame: dict, design: dict, state_dir: Path, val
         raise ValueError("first-pass submission has no matching assignment")
     prior = next((row for row in read_jsonl(state_dir / "submissions.jsonl")
                   if row.get("queue") == "probability" and row.get("pass") == "first"
-                  and row["reviewerID"] == claim["reviewerID"] and row["itemID"] == claim["itemID"]), None)
+                  and row["reviewerID"] == claim["reviewerID"] and row["itemID"] == claim["itemID"]
+                  and row["frameSHA256"] == frame["frameSHA256"]
+                  and row["auditDesignSHA256"] == design["auditDesignSHA256"]), None)
     if prior is not None:
+        if not any(event["action"] == "complete" and event["assignmentID"] == assignment_id
+                   and event.get("submissionSHA256") == digest(prior)
+                   for event in read_jsonl(state_dir / "first-pass-assignments.jsonl")):
+            raise ValueError("first-pass assignment is stale or expired")
         if not _same_response(prior, value):
             raise ValueError("review submission is immutable and already exists")
-        return {"accepted": True, "submissionSHA256": digest(prior), "replayed": True}
+        acknowledgment = {"accepted": True, "submissionSHA256": digest(prior), "replayed": True}
+        if advance and any(row.get("predecessorAssignmentID") == assignment_id for row in active.values()):
+            acknowledgment["next"] = _claim_first_pass_item_locked(
+                frame, design, state_dir, claim["reviewerID"], now, active,
+            )
+        return acknowledgment
     if assignment_id not in active:
         raise ValueError("first-pass assignment is stale or expired")
     result = validate_submission(frame, design, state_dir, value,
                                  assigned_item_id=claim["itemID"], now=now)
     append_jsonl(state_dir / "submissions.jsonl", result)
+    acknowledgment = {"accepted": True, "submissionSHA256": digest(result), "replayed": False}
+    # Keep the old lease recoverable until its successor or a timer pause
+    # has been persisted. This bounds time even after a mid-handoff crash.
+    if advance:
+        active.pop(assignment_id)
+        acknowledgment["next"] = _claim_first_pass_item_locked(
+            frame, design, state_dir, claim["reviewerID"], now, active, predecessor_id=assignment_id,
+        )
+    else:
+        _pause_reviewer_locked(state_dir, design, claim["reviewerID"], now, "firstPassSubmitted")
     append_jsonl(state_dir / "first-pass-assignments.jsonl", {
         "action": "complete", "assignmentID": assignment_id, "epochSeconds": now,
         "submissionSHA256": digest(result), "recordedAtUTC": utc_now(),
     })
-    return {"accepted": True, "submissionSHA256": digest(result), "replayed": False}
+    return acknowledgment
 
 
 def _answer_projection(entry: dict) -> dict:
@@ -3045,6 +3133,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 reviewer = query.get("reviewer", [""])[0]
                 queue = query.get("queue", ["probability"])[0]
                 review_pass = query.get("pass", ["first"])[0]
+                if queue == "probability" and review_pass == "first":
+                    self._json(405, {"error": "First-pass items require a POST to the assignment claim endpoint."})
+                    return
                 with state_transaction(self.state_dir):
                     item, message = next_item(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
                     progress = review_progress(self.frame, self.design, self.state_dir, reviewer, queue=queue, review_pass=review_pass)
@@ -3145,9 +3236,29 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     limitations=value.get("limitations", []),
                 ); self._json(200, result); return
             if self.path == "/api/session":
-                result = record_timer_event(self.state_dir, self.design, value.get("reviewerID", ""), value.get("action", "")); self._json(200, result); return
+                assignment_id = value.get("assignmentID")
+                if assignment_id is not None and (not isinstance(assignment_id, str) or not assignment_id):
+                    raise ValueError("invalid assignment ID")
+                result = record_timer_event(self.state_dir, self.design, value.get("reviewerID", ""),
+                                            value.get("action", ""), assignment_id=assignment_id); self._json(200, result); return
+            if self.path == "/api/first-pass/claim":
+                reviewer = value.get("reviewerID", "")
+                result = claim_first_pass_item(self.frame, self.design, self.state_dir, reviewer,
+                                               resume=value.get("resume") is True)
+                self._json(200, result); return
+            if self.path == "/api/first-pass/renew":
+                result = renew_first_pass_assignment(self.state_dir, self.design, value.get("reviewerID", ""),
+                                                     value.get("assignmentID", ""))
+                self._json(200, result); return
             if self.path == "/api/submit":
-                self._json(200, save_submission(self.frame, self.design, self.state_dir, value)); return
+                if value.get("queue") == "probability" and value.get("pass") == "first":
+                    assignment_id = value.get("assignmentID")
+                    if not isinstance(assignment_id, str) or not assignment_id:
+                        raise ValueError("first-pass submission requires an assignment ID")
+                    result = submit_first_pass_assignment(self.frame, self.design, self.state_dir, value, assignment_id, advance=True)
+                else:
+                    result = save_submission(self.frame, self.design, self.state_dir, value)
+                self._json(200, result); return
             if self.path == "/api/adjudicate":
                 self._json(200, save_adjudication(self.frame, self.design, self.state_dir, value)); return
             self._json(404, {"error": "not found"})

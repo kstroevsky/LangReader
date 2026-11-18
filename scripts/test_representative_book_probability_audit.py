@@ -2413,13 +2413,64 @@ def test_first_pass_assignment_reserve_and_recovery() -> None:
         stored = validate_assigned(frame, short_design, state, response_value,
                                    assigned_item_id=lease["item"]["itemID"], now=1001)
         append_jsonl(state / "submissions.jsonl", stored)
-        recovered = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1002)
+        expect_error(lambda: claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1002),
+                     "resume before claiming")
+        recovered = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1002, resume=True)
         assert recovered["item"] is not None and recovered["item"]["itemID"] != lease["item"]["itemID"]
         assert not any(row["assignmentID"] == lease["assignmentID"]
                        for row in _first_pass_assignments(state)[1].values())
         assert submit_first_pass_assignment(
             frame, short_design, state, response_value, lease["assignmentID"], epoch_seconds=1003,
         )["replayed"]
+        replay = submit_first_pass_assignment(
+            frame, short_design, state, response_value, lease["assignmentID"], epoch_seconds=1003, advance=True,
+        )
+        assert replay["replayed"] and "next" not in replay
+
+    # A durable claim with no timer start cannot consume person-time. A
+    # durable successor with no predecessor completion preserves the session.
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+
+        def fail_start(path, event):
+            if path.name == "timer-events.jsonl":
+                raise ValueError("simulated interrupted timer start")
+            append_jsonl(path, event)
+
+        with patch("serve_representative_book_probability_audit.append_jsonl", side_effect=fail_start):
+            expect_error(lambda: claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1000, resume=True),
+                         "interrupted timer start")
+        assert not read_jsonl(state / "timer-events.jsonl")
+        abandoned = next(iter(_first_pass_assignments(state)[1].values()))
+        replacement = claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1005, resume=True)
+        assert replacement["item"]["itemID"] == abandoned["itemID"]
+        assert replacement["assignmentID"] != abandoned["assignmentID"]
+        answer = response("r1", replacement["item"]["itemID"])
+
+        def fail_completion(path, event):
+            if path.name == "first-pass-assignments.jsonl" and event["action"] == "complete":
+                raise ValueError("simulated interrupted completion")
+            append_jsonl(path, event)
+
+        with patch("serve_representative_book_probability_audit.append_jsonl", side_effect=fail_completion):
+            expect_error(lambda: submit_first_pass_assignment(
+                frame, short_design, state, answer, replacement["assignmentID"], epoch_seconds=1006, advance=True,
+            ), "interrupted completion")
+        active = _first_pass_assignments(state)[1]
+        successor = next(row for row in active.values() if row.get("predecessorAssignmentID") == replacement["assignmentID"])
+        replay = submit_first_pass_assignment(
+            frame, short_design, state, answer, replacement["assignmentID"], epoch_seconds=1007, advance=True,
+        )
+        assert replay["replayed"] and replay["next"]["assignmentID"] == successor["assignmentID"]
+        assert len(_first_pass_assignments(state)[1]) == 1
+        assert len(read_jsonl(state / "submissions.jsonl")) == 1
+        assert review_timer_summary(read_jsonl(state / "timer-events.jsonl"), short_design, now=1007)["personSeconds"] == 2
+        expect_error(lambda: submit_first_pass_assignment(
+            frame, short_design, state, answer, abandoned["assignmentID"], epoch_seconds=1008, advance=True,
+        ), "stale or expired")
 
 
 def test_diagnostic_judgment_ceiling_and_cli() -> None:
