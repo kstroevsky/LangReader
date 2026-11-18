@@ -24,6 +24,7 @@ from representative_book_probability_audit_contract import (
     certificate_identity,
     digest,
     validate_certificate,
+    validate_development_producer_outputs,
     validate_frame,
     validate_reference_output,
     validate_run_dispositions,
@@ -229,6 +230,7 @@ def build_report(
     validate_reference_output(reference, frame)
     validate_run_dispositions(manifest, frame["documents"])
     validate_certificate(pre_output_certificate, phase="preOutput")
+    validate_development_producer_outputs(pre_output_certificate, manifest, reference)
     if frame.get("role") != "development" or design.get("role") != "development":
         raise ValueError("early automated milestone is development-only")
     if manifest.get("frameSHA256") != frame["frameSHA256"]:

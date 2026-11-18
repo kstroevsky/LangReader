@@ -29,9 +29,9 @@
         "sha256": "88d1c74f4c30859faa2e7f1900825fc3c4613faecc41f7c02fc3bd0e909768a7"
       },
       "checkpointExportHarnessSHA256": {
-        "A": "13a9772f8aebe5b21ae69cec4d558504b11e7174b2ffdcd199e1fffb46f5dfb3",
-        "B": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
-        "C": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d"
+        "A": "537ef313cdc91b254bd49264a0c7337d9d251caf3c9cb08be03a60d0bed4c7a4",
+        "B": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713",
+        "C": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713"
       }
     },
     "analysisIdentityAmendment": {
@@ -51,6 +51,15 @@
         "A": "d7ca338de17412cac6c974073a0bac7edad9d612f6804f0b79439b08891e6579",
         "B": "38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f",
         "C": "38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f"
+      }
+    },
+    "producerBindingAmendment": {
+      "date": "2026-11-18",
+      "reason": "Development producer binding and explicit empty-source dispositions changed the checkpoint-export harness. Future pilot measurement must use this identity. Historical outputs retain their actual harness identities and require reexecution for comparison under the amended harness. This prospective amendment does not authorize pilot execution.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "13a9772f8aebe5b21ae69cec4d558504b11e7174b2ffdcd199e1fffb46f5dfb3",
+        "B": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "C": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d"
       }
     },
     "requiredMeasurements": [

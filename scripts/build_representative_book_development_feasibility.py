@@ -1051,7 +1051,7 @@ def build_feasibility_report(
             "adjudicationReserveSeconds": design["reviewBudget"]["adjudicationReserveSeconds"],
             "humanQualificationAndCalibrationVerified": False,
             "blindReviewWorkflowImplemented": True,
-            "humanReviewAuthorizedByCertificate": "humanReview" in certificate["actionAuthorization"],
+            "humanReviewAuthorizedByCertificate": "humanProbabilityReview" in certificate["actionAuthorization"],
         },
         "limitations": [
             "Fixed development ordinary-occurrence frame; no confirmatory sources were inspected.",

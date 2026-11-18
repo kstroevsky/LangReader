@@ -22,8 +22,9 @@ from build_representative_book_reference import UPOS, validate_configuration_out
 from freeze_representative_book_experiment import _safe_frame_documents
 from representative_book_probability_audit_contract import (
     certificate_identity, digest, probability_audit_harness_sha256,
-    require_hash, sha, validate_certificate, validate_frame_source_bundles,
+    read_development_source_bundles, require_hash, sha, validate_certificate, validate_frame_source_bundles,
     validate_reference_output, validate_run_dispositions,
+    validate_development_producer_outputs,
 )
 from run_representative_book_checkpoint_exports import (
     AUDIT_MODE_BINDINGS, harness_sha256, validate_export,
@@ -64,10 +65,11 @@ def private_file(root: Path, path: Path, label: str) -> Path:
 
 def read_private(root: Path, path: Path, label: str) -> tuple[dict, str]:
     selected = private_file(root, path, label)
-    value = json.loads(selected.read_text(encoding="utf-8"))
+    raw = selected.read_bytes()
+    value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError(f"{label} must be an object")
-    return value, sha(selected)
+    return value, hashlib.sha256(raw).hexdigest()
 
 
 def verify_reference_resources(configurations: dict) -> dict:
@@ -194,9 +196,14 @@ def build_inventory(
         doc_id: str(private_file(root, Path(path), f"bundle {doc_id}"))
         for doc_id, path in bundles.items()
     }
-    validate_frame_source_bundles(frame, selected_bundles)
-    bundle_hashes = {doc_id: sha(Path(path)) for doc_id, path in sorted(selected_bundles.items())}
-    bundle_binding = digest(bundle_hashes)
+    if "developmentProducerRunID" in cert:
+        captured, bundle_binding = read_development_source_bundles(frame, selected_bundles)
+        bundle_hashes = {doc_id: hashlib.sha256(raw).hexdigest() for doc_id, raw in captured.items()}
+    else:
+        validate_frame_source_bundles(frame, selected_bundles)
+        bundle_hashes = {doc_id: sha(Path(path)) for doc_id, path in sorted(selected_bundles.items())}
+        bundle_binding = digest(bundle_hashes)
+    validate_development_producer_outputs(cert, manifest, reference, source_bundle_binding=bundle_binding)
     doc_by_id = {doc["documentID"]: doc for doc in frame["documents"]}
     historical_harnesses = cert.get("checkpointExportHarnessSHA256")
     if not isinstance(historical_harnesses, dict) or set(historical_harnesses) != {"A", "B", "C"}:

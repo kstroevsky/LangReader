@@ -13,6 +13,11 @@ from pathlib import Path
 from prepare_representative_book_checkpoint_source import prepare_checkpoint_source
 from representative_book_probability_audit_contract import (
     MODES as AUDIT_MODES,
+    development_package_bundles,
+    development_package_path,
+    development_producer_binding,
+    development_source_bundle_binding,
+    read_development_source_bundles,
     digest as audit_digest,
     probability_audit_harness_sha256,
     validate_certificate as validate_audit_certificate,
@@ -215,6 +220,34 @@ def validate_probability_audit_execution_certificate(
         raise ValueError("probability-audit confirmation lacks frozen legacy release prerequisites")
     if frame.get("role") == "confirmatory":
         validate_probability_audit_release_prerequisite_bindings(certificate, repo)
+    if "developmentProducerRunID" in certificate:
+        from freeze_representative_book_experiment import (
+            _safe_frame_documents, validate_probability_audit_reservation_inventory,
+        )
+        if frame.get("panel") != "ordinaryOccurrence" or any(
+            certificate.get(field) != expected for field, expected in (
+                ("frameDocuments", _safe_frame_documents(frame)),
+                ("processingScope", frame.get("processingScope")),
+                ("languageProbeScope", frame.get("languageProbeScope")),
+            )
+        ):
+            raise ValueError("regeneration certificate differs from development ordinary-occurrence scope")
+        from build_representative_book_probability_audit import validate_design
+        root = path.absolute().parent
+        if development_package_path(root, path) != root / "pre-output-certificate.json":
+            raise ValueError("regeneration requires canonical private certificate")
+        design_path = development_package_path(root, root / "audit-design.json")
+        design = json.loads(design_path.read_bytes())
+        validate_design(frame, design)
+        if design["auditDesignSHA256"] != certificate["auditDesignSHA256"] \
+                or design["reviewBudget"]["status"] != "frozen":
+            raise ValueError("regeneration requires the exact frozen audit design")
+        rules = repo / CONFIRMATORY_ANALYSIS_RULES
+        reservation = repo / CONFIRMATORY_RESERVATION_INVENTORY
+        if certificate["rulesSHA256"] != file_sha256(rules) \
+                or certificate["reservationInventorySHA256"] != file_sha256(reservation):
+            raise ValueError("regeneration rules or reservation differ from the current frozen inputs")
+        validate_probability_audit_reservation_inventory(reservation, json.loads(reservation.read_text(encoding="utf-8")))
     return certificate
 
 
@@ -663,8 +696,30 @@ def export_probability_audit_schedule(
     its validated output artifact but is typed `undetermined`.
     """
     validate_audit_frame(frame)
-    validate_probability_audit_execution_certificate(execution_certificate, frame, repo)
-    output_dir.mkdir(parents=True, exist_ok=True)
+    certificate = validate_probability_audit_execution_certificate(execution_certificate, frame, repo)
+    producer_binding = None
+    captured_bundles = None
+    if "developmentProducerRunID" in certificate:
+        root = execution_certificate.absolute().parent
+        if execution_certificate.name != "pre-output-certificate.json":
+            raise ValueError("producer certificate requires its canonical package filename")
+        development_package_path(root, execution_certificate)
+        manifest_output = development_package_path(root, manifest_output)
+        output_dir = development_package_path(root, output_dir)
+        if manifest_output != root / "scheduled-run-manifest.json" or output_dir != root / "checkpoint-exports":
+            raise ValueError("regeneration requires the canonical scheduled manifest and checkpoint-exports destinations")
+        bundle_index = development_package_bundles(root, bundle_index)
+        if manifest_output.exists() or manifest_output.is_symlink():
+            raise ValueError("regeneration requires a new scheduled manifest destination")
+        for document in frame["documents"]:
+            document_id = document["documentID"]
+            if not document_id or Path(document_id).name != document_id or document_id in {".", ".."}:
+                raise ValueError("unsafe document identifier for regeneration output")
+        captured_bundles, source_binding = read_development_source_bundles(frame, bundle_index)
+        producer_binding = development_producer_binding(certificate, source_binding)
+        output_dir.mkdir(mode=0o700, parents=True, exist_ok=False)
+    else:
+        output_dir.mkdir(parents=True, exist_ok=True)
     compile_errors: dict[str, str] = {}
     rows: list[dict] = []
     with ExitStack() as stack:
@@ -685,14 +740,17 @@ def export_probability_audit_schedule(
 
         for document in frame["documents"]:
             document_id = document["documentID"]
-            if document["disposition"] == "extractionFailure":
+            if document["disposition"] in {"extractionFailure", "noEligibleTokens"}:
                 for mode in AUDIT_MODES:
                     rows.append({
                         "documentID": document_id,
                         "mode": mode,
-                        "status": "extractionFailure",
+                        "status": document["disposition"],
                         "sourceSHA256": document["sourceSHA256"],
-                        "reason": document.get("failureReason") or "source frame extraction failed",
+                        "reason": document.get("failureReason") or (
+                            "no eligible occurrences in source frame" if document["disposition"] == "noEligibleTokens"
+                            else "source frame extraction failed"
+                        ),
                     })
                 continue
 
@@ -707,7 +765,9 @@ def export_probability_audit_schedule(
                         "reason": "no sample bundle supplied for scheduled readable source",
                     })
                 continue
-            source_bundle = json.loads(Path(bundle_path_raw).read_text(encoding="utf-8"))
+            source_bundle = json.loads(
+                Path(bundle_path_raw).read_bytes() if captured_bundles is None else captured_bundles[document_id]
+            )
             expected = {
                 "sourceSHA256": document["sourceSHA256"],
                 "sampledTextSHA256": document.get("sampledTextSHA256"),
@@ -804,13 +864,23 @@ def export_probability_audit_schedule(
         "role": frame["role"],
         "runs": rows,
     }
+    if producer_binding is not None:
+        if development_source_bundle_binding(frame, bundle_index) != producer_binding["sourceBundleBindingSHA256"]:
+            raise ValueError("source bundles changed during development regeneration")
+        if validate_probability_audit_execution_certificate(execution_certificate, frame, repo) != certificate:
+            raise ValueError("pre-output certificate changed during development regeneration")
+        manifest["developmentProducerBinding"] = producer_binding
     manifest["scheduledRunManifestSHA256"] = audit_digest(manifest)
     validate_run_dispositions(manifest, frame["documents"])
     manifest_output.parent.mkdir(parents=True, exist_ok=True)
-    manifest_output.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    manifest_text = json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    if producer_binding is not None:
+        with os.fdopen(os.open(manifest_output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+            handle.write(manifest_text)
+            handle.flush()
+            os.fsync(handle.fileno())
+    else:
+        manifest_output.write_text(manifest_text, encoding="utf-8")
     return manifest
 
 
@@ -874,13 +944,26 @@ def main() -> int:
                 "--audit-run-manifest, and --output-dir"
             )
         certificate = args.execution_certificate or args.confirmatory_freeze
+        if certificate is None:
+            parser.error("probability-audit execution requires a pre-output certificate")
+        if "developmentProducerRunID" in json.loads(certificate.read_bytes()):
+            root = certificate.absolute().parent
+            for path, filename in (
+                (certificate, "pre-output-certificate.json"),
+                (args.audit_frame, "source-frame.json"),
+                (args.audit_bundle_index, "bundle-index.json"),
+                (args.audit_run_manifest, "scheduled-run-manifest.json"),
+                (args.output_dir, "checkpoint-exports"),
+            ):
+                if development_package_path(root, path) != root / filename:
+                    raise ValueError("regeneration requires canonical private package paths")
         export_probability_audit_schedule(
             repo,
             json.loads(args.audit_frame.read_text(encoding="utf-8")),
             json.loads(args.audit_bundle_index.read_text(encoding="utf-8")),
-            args.output_dir.resolve(),
-            args.audit_run_manifest.resolve(),
-            certificate.resolve() if certificate else None,
+            args.output_dir.absolute(),
+            args.audit_run_manifest.absolute(),
+            certificate.absolute() if certificate else None,
         )
         print(f"wrote probability-audit scheduled run manifest: {args.audit_run_manifest}")
         return 0

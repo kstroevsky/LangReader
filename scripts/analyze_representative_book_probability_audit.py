@@ -26,6 +26,7 @@ from representative_book_probability_audit_contract import (
     validate_human_label_log,
     validate_reference_output,
     validate_certificate,
+    validate_development_producer_outputs,
     validate_run_dispositions,
 )
 from build_representative_book_reference import validate_configuration_output
@@ -214,7 +215,7 @@ def _load_predictions(frame: dict, exports: dict) -> dict:
             if not isinstance(source, dict):
                 raise ValueError("scheduled checkpoint output must be an object")
             run_status = source.get("runStatus", "validOutput")
-            if run_status not in DISPOSITIONS:
+            if run_status not in DISPOSITIONS or run_status == "noEligibleTokens":
                 raise ValueError("unknown or missing scheduled checkpoint disposition")
             if run_status in {"modelFailure", "infrastructureFailure", "extractionFailure"}:
                 result[mode] = {"runStatus": run_status, "records": {}}
@@ -645,6 +646,9 @@ def validate_sealed_analysis_inputs(
         raise ValueError("analysis frame/design/role differs from pre-output freeze")
     validate_run_dispositions(manifest, frame["documents"])
     require_hash(manifest.get("scheduledRunManifestSHA256"), "scheduledRunManifestSHA256")
+    validate_development_producer_outputs(parent, manifest, reference)
+    validate_reference_output(reference, frame)
+    validate_human_label_log(human_log, frame, design)
     if manifest.get("frameSHA256") != frame["frameSHA256"] \
             or manifest.get("role") != frame["role"] \
             or manifest["scheduledRunManifestSHA256"] != seal["scheduledRunManifestSHA256"]:

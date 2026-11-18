@@ -12,7 +12,9 @@ from pathlib import Path
 
 from representative_book_lexical_identity import canonical_lemma
 from representative_book_probability_audit_contract import (
-    SCHEMA, digest, require_hash, validate_frame_source_bundles,
+    SCHEMA, development_package_bundles, development_package_path,
+    development_producer_binding, development_source_bundle_binding,
+    digest, read_development_source_bundles, require_hash, validate_frame_source_bundles, validate_reference_output,
 )
 
 UPOS = {"NOUN": "noun", "PROPN": "noun", "VERB": "verb", "AUX": "verb", "ADJ": "adjective",
@@ -212,9 +214,25 @@ def cached_tokens(cache_dir: Path | None, *, text: str, language: str, config: d
     return tokens
 
 
+def validate_stanza_resources(config: dict) -> Path:
+    if importlib.metadata.version("stanza") != config.get("stanzaVersion"):
+        raise ValueError("installed Stanza version differs from frozen configuration")
+    model_dir = Path(config["modelDirectory"])
+    files = sorted(path for path in model_dir.rglob("*.pt") if path.is_file())
+    checksums = {str(path.relative_to(model_dir)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    if digest(checksums) != config["modelFilesSHA256"]:
+        raise ValueError("Stanza model content differs from configuration")
+    resources = model_dir / "resources.json"
+    if not resources.exists() or hashlib.sha256(resources.read_bytes()).hexdigest() != config["resourcesSHA256"]:
+        raise ValueError("Stanza resources changed since freeze")
+    if digest(UPOS) != config["mappingPolicySHA256"]:
+        raise ValueError("reference POS mapping policy mismatch")
+    return model_dir
+
+
 def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index: dict[str, dict],
-                  cache_dir: Path | None = None) -> dict:
-    verified_texts = validate_frame_source_bundles(frame, bundle_index)
+                  cache_dir: Path | None = None, *, bundle_bytes: dict[str, bytes] | None = None) -> dict:
+    verified_texts = validate_frame_source_bundles(frame, bundle_index, bundle_bytes=bundle_bytes)
     try:
         import stanza
         from stanza.pipeline.core import DownloadMethod
@@ -228,18 +246,7 @@ def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index
         config = stanza_config(configuration_index[lang])
         if config["language"] != lang:
             raise ValueError("reference configuration language differs from frame")
-        if importlib.metadata.version("stanza") != config.get("stanzaVersion"):
-            raise ValueError("installed Stanza version differs from frozen configuration")
-        model_dir = Path(config["modelDirectory"])
-        files = sorted(path for path in model_dir.rglob("*.pt") if path.is_file())
-        checksums = {str(path.relative_to(model_dir)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
-        if digest(checksums) != config["modelFilesSHA256"]:
-            raise ValueError("Stanza model content differs from configuration")
-        resources = model_dir / "resources.json"
-        if not resources.exists() or hashlib.sha256(resources.read_bytes()).hexdigest() != config["resourcesSHA256"]:
-            raise ValueError("Stanza resources changed since freeze")
-        if digest(UPOS) != config["mappingPolicySHA256"]:
-            raise ValueError("reference POS mapping policy mismatch")
+        model_dir = validate_stanza_resources(config)
         pipelines[lang] = stanza.Pipeline(lang=lang, dir=str(model_dir), package=config["package"],
                                           processors="tokenize,mwt,pos,lemma", use_gpu=False,
                                           download_method=DownloadMethod.NONE, verbose=False)
@@ -273,14 +280,87 @@ def run_reference(frame: dict, bundle_index: dict[str, str], configuration_index
     return result
 
 
+def write_bound_development_reference(frame: dict, bundle_index: dict[str, str],
+                                      configuration_path: Path, certificate_path: Path,
+                                      output: Path, repo: Path) -> dict:
+    """Perform fresh offline inference for a producer-bound development freeze."""
+    from run_representative_book_checkpoint_exports import validate_probability_audit_execution_certificate
+
+    if frame.get("role") != "development":
+        raise ValueError("producer-bound reference regeneration is development-only")
+    root = certificate_path.absolute().parent
+    certificate_path = development_package_path(root, certificate_path)
+    configuration_path = development_package_path(root, configuration_path)
+    output = development_package_path(root, output)
+    if certificate_path.name != "pre-output-certificate.json" or output != root / "machine-reference.json" \
+            or configuration_path != root / "reference-configurations.json":
+        raise ValueError("regeneration requires canonical producer certificate and machine reference filenames")
+    bundle_index = development_package_bundles(root, bundle_index)
+    certificate = validate_probability_audit_execution_certificate(certificate_path, frame, repo)
+    captured_bundles, source_binding = read_development_source_bundles(frame, bundle_index)
+    binding = development_producer_binding(certificate, source_binding)
+    configuration_bytes = configuration_path.read_bytes()
+    if hashlib.sha256(configuration_bytes).hexdigest() != certificate["referenceConfigurationSHA256"]:
+        raise ValueError("reference configuration differs from producer certificate")
+    configurations = json.loads(configuration_bytes)
+    if output.exists() or output.is_symlink():
+        raise ValueError("regeneration requires a new machine reference destination")
+    # An interrupted inference retains its attempt identity. A new run needs a
+    # separate frozen package, preventing a retry from silently replacing it.
+    attempt = development_package_path(root, root / ".machine-reference-attempt.json")
+    with os.fdopen(os.open(attempt, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(binding, sort_keys=True) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    result = run_reference(frame, bundle_index, configurations, cache_dir=None, bundle_bytes=captured_bundles)
+    if development_source_bundle_binding(frame, bundle_index) != binding["sourceBundleBindingSHA256"]:
+        raise ValueError("source bundles changed during reference regeneration")
+    if configuration_path.read_bytes() != configuration_bytes or \
+            validate_probability_audit_execution_certificate(certificate_path, frame, repo) != certificate:
+        raise ValueError("frozen reference inputs changed during regeneration")
+    for language in result["configurations"]:
+        validate_stanza_resources(stanza_config(configurations[language]))
+    validate_configuration_output(frame, configurations, result)
+    result.pop("referenceOutputSHA256")
+    result["developmentProducerBinding"] = binding
+    result["referenceOutputSHA256"] = digest(result)
+    validate_reference_output(result, frame)
+    output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with os.fdopen(os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    return result
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--frame", type=Path, required=True)
     p.add_argument("--bundle-index", type=Path, required=True, help="private documentID to bundle path JSON")
     p.add_argument("--configurations", type=Path, required=True, help="pinned language to configuration JSON")
     p.add_argument("--cache-dir", type=Path, help="private raw-reference cache directory")
+    p.add_argument("--execution-certificate", type=Path, help="producer-bound development pre-output certificate")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args()
+    if args.execution_certificate is not None:
+        if args.cache_dir is not None:
+            p.error("producer-bound regeneration requires fresh inference without a reference cache")
+        root = args.execution_certificate.absolute().parent
+        for path, filename in (
+            (args.execution_certificate, "pre-output-certificate.json"),
+            (args.frame, "source-frame.json"),
+            (args.bundle_index, "bundle-index.json"),
+            (args.configurations, "reference-configurations.json"),
+            (args.output, "machine-reference.json"),
+        ):
+            if development_package_path(root, path) != root / filename:
+                raise ValueError("regeneration requires canonical private package paths")
+        write_bound_development_reference(
+            json.loads(args.frame.read_text()), json.loads(args.bundle_index.read_text()),
+            args.configurations, args.execution_certificate, args.output, Path(__file__).resolve().parents[1],
+        )
+        print("wrote private producer-bound development machine reference")
+        return
     result = run_reference(
         json.loads(args.frame.read_text()),
         json.loads(args.bundle_index.read_text()),

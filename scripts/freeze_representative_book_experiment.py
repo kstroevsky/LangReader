@@ -5,6 +5,8 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -13,15 +15,19 @@ from build_representative_book_reference import validate_configuration_output
 from representative_book_probability_audit_contract import (
     AUDIT_ACTIONS,
     certificate_identity,
+    development_package_bundles,
+    development_package_path,
+    development_source_bundle_binding,
     digest as audit_digest,
     probability_audit_harness_sha256,
     validate_certificate as validate_audit_certificate,
+    validate_development_producer_outputs,
     validate_frame as validate_audit_frame,
     validate_human_label_log,
     validate_reference_output,
     validate_run_dispositions,
 )
-from run_representative_book_checkpoint_exports import harness_sha256
+from run_representative_book_checkpoint_exports import CONFIRMATORY_ANALYSIS_RULES, harness_sha256
 import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 
 
@@ -422,6 +428,8 @@ def build_probability_audit_preoutput_certificate(
     execution_prerequisites_path: Path | None = None,
     analysis_code_path: Path | None = None,
     release_aggregator_code_path: Path | None = None,
+    bind_development_producers: bool = False,
+    development_bundle_index: dict[str, str] | None = None,
 ) -> dict:
     validate_audit_frame(frame)
     validate_design(frame, design)
@@ -525,6 +533,13 @@ def build_probability_audit_preoutput_certificate(
             else "confirmatory execution is bound to the validated original release prerequisites and remains subject to every release gate"
         ),
     }
+    if bind_development_producers:
+        if purpose != "developmentLimitedAudit" or set(actions) != AUDIT_ACTIONS or development_bundle_index is None:
+            raise ValueError("development regeneration requires all four audit actions and a frozen bundle index")
+        if rules_path.resolve() != (repo_root / CONFIRMATORY_ANALYSIS_RULES).resolve():
+            raise ValueError("development regeneration requires canonical analysis rules")
+        certificate["developmentSourceBundleBindingSHA256"] = development_source_bundle_binding(frame, development_bundle_index)
+        certificate["developmentProducerRunID"] = secrets.token_hex(32)
     certificate["certificateSHA256"] = audit_digest(certificate)
     validate_audit_certificate(certificate, phase="preOutput")
     return certificate
@@ -555,6 +570,7 @@ def build_probability_audit_label_output_seal(
         raise ValueError("scheduled-run manifest requires an assigned checksum")
     validate_human_label_log(human_log, frame, design)
     validate_reference_output(reference_output, frame)
+    validate_development_producer_outputs(parent, run_manifest, reference_output)
     if sha256_file(reference_configuration_path) != parent["referenceConfigurationSHA256"]:
         raise ValueError("actual reference configuration differs from pre-output freeze")
     configuration_index = json.loads(reference_configuration_path.read_text(encoding="utf-8"))
@@ -1200,6 +1216,9 @@ def main() -> int:
     parser.add_argument("--reference-configuration", type=Path)
     parser.add_argument("--reservation-inventory", type=Path)
     parser.add_argument("--authorized-action", action="append", choices=sorted(AUDIT_ACTIONS))
+    parser.add_argument("--bind-development-producers", action="store_true",
+                        help="freeze a separately identified development regeneration")
+    parser.add_argument("--development-bundle-index", type=Path)
     parser.add_argument("--pre-output-certificate", type=Path)
     parser.add_argument("--scheduled-run-manifest", type=Path)
     parser.add_argument("--human-label-log", type=Path)
@@ -1219,6 +1238,11 @@ def main() -> int:
     )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
+    if args.bind_development_producers and (args.evidence_route != "probabilityAudit" or args.phase != "preOutput"
+                                             or args.purpose != "developmentLimitedAudit" or args.development_bundle_index is None):
+        parser.error("--bind-development-producers requires development probability preOutput and --development-bundle-index")
+    if args.development_bundle_index is not None and not args.bind_development_producers:
+        parser.error("--development-bundle-index requires --bind-development-producers")
 
     repo_root = Path(__file__).resolve().parents[1]
     if args.evidence_route == "probabilityAudit":
@@ -1229,6 +1253,19 @@ def main() -> int:
         missing = [name for name, value in required_common.items() if value is None]
         if missing:
             parser.error("probabilityAudit requires " + ", ".join(missing))
+        if args.bind_development_producers:
+            root = args.output.absolute().parent
+            for path, filename in (
+                (args.output, "pre-output-certificate.json"),
+                (args.frame, "source-frame.json"),
+                (args.audit_design, "audit-design.json"),
+                (args.reference_configuration, "reference-configurations.json"),
+                (args.development_bundle_index, "bundle-index.json"),
+            ):
+                if path is None or development_package_path(root, path) != root / filename:
+                    parser.error("development regeneration requires canonical private package inputs")
+            if args.output.exists():
+                parser.error("development producer certificate destination already exists")
         frame = json.loads(args.frame.read_text(encoding="utf-8"))
         design = json.loads(args.audit_design.read_text(encoding="utf-8"))
         if args.phase == "preOutput":
@@ -1269,6 +1306,9 @@ def main() -> int:
                 execution_prerequisites_path=args.execution_prerequisites,
                 analysis_code_path=args.analysis_code,
                 release_aggregator_code_path=args.release_aggregator_code,
+                bind_development_producers=args.bind_development_producers,
+                development_bundle_index=development_package_bundles(root, json.loads(args.development_bundle_index.read_text(encoding="utf-8")))
+                if args.bind_development_producers else None,
             )
         else:
             required = {
@@ -1294,7 +1334,13 @@ def main() -> int:
                 archive_manifest_path=args.archive_manifest,
             )
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        if args.bind_development_producers:
+            with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(output, indent=2, sort_keys=True) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+        else:
+            args.output.write_text(json.dumps(output, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"wrote probability-audit {args.phase} certificate: {args.output}")
         return 0
 

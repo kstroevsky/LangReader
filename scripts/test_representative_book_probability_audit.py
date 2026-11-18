@@ -58,6 +58,7 @@ from build_representative_book_reference import (
     cached_tokens,
     configuration_record,
     run_reference,
+    write_bound_development_reference,
     stanza_config,
 )
 from freeze_representative_book_experiment import (
@@ -70,6 +71,9 @@ from representative_book_lexical_identity import canonical_lemma, lexical_key
 from representative_book_probability_audit_contract import (
     MODES,
     certificate_identity,
+    development_producer_binding,
+    read_development_source_bundles,
+    validate_development_producer_outputs,
     digest,
     human_reliability_summary,
     resolved_human_labels,
@@ -1438,6 +1442,149 @@ def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
                 expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
                              "installed Stanza version differs")
             assert inferences == [text]  # All failures precede cache reuse or inference.
+
+            # Exercise the actual bound producers with synthetic source and model
+            # inputs. The historical reservation is a fixture, never live authority.
+            directory.chmod(0o700)
+            config_path = directory / "reference-configurations.json"
+            config_path.write_text(json.dumps({"en": config}))
+            design = make_design(frame, seed="producer-test", quotas={"en": 1, "de": 0},
+                                 forecast_seconds_per_judgment=5, adjudication_reserve_seconds=10)
+            design_path = directory / "audit-design.json"
+            design_path.write_text(json.dumps(design))
+            certificate_path = directory / "pre-output-certificate.json"
+            reference_path = directory / "machine-reference.json"
+            manifest_path = directory / "scheduled-run-manifest.json"
+            export_dir = directory / "checkpoint-exports"
+            historical_inputs = reservation_v19.v2.historical_source_lock(reservation_v19.SOURCE_REVISION)
+            actions = ["machineReference", "checkpointExports", "humanProbabilityReview", "analysis"]
+            def freeze(action_list=actions, bundle_index=index):
+                return build_probability_audit_preoutput_certificate(
+                    repo_root=ROOT, frame=frame, design=design,
+                    reference_configuration_path=config_path,
+                    rules_path=ROOT / checkpoint_exports.CONFIRMATORY_ANALYSIS_RULES,
+                    reservation_inventory_path=ROOT / checkpoint_exports.CONFIRMATORY_RESERVATION_INVENTORY,
+                    purpose="developmentLimitedAudit", actions=action_list,
+                    bind_development_producers=True, development_bundle_index=bundle_index,
+                )
+
+            with patch.object(reservation_v19.v2, "current_source_lock", return_value=historical_inputs):
+                expect_error(lambda: freeze(actions[:-1]), "all four audit actions")
+                expect_error(lambda: freeze(bundle_index={}), "eligible frame documents")
+                certificate = freeze()
+                certificate_path.write_text(json.dumps(certificate))
+                captured, binding_hash = read_development_source_bundles(frame, index)
+                binding = development_producer_binding(certificate, binding_hash)
+                original = bundle_path.read_bytes()
+                bundle_path.write_bytes(original + b" ")
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "source bundle bytes differ")
+                assert not (directory / ".machine-reference-attempt.json").exists()
+                with patch.object(checkpoint_exports, "compile_exporter") as compile:
+                    expect_error(lambda: checkpoint_exports.export_probability_audit_schedule(
+                        ROOT, frame, index, export_dir, manifest_path, certificate_path),
+                        "source bundle bytes differ")
+                    compile.assert_not_called()
+                bundle_path.write_bytes(original)
+                assert captured[document["documentID"]] == original
+
+                config_original = config_path.read_bytes()
+                config_path.write_bytes(config_original + b" ")
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "reference configuration differs")
+                config_path.write_bytes(config_original)
+                design_original = design_path.read_bytes()
+                design_path.write_text(json.dumps(make_design(
+                    frame, seed="other", quotas={"en": 1, "de": 0},
+                    forecast_seconds_per_judgment=5, adjudication_reserve_seconds=10)))
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "exact frozen audit design")
+                design_path.write_bytes(design_original)
+                alias = directory / "linked-bundle.json"
+                alias.symlink_to(bundle_path)
+                expect_error(lambda: write_bound_development_reference(
+                    frame, {document["documentID"]: str(alias)}, config_path,
+                    certificate_path, reference_path, ROOT), "symlink")
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path,
+                    directory / "wrong-reference.json", ROOT), "canonical")
+                # A failed attempt retains its marker, even if no output exists.
+                from build_representative_book_reference import run_reference as actual_reference
+                def inference_with_resource_drift(*args, **kwargs):
+                    result = actual_reference(*args, **kwargs)
+                    resources.write_bytes(b"changed after inference")
+                    return result
+                with patch("build_representative_book_reference.run_reference",
+                           side_effect=inference_with_resource_drift):
+                    expect_error(lambda: write_bound_development_reference(
+                        frame, index, config_path, certificate_path, reference_path, ROOT),
+                        "Stanza resources changed")
+                assert not reference_path.exists()
+                resources.write_bytes(b"synthetic resources")
+                attempt = directory / ".machine-reference-attempt.json"
+                assert json.loads(attempt.read_bytes()) == binding
+                try:
+                    write_bound_development_reference(
+                        frame, index, config_path, certificate_path, reference_path, ROOT)
+                except FileExistsError:
+                    pass
+                else:
+                    raise AssertionError("interrupted producer attempt was retried")
+                # The synthetic fixture now starts a different producer run.
+                attempt.rename(directory / "failed-attempt.json")
+                certificate = freeze()
+                certificate_path.write_text(json.dumps(certificate))
+                binding = development_producer_binding(certificate, binding_hash)
+                reference = write_bound_development_reference(
+                    frame, {document["documentID"]: "bundle.json"}, config_path,
+                    certificate_path, reference_path, ROOT)
+                assert inferences == [text, text, text]
+                assert reference["developmentProducerBinding"] == binding
+                reference_bytes = reference_path.read_bytes()
+                expect_error(lambda: write_bound_development_reference(
+                    frame, index, config_path, certificate_path, reference_path, ROOT),
+                    "new machine reference destination")
+                assert reference_path.read_bytes() == reference_bytes
+
+                # During compilation, replace the indexed source. Export must
+                # still consume the captured bytes even after the path changes.
+                def compile_synthetic(*args):
+                    bundle_path.write_text("temporarily replaced")
+                    return Path("/synthetic/exporter")
+                def run_synthetic(command, **kwargs):
+                    assert json.loads(Path(command[1]).read_bytes())["sampledTexts"] == [text]
+                    bundle_path.write_bytes(original)
+                    Path(command[2]).write_text(json.dumps({"records": []}))
+                with patch.object(checkpoint_exports, "compile_exporter", side_effect=compile_synthetic), \
+                        patch.object(checkpoint_exports, "run", side_effect=run_synthetic), \
+                        patch.object(checkpoint_exports, "validate_export"):
+                    manifest = checkpoint_exports.export_probability_audit_schedule(
+                        ROOT, frame, index, export_dir, manifest_path, certificate_path)
+                assert all(row["status"] == "validOutput" for row in manifest["runs"])
+                assert manifest["developmentProducerBinding"] == binding
+                validate_development_producer_outputs(certificate, manifest, reference,
+                                                      source_bundle_binding=binding_hash)
+                expect_error(lambda: validate_development_producer_outputs(freeze(), manifest, reference),
+                             "do not share")
+                expect_error(lambda: validate_development_producer_outputs(certificate, {}, reference),
+                             "lacks development producer binding")
+                expect_error(lambda: validate_development_producer_outputs(certificate, manifest, {}),
+                             "do not share")
+                incomplete = dict(certificate)
+                del incomplete["developmentProducerRunID"]
+                incomplete.pop("certificateSHA256")
+                incomplete["certificateSHA256"] = digest(incomplete)
+                expect_error(lambda: validate_certificate(incomplete, phase="preOutput"),
+                             "developmentProducerRunID")
+                manifest_bytes = manifest_path.read_bytes()
+                expect_error(lambda: checkpoint_exports.export_probability_audit_schedule(
+                    ROOT, frame, index, export_dir, manifest_path, certificate_path),
+                    "new scheduled manifest destination")
+                assert manifest_path.read_bytes() == manifest_bytes
+
 
 
 def test_exact_binomial_bounds() -> None:

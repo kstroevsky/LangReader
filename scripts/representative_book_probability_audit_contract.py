@@ -21,7 +21,7 @@ ROUTES = {"exhaustiveGold", "probabilityAudit"}
 PHASES = {"preOutput", "labelOutputSeal"}
 ROLES = {"development", "confirmatory"}
 PANELS = {"ordinaryOccurrence", "representative", "challenge"}
-DISPOSITIONS = {"validOutput", "undetermined", "modelFailure", "extractionFailure", "infrastructureFailure"}
+DISPOSITIONS = {"validOutput", "undetermined", "modelFailure", "extractionFailure", "infrastructureFailure", "noEligibleTokens"}
 MODES = ("A-requested", "B-requested", "C-requested", "C-automatic")
 AUDIT_ACTIONS = {"machineReference", "checkpointExports", "humanProbabilityReview", "analysis"}
 SHA_HEX = set("0123456789abcdef")
@@ -261,7 +261,8 @@ def _normalized_source_context(text: str, graphemes: list[int], start_index: int
 
 
 def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str], *,
-                                  context_ranges: dict[str, tuple[int, int]] | None = None
+                                  context_ranges: dict[str, tuple[int, int]] | None = None,
+                                  bundle_bytes: dict[str, bytes] | None = None,
                                   ) -> dict[str, list[str]]:
     """Verify frozen physical occurrences against private, source-bound sample bundles.
 
@@ -285,7 +286,8 @@ def validate_frame_source_bundles(frame: dict, bundle_index: dict[str, str], *,
         if not isinstance(path, str) or not path:
             raise ValueError(f"source bundle missing for eligible frame document {doc_id}")
         try:
-            bundle = json.loads(Path(path).read_text(encoding="utf-8"))
+            raw = Path(path).read_bytes() if bundle_bytes is None else bundle_bytes[doc_id]
+            bundle = json.loads(raw.decode("utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise ValueError(f"source bundle unreadable for {doc_id}") from exc
         if not isinstance(bundle, dict) or any(
@@ -879,6 +881,83 @@ def certificate_identity(value: dict) -> str:
     return value.get("certificateSHA256") or digest(value)
 
 
+def development_producer_binding(certificate: dict, source_bundle_binding: str) -> dict:
+    """Identify one explicitly frozen regeneration and its exact source bundles."""
+    validate_certificate(certificate, phase="preOutput")
+    if source_bundle_binding != certificate.get("developmentSourceBundleBindingSHA256"):
+        raise ValueError("source bundle bytes differ from the frozen development producer")
+    return {
+        "developmentProducerRunID": require_hash(certificate.get("developmentProducerRunID"), "developmentProducerRunID"),
+        "preOutputCertificateSHA256": require_hash(certificate.get("certificateSHA256"), "certificateSHA256"),
+        "sourceBundleBindingSHA256": require_hash(source_bundle_binding, "sourceBundleBindingSHA256"),
+    }
+
+
+def read_development_source_bundles(frame: dict, bundle_index: dict[str, str]) -> tuple[dict[str, bytes], str]:
+    validate_frame(frame)
+    if frame.get("role") != "development" or frame.get("panel") != "ordinaryOccurrence" \
+            or any(doc.get("dataRole") != "development" or doc.get("panel") != "ordinaryOccurrence"
+                   for doc in frame["documents"]):
+        raise ValueError("producer-bound regeneration is development ordinary-occurrence only")
+    eligible = {doc["documentID"] for doc in frame["documents"] if doc["disposition"] == "eligible"}
+    if not isinstance(bundle_index, dict) or set(bundle_index) != eligible:
+        raise ValueError("producer bundle index differs from eligible frame documents")
+    try:
+        captured = {doc_id: Path(path).read_bytes() for doc_id, path in bundle_index.items()}
+    except (OSError, TypeError) as exc:
+        raise ValueError("producer source bundle unreadable") from exc
+    validate_frame_source_bundles(frame, bundle_index, bundle_bytes=captured)
+    return captured, digest({doc_id: hashlib.sha256(raw).hexdigest() for doc_id, raw in captured.items()})
+
+
+def development_source_bundle_binding(frame: dict, bundle_index: dict[str, str]) -> str:
+    return read_development_source_bundles(frame, bundle_index)[1]
+
+
+def development_package_path(root: Path, path: Path) -> Path:
+    """Keep a regenerated package's inputs and outputs under its private root."""
+    root = root.absolute()
+    path = path.absolute()
+    if root.is_symlink() or not root.is_dir() or root.stat().st_mode & 0o077 \
+            or "confirmatory" in root.resolve().parts:
+        raise ValueError("regeneration requires an existing private development package directory")
+    if path == root or not path.is_relative_to(root) or not path.resolve().is_relative_to(root.resolve()):
+        raise ValueError("producer path must stay within its private development package")
+    for component in (path, *path.parents):
+        if component == root:
+            break
+        if component.is_symlink() or component.name == "..":
+            raise ValueError("producer path contains a symlink or parent traversal")
+    return path
+
+
+def development_package_bundles(root: Path, bundle_index: dict[str, str]) -> dict[str, str]:
+    if not isinstance(bundle_index, dict):
+        raise ValueError("producer bundle index must be an object")
+    return {
+        doc_id: str(development_package_path(root, Path(path) if Path(path).is_absolute() else root / path))
+        for doc_id, path in bundle_index.items()
+    }
+
+
+def validate_development_producer_outputs(certificate: dict, manifest: dict, reference: dict,
+                                          *, source_bundle_binding: str | None = None) -> None:
+    """Legacy evidence remains readable; bound evidence must form an exact pair."""
+    if "developmentProducerRunID" not in certificate:
+        if "developmentProducerBinding" in manifest or "developmentProducerBinding" in reference:
+            raise ValueError("producer-bound outputs require their own pre-output certificate")
+        return
+    binding = manifest.get("developmentProducerBinding")
+    if not isinstance(binding, dict):
+        raise ValueError("regenerated schedule lacks development producer binding")
+    expected = development_producer_binding(
+        certificate, source_bundle_binding if source_bundle_binding is not None
+        else binding.get("sourceBundleBindingSHA256"),
+    )
+    if binding != expected or reference.get("developmentProducerBinding") != expected:
+        raise ValueError("schedule and reference do not share the frozen development producer identity")
+
+
 def validate_certificate(value: dict, *, phase: str, parent: dict | None = None) -> None:
     if value.get("schemaVersion") != SCHEMA or value.get("evidenceRoute") != "probabilityAudit" or value.get("phase") != phase or phase not in PHASES:
         raise ValueError("unsupported audit certificate/phase")
@@ -901,6 +980,12 @@ def validate_certificate(value: dict, *, phase: str, parent: dict | None = None)
             raise ValueError("pre-output actions must be explicitly frozen and authorized")
         if len(set(actions)) != len(actions) or not set(actions) <= AUDIT_ACTIONS:
             raise ValueError("pre-output certificate has invalid/duplicate action authorization")
+        if "developmentProducerRunID" in value or "developmentSourceBundleBindingSHA256" in value:
+            require_hash(value.get("developmentProducerRunID"), "developmentProducerRunID")
+            require_hash(value.get("developmentSourceBundleBindingSHA256"), "developmentSourceBundleBindingSHA256")
+            require_hash(certificate_hash, "certificateSHA256")
+            if value["purpose"] != "developmentLimitedAudit" or set(actions) != AUDIT_ACTIONS:
+                raise ValueError("development regeneration requires all four development audit actions")
         if value["purpose"] == "confirmatoryReleaseEvaluation":
             if value.get("role") != "confirmatory" \
                     or value.get("legacyReleasePrerequisitesVerified") is not True:
@@ -966,6 +1051,13 @@ def validate_run_dispositions(value: dict, source_documents: list[dict]) -> None
         matching = next(d for d in source_documents if d["documentID"] == row["documentID"])
         if row["sourceSHA256"] != matching["sourceSHA256"]:
             raise ValueError("run source differs from frame")
+        if "developmentProducerBinding" in value and (
+            (matching["disposition"] != "eligible" and row["status"] != matching["disposition"])
+            or (matching["disposition"] == "eligible" and row["status"] == "extractionFailure")
+        ):
+            raise ValueError("bound run disposition differs from source frame disposition")
+        if row["status"] == "noEligibleTokens" and matching["disposition"] != "noEligibleTokens":
+            raise ValueError("only an empty source frame document can have no eligible tokens")
         if row["status"] in {"validOutput", "undetermined"}:
             require_hash(row.get("outputSHA256"), "outputSHA256")
             if row["status"] == "undetermined" and not row.get("reason"):
