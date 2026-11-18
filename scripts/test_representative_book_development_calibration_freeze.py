@@ -178,12 +178,23 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
         assert server.main() == 0
     assert admission["admissionSHA256"] in output.getvalue()
     assert server.current_development_probability_admission(root) == admission
+    session_args = ["audit", "--development-preflight-root", str(root),
+                    "--issue-development-probability-actor-session", "--actor-id", assignments[0]["actorID"],
+                    "--actor-role", "first", "--actor-language", "en"]
+    with patch.object(sys, "argv", session_args), redirect_stdout(io.StringIO()) as output:
+        assert server.main() == 0
+    probability_token = output.getvalue().strip().split("#session=")[1]
+    actor = server.development_probability_actor_session(root, probability_token)
+    assert actor == {**assignments[0], "expiresAtEpoch": actor["expiresAtEpoch"]}
+    assert server.development_actor_session(root, probability_token) is None
     for path in (outputs[0], costs, package / "machine-reference.json", package / "bundle-index.json"):
         original = path.read_bytes()
         path.write_bytes(original + b" ")
         expect_invalid(lambda: server.current_development_probability_admission(root), "")
+        expect_invalid(lambda: server.development_probability_actor_session(root, probability_token), "")
         path.write_bytes(original)
         assert server.current_development_probability_admission(root) == admission
+    return probability_token
 
 
 def test_operator_freeze_and_recover_interrupted_import() -> None:
@@ -492,8 +503,57 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                 assert select(operator)[0] == 422
                 index.write_bytes(raw)
                 assert select(operator) == results[0]
-                exercise_probability_admission(root, package, repo, frame, frozen, configurations,
-                                               bundles, cert, binding, private_key, signed)
+                readiness_endpoint = "/api/development-probability/readiness"
+                session_endpoint = "/api/development-probability/session"
+
+                def get(base_url, endpoint, token, **extra_headers):
+                    status, _, payload = request(base_url, endpoint, headers={
+                        "Authorization": f"Bearer {token}", **extra_headers,
+                    })
+                    return status, json.loads(payload)
+
+                assert get(base, readiness_endpoint, operator)[1]["stage"] == "probabilityAdmissionRequired"
+                assert get(base, readiness_endpoint, english)[0] == 403
+                assert get(base, readiness_endpoint, verifier)[0] == 403
+                probability_token = exercise_probability_admission(root, package, repo, frame, frozen, configurations,
+                                                                    bundles, cert, binding, private_key, signed)
+                # Start a fresh HTTP handler with the same durable campaign.
+                restarted_handler = server.configured_review_handler(private_root=root, campaign_enabled=True)
+                with running(restarted_handler) as restarted:
+                    status, readiness = get(restarted, readiness_endpoint, operator)
+                    assert status == 200 and readiness["stage"] == "probabilityAdmissionVerified", readiness
+                    assert readiness["probabilityQueueOpen"] is False
+                    assert len(readiness["assignments"]) == 6
+                    assert readiness["workload"]["minimumPlannedSecondReviewSlots"] > 0
+                    assert readiness["outcomeFreePrecision"]
+                    assert readiness["projectedFullWorkloadPersonSeconds"] >= readiness["calibrationPersonSeconds"]
+                    for forbidden in (english, verifier, probability_token):
+                        assert get(restarted, readiness_endpoint, forbidden)[0] in (401, 403)
+                    status, actor = get(restarted, session_endpoint, probability_token)
+                    assert status == 200 and set(actor) == {"actorID", "role", "language", "expiresAtEpoch"}
+                    assert actor["actorID"] == "synthetic-English-reviewer" and actor["role"] == "first"
+                    assert get(restarted, session_endpoint, probability_token, Origin="http://example.invalid")[0] == 401
+                    assert get(restarted, session_endpoint, probability_token, **{"Sec-Fetch-Site": "cross-site"})[0] == 401
+                    assert get(restarted, "/api/development-session", probability_token)[0] == 401
+                    for calibration_token in (english, verifier, operator):
+                        assert get(restarted, session_endpoint, calibration_token)[0] == 401
+                    headers = {"Authorization": f"Bearer {probability_token}", "Content-Type": "application/json",
+                               "X-Development-Action": restarted_handler.development_action_token}
+                    for endpoint in ("/api/development-regeneration/select", "/api/development-calibration/timer",
+                                     "/api/first-pass/claim", "/api/first-pass/renew", "/api/submit", "/api/timer",
+                                     "/api/development-probability/claim"):
+                        status, _, payload = request(restarted, endpoint, method="POST", headers=headers, body=b"{}")
+                        assert status in (401, 403), (endpoint, status, payload)
+                    assert get(restarted, "/api/next", probability_token)[0] == 403
+                    assert get(restarted, "/api/adjudication-next", probability_token)[0] == 403
+                    # A signed evidence change must revoke the current grant and be visible to the operator.
+                    path = package / "bundle-index.json"
+                    original = path.read_bytes()
+                    path.write_bytes(original + b" ")
+                    assert get(restarted, session_endpoint, probability_token)[0] == 422
+                    assert get(restarted, readiness_endpoint, operator)[1]["stage"] == "probabilityAdmissionInvalid"
+                    path.write_bytes(original)
+                    assert get(restarted, session_endpoint, probability_token)[0] == 200
 
 
         with running(server.configured_review_handler(private_root=root, campaign_enabled=True)) as base:

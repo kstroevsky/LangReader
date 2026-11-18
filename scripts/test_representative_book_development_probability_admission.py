@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -129,7 +130,10 @@ def test_signed_admission() -> None:
         options = (root, signoff, signoff_signature, authorization, signature)
         with patch.object(server, "_development_probability_proposal_locked", return_value=(proposal, key)):
             expect_invalid(lambda: server.current_development_probability_admission(root), "missing or unsafe")
+            expect_invalid(lambda: server.issue_development_probability_actor_session(root, "en-first", "first", "en"),
+                           "missing or unsafe")
             admission = server.admit_development_probability(*options)
+            exercise_probability_sessions(root, admission)
             assert server.admit_development_probability(*options) == admission
             assert server.current_development_probability_admission(root) == admission
             path = server.development_campaign_dir(root) / "probability-admission.json"
@@ -152,6 +156,89 @@ def test_signed_admission() -> None:
             expect_invalid(lambda: server.current_development_probability_admission(root), "invalid evidence locators")
 
 
+def exercise_probability_sessions(root: Path, admission: dict) -> None:
+    def issue(actor="en-first", role="first", language="en", lifetime=900):
+        return server.issue_development_probability_actor_session(
+            root, actor, role, language, lifetime_seconds=lifetime,
+        )
+
+    def lookup(token):
+        return server.development_probability_actor_session(root, token)
+
+    path = server.development_campaign_dir(root) / "probability-actor-sessions.json"
+    for actor, role, language in (("en-first", "second", "en"), ("en-first", "first", "de"),
+                                  ("operator", "first", "en"), ("verifier", "first", "en"),
+                                  ("owner", "adjudicator", "en"), ("unknown", "first", "en")):
+        expect_invalid(lambda: issue(actor, role, language), "was not assigned")
+    for lifetime in (0, 3601, True):
+        expect_invalid(lambda: issue(lifetime=lifetime), "lifetime")
+    assert not path.exists()
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        tokens = list(workers.map(lambda row: issue(row["actorID"], row["role"], row["language"]),
+                                 admission["verification"]["assignments"]))
+    assert len(set(tokens)) == 6
+    en_first_token = next(token for token, row in zip(tokens, admission["verification"]["assignments"])
+                          if row["actorID"] == "en-first")
+    saved = path.read_bytes()
+    records = json.loads(saved)
+    assert path.stat().st_mode & 0o777 == 0o600 and len(records) == 6
+    assert all(token.encode() not in saved for token in tokens)
+    for token, row in zip(tokens, admission["verification"]["assignments"]):
+        actor = lookup(token)
+        assert actor == {**row, "expiresAtEpoch": actor["expiresAtEpoch"]}
+        with patch.object(server.time, "time", return_value=actor["expiresAtEpoch"]):
+            assert lookup(token) is None
+    actor = lookup(en_first_token)
+    expires = actor["expiresAtEpoch"]
+    with patch.object(server.time, "time", side_effect=[expires - 1, expires]):
+        with patch.object(server, "_current_development_probability_admission_locked", return_value=admission):
+            assert lookup(en_first_token) is None
+    assert lookup("not-a-credential") is None
+    assert lookup("x" * 43) is None
+    # Scope tampering must fail even when a local writer recomputes the record digest.
+    for field, value in (("role", "second"), ("language", "de"),
+                         ("admissionSHA256", digest("another admission")),
+                         ("campaignSHA256", digest("another campaign"))):
+        changed = copy.deepcopy(records)
+        row = next(row for row in changed if row["actorID"] == "en-first")
+        row[field] = value
+        row.pop("sessionRecordSHA256")
+        row["sessionRecordSHA256"] = digest(row)
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        assert lookup(en_first_token) is None
+    path.write_bytes(saved)
+    changed = copy.deepcopy(records)
+    next(row for row in changed if row["actorID"] == "en-first")["role"] = "operator"
+    path.write_text(json.dumps(changed), encoding="utf-8")
+    expect_invalid(lambda: lookup(en_first_token), "failed integrity validation")
+    expect_invalid(issue, "failed integrity validation")
+    path.write_bytes(saved)
+    alias = root / "session-alias.json"
+    os.link(path, alias)
+    expect_invalid(issue, "unsafe")
+    expect_invalid(lambda: lookup(en_first_token), "unsafe")
+    alias.unlink()
+    path.chmod(0o644)
+    expect_invalid(issue, "unsafe")
+    expect_invalid(lambda: lookup(en_first_token), "unsafe")
+    path.chmod(0o600)
+    path.rename(alias)
+    path.symlink_to(alias)
+    expect_invalid(issue, "unsafe")
+    expect_invalid(lambda: lookup(en_first_token), "unsafe")
+    path.unlink()
+    alias.rename(path)
+    assert lookup(en_first_token)["actorID"] == "en-first"
+    # A copied session journal cannot authenticate in a different campaign.
+    other = root / "another-campaign"
+    other_directory = server.development_campaign_dir(other)
+    other_directory.mkdir(parents=True)
+    other_path = other_directory / path.name
+    other_path.write_bytes(saved)
+    other_path.chmod(0o600)
+    expect_invalid(lambda: server.development_probability_actor_session(other, en_first_token), "missing or unsafe")
+
+
 def test_probability_cli_rejects_incompatible_arguments() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         base = Path(temporary).resolve()
@@ -168,7 +255,17 @@ def test_probability_cli_rejects_incompatible_arguments() -> None:
                     "--probability-signature", "approval.sig"]
         export = ["--export-development-probability-proposal"]
         admit = ["--admit-development-probability"]
+        session = ["--issue-development-probability-actor-session"]
+        actor = ["--actor-id", "en-first", "--actor-role", "first", "--actor-language", "en"]
         for options, error in (
+            (session + actor, "require --development-preflight-root"),
+            (selected + session + actor[:-2], "probability actor session requires"),
+            (selected + session + ["--actor-id", "operator", "--actor-role", "operator", "--actor-language", "en"], "probability actor session requires"),
+            (selected + session + actor + ["--actor-authorization", "unused"], "probability actor session requires"),
+            (selected + session + actor + ["--development-campaign"], "probability actor session requires"),
+            (selected + session + actor + ["--issue-development-actor-session"], "probability actor session requires"),
+            (selected + session + actor + fidelity, "require a development probability operation"),
+            (selected + session + actor + export + fidelity, "required signed evidence"),
             (export + fidelity, "required signed evidence"),
             (selected + export + admit + fidelity + approval, "required signed evidence"),
             (selected + export + fidelity[:2], "required signed evidence"),

@@ -342,6 +342,11 @@ ul{padding-left:24px}li{margin:8px 0}
   </div>
   <button id="freeze-refresh">Refresh calibration readiness</button>
 </section>
+<section id="probability-readiness" hidden>
+  <h2>Probability review readiness</h2>
+  <pre id="probability-readiness-status" style="white-space:pre-wrap" role="status" aria-live="polite"></pre>
+  <button id="probability-readiness-refresh">Refresh probability readiness</button>
+</section>
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
 const actionToken='__ACTION_TOKEN__';
@@ -620,6 +625,23 @@ document.addEventListener('visibilitychange',()=>{
   else if(!calibration.hidden)loadCalibration().catch(calibrationFailure);
 });
 window.addEventListener('pagehide',pauseCalibrationOnExit);
+async function loadProbabilityReadiness(){
+  const report=await calibrationAPI('/api/development-probability/readiness');
+  const lines=[report.stage,...report.blockers];
+  if(report.workload){
+    const w=report.workload;
+    lines.push(`Registered workload: ${w.probabilityDrawSlots} draw slots, ${w.uniqueFirstPassItems} first reviews, ${w.minimumPlannedSecondReviewSlots} planned independent second reviews.`,
+      `Forecast for full workload including calibration and adjudication reserve: ${Math.round(report.projectedFullWorkloadPersonSeconds)} / ${w.maximumActivePersonSeconds} active-person seconds.`,
+      report.fullWorkloadFitsForecast?'Full workload fits the forecast; actual completion depends on observed effort.':'Full workload exceeds the forecast; completion may require stopping at the shared cap.',
+      'Signed staffing assignments:',...report.assignments.map(row=>`${row.language.toUpperCase()} · ${row.role} · ${row.actorID}`),
+      'Outcome-free precision limitations:',JSON.stringify(report.outcomeFreePrecision,null,2));
+  }
+  element('probability-readiness-status').textContent=lines.join('\\n');
+}
+function showProbabilityReadiness(){
+  loadProbabilityReadiness().catch(error=>{element('probability-readiness-status').textContent=error.message;});
+}
+element('probability-readiness-refresh').addEventListener('click',showProbabilityReadiness);
 if(campaignEnabled){
   button.hidden=true;
   const showCampaignState=(operatorAuthorized=false)=>fetch('/api/development-campaign',{cache:'no-store'})
@@ -635,11 +657,18 @@ if(campaignEnabled){
     .catch(()=>{});
   if(actorToken){
     fetch('/api/development-session',{headers:actorHeader,cache:'no-store'})
-      .then(async response=>{const result=await response.json();if(!response.ok)throw new Error(result.error);return result;})
+      .then(async response=>{
+        if(response.status===401){
+          response=await fetch('/api/development-probability/session',{headers:actorHeader,cache:'no-store'});
+        }
+        const result=await response.json();if(!response.ok)throw new Error(result.error);return result;
+      })
       .then(actor=>{
         if(actor.role==='operator'){
           showCampaignState(true);
           element('freeze').hidden=false;
+          element('probability-readiness').hidden=false;
+          showProbabilityReadiness();
           loadFreezeProposal().catch(error=>{element('freeze-progress').textContent=error.message;});
         }else if(actor.role==='reviewer'){
           calibrationLanguage=actor.language;
@@ -652,7 +681,7 @@ if(campaignEnabled){
           element('verification').hidden=false;
           loadVerification().catch(error=>{element('verification-progress').textContent=error.message;});
         }else{
-          status.textContent=`${actor.role} ${actor.actorID} · Development calibration`;
+          status.textContent=`${actor.role} ${actor.actorID} · ${actor.language.toUpperCase()} · Probability invitation verified. The review queue is awaiting guided workflow verification.`;
         }
       }).catch(()=>{status.textContent='Actor session expired or invalid. Ask the operator for a new invitation.';});
   }else{showCampaignState();}
@@ -1901,14 +1930,8 @@ def select_development_regeneration(private_root: Path, actor: dict) -> dict:
         return {"stage": "regenerationSelected", "selectionSHA256": record["selectionSHA256"]}
 
 
-def _development_probability_proposal_locked(private_root: Path, signoff: Path,
-                                             signature: Path) -> tuple[dict, Path]:
-    """Recompute the admission proposal from the selected, independently verified package."""
-    directory = development_campaign_dir(private_root)
-    signed, calibration = _verified_development_calibration_authorization(private_root)
-    root, frame, design, identity = _development_regeneration_inputs_locked(private_root)
-    certificate, _ = read_private(root, root / INPUT_FILES["certificate"], "certificate")
-    index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+def _validated_campaign_regeneration_selection(root: Path, frame: dict, identity: dict,
+                                                signed: dict, certificate: dict, index: dict) -> dict:
     selection = validate_development_regeneration_selection(
         root, frame, development_package_bundles(root, index), certificate, identity["producerBinding"],
     )
@@ -1919,6 +1942,18 @@ def _development_probability_proposal_locked(private_root: Path, signoff: Path,
     expected_selection["selectionSHA256"] = digest(expected_selection)
     if selection != expected_selection:
         raise ValueError("regeneration selection differs from the signed campaign")
+    return selection
+
+
+def _development_probability_proposal_locked(private_root: Path, signoff: Path,
+                                             signature: Path) -> tuple[dict, Path]:
+    """Recompute the admission proposal from the selected, independently verified package."""
+    directory = development_campaign_dir(private_root)
+    signed, calibration = _verified_development_calibration_authorization(private_root)
+    root, frame, design, identity = _development_regeneration_inputs_locked(private_root)
+    certificate, _ = read_private(root, root / INPUT_FILES["certificate"], "certificate")
+    index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+    selection = _validated_campaign_regeneration_selection(root, frame, identity, signed, certificate, index)
     if set(certificate["actionAuthorization"]) != {
         "humanProbabilityReview", "machineReference", "checkpointExports", "analysis",
     }:
@@ -2026,24 +2061,168 @@ def admit_development_probability(private_root: Path, signoff: Path, signoff_sig
         return record
 
 
+def _current_development_probability_admission_locked(private_root: Path) -> dict:
+    directory = development_campaign_dir(private_root)
+    path = directory / "probability-admission.json"
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 \
+            or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("current signed probability admission is missing or unsafe")
+    record, _ = read_private(directory, path, "probability admission")
+    paths = record.get("evidencePaths")
+    names = ("signoffPath", "signoffSignaturePath", "authorizationPath", "signaturePath")
+    if not isinstance(paths, dict) or set(paths) != set(names) or any(
+        not isinstance(paths[name], str) or not Path(paths[name]).is_absolute() for name in names
+    ):
+        raise ValueError("probability admission has invalid evidence locators")
+    current = _development_probability_admission_locked(private_root, *(Path(paths[name]) for name in names))
+    if current != record:
+        raise ValueError("probability admission differs from current independently verified evidence")
+    return current
+
+
 def current_development_probability_admission(private_root: Path) -> dict:
+    with state_transaction(development_campaign_dir(private_root)):
+        return _current_development_probability_admission_locked(private_root)
+
+
+def _probability_session_records(directory: Path) -> list[dict]:
+    path = directory / "probability-actor-sessions.json"
+    if not path.exists() and not path.is_symlink():
+        return []
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 \
+            or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("probability actor session store is unsafe")
+    records = json.loads(path.read_text(encoding="utf-8"))
+    fields = {"schemaVersion", "artifactKind", "campaignSHA256", "admissionSHA256",
+              "sessionSHA256", "actorID", "role", "language", "issuedAtEpoch",
+              "expiresAtEpoch", "sessionRecordSHA256"}
+    if not isinstance(records, list):
+        raise ValueError("probability actor session store is invalid")
+    seen = set()
+    for row in records:
+        if not isinstance(row, dict) or set(row) != fields \
+                or row["schemaVersion"] != 1 \
+                or row["artifactKind"] != "developmentProbabilityActorSession" \
+                or row["sessionRecordSHA256"] != digest({
+                    key: value for key, value in row.items() if key != "sessionRecordSHA256"
+                }) or not isinstance(row["sessionSHA256"], str) \
+                or len(row["sessionSHA256"]) != 64 \
+                or any(char not in "0123456789abcdef" for char in row["sessionSHA256"]) \
+                or type(row["issuedAtEpoch"]) is not int or type(row["expiresAtEpoch"]) is not int \
+                or not 1 <= row["expiresAtEpoch"] - row["issuedAtEpoch"] <= 3600 \
+                or row["sessionSHA256"] in seen:
+            raise ValueError("probability actor session store failed integrity validation")
+        seen.add(row["sessionSHA256"])
+    return records
+
+
+def _probability_session_assignment(admission: dict, actor: dict) -> bool:
+    return {key: actor[key] for key in ("actorID", "role", "language")} in admission["verification"]["assignments"]
+
+
+def issue_development_probability_actor_session(private_root: Path, actor_id: str,
+                                                role: str, language: str, *,
+                                                lifetime_seconds: int = 900) -> str:
+    if type(lifetime_seconds) is not int or not 1 <= lifetime_seconds <= 3600:
+        raise ValueError("actor session lifetime must be between 1 and 3600 seconds")
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        raise ValueError("current signed probability admission is missing or unsafe")
+    with state_transaction(directory):
+        admission = _current_development_probability_admission_locked(private_root)
+        actor = {"actorID": actor_id, "role": role, "language": language}
+        if not _probability_session_assignment(admission, actor):
+            raise ValueError("actor role or language was not assigned by signed probability authorization")
+        records = _probability_session_records(directory)
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        record = {
+            "schemaVersion": 1, "artifactKind": "developmentProbabilityActorSession",
+            "campaignSHA256": admission["proposal"]["campaignSHA256"],
+            "admissionSHA256": admission["admissionSHA256"],
+            "sessionSHA256": hashlib.sha256(token.encode("ascii")).hexdigest(),
+            **actor, "issuedAtEpoch": now, "expiresAtEpoch": now + lifetime_seconds,
+        }
+        record["sessionRecordSHA256"] = digest(record)
+        records = [row for row in records if row["expiresAtEpoch"] > now]
+        records.append(record)
+        atomic_private_json(directory / "probability-actor-sessions.json", records)
+        return token
+
+
+def _development_probability_actor_session_locked(private_root: Path, token: str) -> dict | None:
+    if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
+        return None
+    records = _probability_session_records(development_campaign_dir(private_root))
+    expected = hashlib.sha256(token.encode("ascii")).hexdigest()
+    now = int(time.time())
+    for row in records:
+        if secrets.compare_digest(row["sessionSHA256"], expected) \
+                and row["issuedAtEpoch"] <= now < row["expiresAtEpoch"]:
+            admission = _current_development_probability_admission_locked(private_root)
+            if row["admissionSHA256"] == admission["admissionSHA256"] \
+                    and row["campaignSHA256"] == admission["proposal"]["campaignSHA256"] \
+                    and _probability_session_assignment(admission, row) \
+                    and time.time() < row["expiresAtEpoch"]:
+                return {key: row[key] for key in ("actorID", "role", "language", "expiresAtEpoch")}
+    return None
+
+
+def development_probability_actor_session(private_root: Path, token: str) -> dict | None:
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        return None
+    with state_transaction(directory):
+        return _development_probability_actor_session_locked(private_root, token)
+
+
+def development_probability_readiness(private_root: Path, actor: dict) -> dict:
+    """Operator-only setup status, with outcome-free workload and effort projections."""
     directory = development_campaign_dir(private_root)
     with state_transaction(directory):
-        path = directory / "probability-admission.json"
-        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 \
-                or stat.S_IMODE(path.stat().st_mode) != 0o600:
-            raise ValueError("current signed probability admission is missing or unsafe")
-        record, _ = read_private(directory, path, "probability admission")
-        paths = record.get("evidencePaths")
-        names = ("signoffPath", "signoffSignaturePath", "authorizationPath", "signaturePath")
-        if not isinstance(paths, dict) or set(paths) != set(names) or any(
-            not isinstance(paths[name], str) or not Path(paths[name]).is_absolute() for name in names
-        ):
-            raise ValueError("probability admission has invalid evidence locators")
-        current = _development_probability_admission_locked(private_root, *(Path(paths[name]) for name in names))
-        if current != record:
-            raise ValueError("probability admission differs from current independently verified evidence")
-        return current
+        signed, _ = _verified_development_calibration_authorization(private_root)
+        if actor.get("role") != "operator" or actor.get("actorID") != signed["operatorID"] \
+                or actor.get("language") is not None:
+            raise ValueError("probability readiness requires the authorized named operator")
+        result = {"probabilityQueueOpen": False, "blockers": []}
+        selection = directory / "regeneration-selection.json"
+        admission_path = directory / "probability-admission.json"
+        if not selection.exists() and not selection.is_symlink():
+            return {**result, "stage": "regenerationRequired", "blockers": [
+                "Complete the calibration freeze and select the regenerated producer package."]}
+        if not admission_path.exists() and not admission_path.is_symlink():
+            try:
+                root, frame, _, identity = _development_regeneration_inputs_locked(private_root)
+                certificate, _ = read_private(root, root / INPUT_FILES["certificate"], "certificate")
+                index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+                _validated_campaign_regeneration_selection(root, frame, identity, signed, certificate, index)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                return {**result, "stage": "regenerationInvalid", "blockers": [str(error)]}
+            return {**result, "stage": "probabilityAdmissionRequired", "blockers": [
+                "Complete producer outputs, independent fidelity signoff and signed probability admission."]}
+        try:
+            admission = _current_development_probability_admission_locked(private_root)
+        except (ValueError, OSError, KeyError, TypeError) as error:
+            return {**result, "stage": "probabilityAdmissionInvalid", "blockers": [str(error)]}
+        feasibility = admission["proposal"]["feasibility"]
+        workload = feasibility["reviewReadiness"]
+        evidence = imported_calibration(directory / "frozen-review-state")
+        calibration_seconds = evidence["sourceHumanLabelLog"]["timerSummary"]["personSeconds"]
+        projected_seconds = (calibration_seconds + workload["adjudicationReserveSeconds"]
+                             + workload["minimumProbabilityJudgmentsIncludingSecondReview"]
+                             * workload["forecastSecondsPerJudgment"])
+        return {
+            **result, "stage": "probabilityAdmissionVerified",
+            "admissionSHA256": admission["admissionSHA256"],
+            "assignments": admission["verification"]["assignments"],
+            "workload": workload,
+            "outcomeFreePrecision": feasibility["perfectZeroResidualPreflight"],
+            "calibrationPersonSeconds": calibration_seconds,
+            "projectedFullWorkloadPersonSeconds": projected_seconds,
+            "fullWorkloadFitsForecast": projected_seconds <= workload["maximumActivePersonSeconds"],
+            "blockers": ["Complete and verify the guided probability review lifecycle before opening queues.",
+                         "Confirm actual participant availability before requesting probability judgments."],
+        }
 
 
 def freeze_development_calibration(private_root: Path, actor: dict, body: dict) -> dict:
@@ -3314,7 +3493,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         actor = self._development_actor()
         return actor is not None and actor["role"] == "operator"
 
-    def _development_actor(self) -> dict | None:
+    def _development_actor(self, *, probability: bool = False) -> dict | None:
         origin = self.headers.get("Origin")
         if origin and origin != f"http://{self.headers.get('Host')}":
             return None
@@ -3323,7 +3502,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
             return None
-        return development_actor_session(self.development_private_root, auth.removeprefix("Bearer "))
+        authenticate = development_probability_actor_session if probability else development_actor_session
+        return authenticate(self.development_private_root, auth.removeprefix("Bearer "))
 
     def do_GET(self) -> None:  # noqa: N802
         try:
@@ -3353,6 +3533,19 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 if parsed.path == "/api/development-session" and self.development_campaign_enabled:
                     actor = self._development_actor()
                     self._json(200 if actor else 401, actor or {"error": "actor session expired or unavailable"})
+                    return
+                if parsed.path == "/api/development-probability/session" and self.development_campaign_enabled:
+                    actor = self._development_actor(probability=True)
+                    self._json(200 if actor else 401, actor or {"error": "probability actor session expired or unavailable"})
+                    return
+                if parsed.path == "/api/development-probability/readiness" and self.development_campaign_enabled:
+                    actor = self._development_actor()
+                    if actor is None:
+                        self._json(401, {"error": "actor session expired or unavailable"})
+                    elif actor["role"] != "operator":
+                        self._json(403, {"error": "probability readiness requires an operator"})
+                    else:
+                        self._json(200, development_probability_readiness(self.development_private_root, actor))
                     return
                 if parsed.path == "/api/development-calibration/freeze" and self.development_campaign_enabled:
                     actor = self._development_actor()
@@ -3595,10 +3788,12 @@ def main() -> int:
     parser.add_argument("--probability-signature", type=Path)
     parser.add_argument("--issue-development-actor-session", action="store_true",
                         help="issue a short-lived role-bound invitation after signed calibration approval")
+    parser.add_argument("--issue-development-probability-actor-session", action="store_true",
+                        help="issue an invitation bound to current signed probability admission")
     parser.add_argument("--actor-authorization", type=Path,
                         help="the exact signed authorization file previously independently verified")
     parser.add_argument("--actor-id")
-    parser.add_argument("--actor-role", choices=["operator", "verifier", "reviewer"])
+    parser.add_argument("--actor-role", choices=["operator", "verifier", "reviewer", "first", "second", "adjudicator"])
     parser.add_argument("--actor-language", choices=["en", "de"])
     parser.add_argument("--actor-session-lifetime", type=int, default=900)
     parser.add_argument("--no-browser", action="store_true")
@@ -3632,7 +3827,7 @@ def main() -> int:
                 or (args.admit_development_probability and not all(probability_inputs)) \
                 or (args.export_development_probability_proposal and any(probability_inputs[2:])) \
                 or args.development_campaign or args.verify_development_calibration_authorization \
-                or args.issue_development_actor_session:
+                or args.issue_development_actor_session or args.issue_development_probability_actor_session:
             parser.error("select one development probability operation with its required signed evidence")
     elif any(probability_inputs):
         parser.error("probability evidence inputs require a development probability operation")
@@ -3646,16 +3841,23 @@ def main() -> int:
                 and any(verification_inputs):
             parser.error("signed calibration inputs require verification or actor session issuance")
         session_inputs = (args.actor_authorization, args.actor_id, args.actor_role, args.actor_language)
-        if args.issue_development_actor_session:
+        if args.issue_development_probability_actor_session:
+            if not all(session_inputs[1:]) or args.actor_authorization \
+                    or args.actor_role not in {"first", "second", "adjudicator"} \
+                    or args.issue_development_actor_session or args.verify_development_calibration_authorization \
+                    or args.development_campaign or any(verification_inputs):
+                parser.error("probability actor session requires actor ID, probability role, language and selected development root")
+        elif args.issue_development_actor_session:
             if not all((*session_inputs[:3], args.calibration_signature,
                         args.calibration_verifier_key,
                         args.trusted_calibration_verifier_key_sha256)) \
+                    or args.actor_role not in {"operator", "verifier", "reviewer"} \
                     or args.calibration_authorization \
                     or args.verify_development_calibration_authorization \
                     or args.development_campaign:
                 parser.error("actor session issuance requires signed authorization, signature, pinned verifier key, actor ID, role and selected development root")
         elif any(session_inputs) or args.actor_session_lifetime != 900:
-            parser.error("actor session inputs require --issue-development-actor-session")
+            parser.error("actor session inputs require an actor session issuance operation")
         if any((args.frame, args.bundle_index, args.design, args.state_dir)) or any((
             args.register_reviewer, args.qualify_reviewer, args.seal_first_pass,
             args.export_human_log, args.export_calibration, args.import_calibration,
@@ -3684,6 +3886,13 @@ def main() -> int:
             )
             print(f"verified signed calibration authorization: {result['verificationSHA256']}")
             return 0
+        if args.issue_development_probability_actor_session:
+            token = issue_development_probability_actor_session(
+                private_root, args.actor_id, args.actor_role, args.actor_language,
+                lifetime_seconds=args.actor_session_lifetime,
+            )
+            print(f"probability actor invitation fragment: #session={token}")
+            return 0
         if args.issue_development_actor_session:
             token = issue_development_actor_session(
                 private_root, args.actor_authorization, args.actor_id,
@@ -3711,7 +3920,8 @@ def main() -> int:
         return 0
     if args.development_campaign:
         parser.error("--development-campaign requires --development-preflight-root")
-    if args.verify_development_calibration_authorization or args.issue_development_actor_session or any((
+    if args.verify_development_calibration_authorization or args.issue_development_actor_session \
+            or args.issue_development_probability_actor_session or any((
         args.calibration_authorization, args.calibration_signature,
         args.calibration_verifier_key, args.trusted_calibration_verifier_key_sha256,
         args.actor_authorization, args.actor_id, args.actor_role,
