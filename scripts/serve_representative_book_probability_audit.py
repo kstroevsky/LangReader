@@ -17,7 +17,7 @@ import time
 import webbrowser
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
-from functools import wraps
+from functools import partial, wraps
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +46,7 @@ from representative_book_probability_audit_contract import (
     human_reliability_summary,
     human_response_key,
     read_development_source_bundles,
+    resolved_human_labels,
     validate_certificate,
     validate_development_regeneration_selection,
     validate_calibration_evidence,
@@ -1643,7 +1644,23 @@ def state_transaction(state_dir: Path):
         os.close(fd)
 
 
-def serialized_state_change(function):
+def _terminal_path(state_dir: Path) -> Path:
+    return state_dir / "terminal-review-snapshot.json"
+
+
+def _terminal_exists(state_dir: Path) -> bool:
+    path = _terminal_path(state_dir)
+    return path.exists() or path.is_symlink()
+
+
+def _require_review_collection_open(state_dir: Path) -> None:
+    if _terminal_exists(state_dir):
+        raise ValueError("terminal review snapshot has closed collection")
+
+
+def serialized_state_change(function=None, *, allow_terminal=False):
+    if function is None:
+        return partial(serialized_state_change, allow_terminal=allow_terminal)
     parameters = list(inspect.signature(function).parameters)
     state_dir_position = parameters.index("state_dir")
 
@@ -1653,12 +1670,14 @@ def serialized_state_change(function):
         if state_dir is None:
             state_dir = args[state_dir_position]
         with state_transaction(state_dir):
+            if not allow_terminal:
+                _require_review_collection_open(state_dir)
             return function(*args, **kwargs)
 
     return wrapped
 
 
-@serialized_state_change
+@serialized_state_change(allow_terminal=True)
 def import_calibration_evidence(frame: dict, design: dict, state_dir: Path, evidence: dict) -> dict:
     if design["role"] == "development" and design["reviewBudget"]["status"] != "frozen":
         raise ValueError("development calibration import requires a frozen review budget")
@@ -1668,6 +1687,7 @@ def import_calibration_evidence(frame: dict, design: dict, state_dir: Path, evid
         if existing != evidence:
             raise ValueError("calibration evidence is immutable after import")
         return existing
+    _require_review_collection_open(state_dir)
     if any(read_jsonl(state_dir / name) for name in (
         "submissions.jsonl", "qualifications.jsonl", "adjudications.jsonl"
     )) or (state_dir / "first-pass-roster-seal.json").exists():
@@ -2238,6 +2258,7 @@ def _development_review_mutation(private_root: Path, token: str, operation: str,
             deadline = actor["expiresAtEpoch"]
             if now >= deadline:
                 raise ValueError("review authority expired")
+            _require_review_collection_open(state_dir)
             if guided_reviewer_registration(state_dir, reviewer_id, language) is None or not reviewer_is_qualified(
                 state_dir, reviewer_id, language, frame_sha256=frame["frameSHA256"],
                 audit_design_sha256=design["auditDesignSHA256"],
@@ -2593,11 +2614,18 @@ def _development_first_pass_closure(private_root: Path, token: str) -> dict:
             now = time.time()
             if now >= actor["expiresAtEpoch"]:
                 raise ValueError("operator authority expired")
+            if _terminal_exists(state_dir):
+                terminal = _read_terminal_snapshot(state_dir)
+                if _terminal_evidence_hashes(state_dir) != terminal["evidenceFileSHA256"]:
+                    raise ValueError("terminal review snapshot differs from recorded evidence")
+                now = terminal["cutoffEpochSeconds"]
             first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, now)
             existing = _guided_first_pass_closure_record(frame, design, state_dir, admission,
-                                                         first, journal, now=now, recover=True)
+                                                         first, journal, now=now,
+                                                         recover=not _terminal_exists(state_dir))
             if existing is not None:
                 return existing
+            _require_review_collection_open(state_dir)
             if _settle_first_pass_assignments(state_dir, design, now):
                 raise ValueError("first-pass roster has active assignments")
             first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, now)
@@ -2610,6 +2638,124 @@ def _development_first_pass_closure(private_root: Path, token: str) -> dict:
             immutable_private_json(state_dir / "first-pass-closure.json", receipt)
             immutable_private_json(state_dir / "first-pass-roster-seal.json", roster)
             return receipt
+
+
+_TERMINAL_EVIDENCE_FILES = (
+    "audit-design.json", "calibration-evidence.json", "first-pass-closure.json",
+    "first-pass-roster-seal.json", "first-pass-assignments.jsonl",
+    "second-review-assignments.jsonl", "adjudication-assignments.jsonl",
+    *_CALIBRATION_SOURCE_FILES,
+)
+
+
+def _terminal_evidence_hashes(state_dir: Path) -> dict:
+    hashes = {}
+    for name in _TERMINAL_EVIDENCE_FILES:
+        path = state_dir / name
+        if path.is_symlink() or (path.exists() and (
+            not path.is_file() or path.stat().st_nlink != 1
+            or stat.S_IMODE(path.stat().st_mode) != 0o600
+        )):
+            raise ValueError(f"unsafe terminal review evidence: {name}")
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+    return hashes
+
+
+def _read_terminal_snapshot(state_dir: Path) -> dict:
+    path = _terminal_path(state_dir)
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 \
+            or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("unsafe terminal review snapshot")
+    value = json.loads(path.read_bytes())
+    if not isinstance(value, dict) or value.get("artifactKind") != "developmentTerminalReviewSnapshot" \
+            or value.get("terminalSnapshotSHA256") != digest({
+                key: field for key, field in value.items() if key != "terminalSnapshotSHA256"
+            }):
+        raise ValueError("terminal review snapshot failed integrity validation")
+    return value
+
+
+def _terminal_snapshot_value(frame: dict, design: dict, state_dir: Path,
+                             admission: dict, closure: dict, cutoff: float) -> dict:
+    hashes = _terminal_evidence_hashes(state_dir)
+    if type(cutoff) not in (int, float) or not math.isfinite(cutoff) \
+            or cutoff < closure["cutoffEpochSeconds"]:
+        raise ValueError("invalid terminal review cutoff")
+    if any(_review_assignments(state_dir, phase)[1] for phase in ("first", "second", "adjudicator")):
+        raise ValueError("terminal review has active assignments")
+    log = _human_label_snapshot(frame, design, state_dir, closure["firstPassRosterSeal"], now=cutoff)
+    if log["timerSummary"]["activeReviewers"] or log["timerSummary"]["asOfEpochSeconds"] != cutoff:
+        raise ValueError("terminal review has active timers or evidence after its cutoff")
+    reliability = log["reliability"]
+    if not log["timerSummary"]["capReached"]:
+        if reliability["missingSecondReviewItemIDs"]:
+            raise ValueError("terminal review requires the remaining independent reviews below the cap")
+        if reliability["missingAdjudicationItemIDs"]:
+            raise ValueError("terminal review requires the remaining adjudications below the cap")
+    labels = resolved_human_labels(log, design)
+    if hashes != _terminal_evidence_hashes(state_dir):
+        raise ValueError("terminal review evidence changed during capture")
+    value = {
+        "schemaVersion": 1, "artifactKind": "developmentTerminalReviewSnapshot",
+        "campaignSHA256": admission["proposal"]["campaignSHA256"],
+        "admissionSHA256": admission["admissionSHA256"],
+        "producerBinding": admission["proposal"]["producerBinding"],
+        "operatorID": admission["proposal"]["operatorID"],
+        "frameSHA256": frame["frameSHA256"], "auditDesignSHA256": design["auditDesignSHA256"],
+        "firstPassClosureSHA256": closure["closureSHA256"],
+        "cutoffEpochSeconds": cutoff,
+        "reason": "personTimeCapReached" if log["timerSummary"]["capReached"] else "requiredReviewsCompleted",
+        "missingFirstReviewItemIDs": closure["unsubmittedItemIDs"],
+        "missingSecondReviewItemIDs": reliability["missingSecondReviewItemIDs"],
+        "missingAdjudicationItemIDs": reliability["missingAdjudicationItemIDs"],
+        "unknownItemIDs": [item for item, label in labels.items()
+                           if label is None or label["action"] == "cannotJudge"],
+        "evidenceFileSHA256": hashes, "humanLabelLog": log,
+    }
+    value["terminalSnapshotSHA256"] = digest(value)
+    return value
+
+
+def _development_terminal_snapshot(private_root: Path, token: str) -> dict:
+    """Commit one terminal review cutoff under signed operator and campaign custody."""
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        raise ValueError("terminal review requires the signed operator session")
+    with state_transaction(directory):
+        actor = _development_actor_session_locked(private_root, token)
+        if actor is None or actor["role"] != "operator" or actor["language"] is not None:
+            raise ValueError("terminal review requires the signed operator session")
+        admission = _current_development_probability_admission_locked(private_root)
+        if actor["actorID"] != admission["proposal"]["operatorID"]:
+            raise ValueError("terminal review requires the signed operator session")
+        _, frame, design, _ = _development_regeneration_inputs_locked(private_root)
+        state_dir = directory / "frozen-review-state"
+        with state_transaction(state_dir):
+            now = time.time()
+            if now >= actor["expiresAtEpoch"]:
+                raise ValueError("operator authority expired")
+            _terminal_evidence_hashes(state_dir)
+            existing = _read_terminal_snapshot(state_dir) if _terminal_exists(state_dir) else None
+            cutoff = existing["cutoffEpochSeconds"] if existing is not None else now
+            if type(cutoff) not in (int, float) or not math.isfinite(cutoff) or cutoff > now:
+                raise ValueError("invalid terminal review cutoff")
+            first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, cutoff)
+            closure = _guided_first_pass_closure_record(frame, design, state_dir, admission,
+                                                        first, journal, now=cutoff)
+            if closure is None:
+                raise ValueError("terminal review requires guarded first-pass closure")
+            if existing is None:
+                for phase in ("second", "adjudicator"):
+                    if _settle_review_assignments(state_dir, design, cutoff, phase):
+                        raise ValueError("terminal review has active assignments")
+                _guided_later_review_evidence(frame, design, state_dir, admission, closure, cutoff)
+            value = _terminal_snapshot_value(frame, design, state_dir, admission, closure, cutoff)
+            if existing is not None:
+                if value != existing:
+                    raise ValueError("terminal review snapshot differs from recorded evidence")
+                return existing
+            immutable_private_json(_terminal_path(state_dir), value)
+            return value
 
 
 def development_probability_readiness(private_root: Path, actor: dict) -> dict:
@@ -3986,8 +4132,18 @@ def seal_first_pass(design: dict, state_dir: Path) -> dict:
 
 
 def export_human_label_log_unlocked(frame: dict, design: dict, state_dir: Path) -> dict:
+    terminal = None
+    if _terminal_exists(state_dir):
+        terminal = _read_terminal_snapshot(state_dir)
+        if _terminal_evidence_hashes(state_dir) != terminal["evidenceFileSHA256"]:
+            raise ValueError("terminal review snapshot differs from recorded evidence")
     roster_path = state_dir / "first-pass-roster-seal.json"
     roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
+    if terminal is not None:
+        log = _human_label_snapshot(frame, design, state_dir, roster, now=terminal["cutoffEpochSeconds"])
+        if log != terminal["humanLabelLog"]:
+            raise ValueError("terminal human-label snapshot differs from recorded evidence")
+        return log
     return _human_label_snapshot(frame, design, state_dir, roster)
 
 
@@ -4018,10 +4174,15 @@ def _human_label_snapshot(frame: dict, design: dict, state_dir: Path, roster: di
     return value
 
 
-@serialized_state_change
+@serialized_state_change(allow_terminal=True)
 def export_human_label_log(frame: dict, design: dict, state_dir: Path, output: Path) -> dict:
     value = export_human_label_log_unlocked(frame, design, state_dir)
-    atomic_private_json(output, value)
+    if _terminal_exists(state_dir):
+        if output.resolve().is_relative_to(state_dir.resolve()):
+            raise ValueError("terminal export must be outside frozen review state")
+        immutable_private_json(output, value)
+    else:
+        atomic_private_json(output, value)
     return value
 
 

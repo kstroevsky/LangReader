@@ -218,8 +218,13 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     def close(token=operator):
         return server._development_first_pass_closure(root, token)
 
+    def terminal(token=operator):
+        return server._development_terminal_snapshot(root, token)
+
     for token in (probability_token, second, "x" * 43):
         expect_invalid(lambda: close(token), "signed operator session")
+        expect_invalid(lambda: terminal(token), "signed operator session")
+    expect_invalid(terminal, "requires guarded first-pass closure")
     expect_invalid(close, "queue can still accept")
     claim = mutate("claim", {})
     expect_invalid(close, "active assignments")
@@ -317,11 +322,13 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     def review(operation, body, token=selected_token):
         return server._development_second_review_mutation(root, token, operation, body)
 
+    expect_invalid(terminal, "remaining independent reviews")
     expect_invalid(lambda: review("claim", {}, probability_token), "second reviewer session")
     expect_invalid(lambda: review("claim", {}, "x" * 43), "second reviewer session")
     assert review("claim", {}, other_token)["item"] is None
     first_bytes = journal_path.read_bytes()
     independent = review("claim", {})
+    expect_invalid(terminal, "active assignments")
     assert independent["item"]["itemID"] == selected_id
     assert set(independent["item"]) == set(item)
     scope = {"assignmentID": independent["assignmentID"]}
@@ -379,10 +386,12 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(lambda: review("submit", {**selected_response, "reason": "Changed"}), "immutable")
     assert not server._review_assignments(state, "second")[1]
     assert review("claim", {})["item"] is None
+    expect_invalid(terminal, "remaining adjudications")
     second_bytes = second_journal.read_bytes()
     submission_bytes = (state / "submissions.jsonl").read_bytes()
     assert adjudicate("claim", {}, other_adjudicator)["item"] is None
     claim = adjudicate("claim", {})
+    expect_invalid(terminal, "active assignments")
     assert claim["item"]["itemID"] == selected_id
     assert set(claim["item"]) == set(item)
     assert claim["secondAnswer"] == {
@@ -440,6 +449,45 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     assert journal_path.read_bytes() == first_bytes
     assert closure_path.read_bytes() == original
     assert mutate("submit", answer) == {**accepted, "replayed": True}
+    snapshot = terminal()
+    terminal_path = state / "terminal-review-snapshot.json"
+    terminal_bytes = terminal_path.read_bytes()
+    assert snapshot["reason"] == "requiredReviewsCompleted"
+    assert snapshot["missingFirstReviewItemIDs"] == []
+    assert snapshot["missingSecondReviewItemIDs"] == []
+    assert snapshot["missingAdjudicationItemIDs"] == []
+    assert selected_id in snapshot["unknownItemIDs"]
+    assert snapshot["humanLabelLog"]["timerSummary"]["asOfEpochSeconds"] == snapshot["cutoffEpochSeconds"]
+    assert snapshot["humanLabelLog"]["timerSummary"]["activeReviewers"] == []
+    assert snapshot == terminal()
+    assert snapshot["humanLabelLog"] == server.export_human_label_log_unlocked(frame, design, state)
+    assert close() == receipt
+    export_path = state.parent / "terminal-human-log.json"
+    assert server.export_human_label_log(frame, design, state, export_path) == snapshot["humanLabelLog"]
+    assert server.export_human_label_log(frame, design, state, export_path) == snapshot["humanLabelLog"]
+    for target in (terminal_path, timer_path, state / "unused.json"):
+        expect_invalid(lambda: server.export_human_label_log(frame, design, state, target),
+                       "outside frozen review state")
+    alias = state.parent / "terminal-evidence-alias"
+    alias.symlink_to(terminal_path)
+    expect_invalid(lambda: server.export_human_label_log(frame, design, state, alias),
+                   "outside frozen review state")
+    alias.unlink()
+    for operation in ("claim", "renew", "pause", "submit"):
+        for fn, response in ((mutate, answer), (review, selected_response), (adjudicate, resolution)):
+            body = {} if operation == "claim" else response if operation == "submit" else {
+                "assignmentID": response["assignmentID"],
+            }
+            expect_invalid(lambda: fn(operation, body), "terminal review snapshot has closed collection")
+    expect_invalid(lambda: server.register_reviewer(state, "late-reviewer", ["en"], True), "closed collection")
+    assert terminal_path.read_bytes() == terminal_bytes
+    assert server._terminal_evidence_hashes(state) == snapshot["evidenceFileSHA256"]
+    timer_path.write_bytes(timer_path.read_bytes() + b"\n")
+    expect_invalid(terminal, "differs from recorded evidence")
+    expect_invalid(close, "differs from recorded evidence")
+    expect_invalid(lambda: server.export_human_label_log_unlocked(frame, design, state), "differs from recorded evidence")
+    timer_path.write_bytes(timer_path.read_bytes()[:-1])
+    assert terminal() == snapshot
     return probability_token
 
 
