@@ -2191,7 +2191,17 @@ def development_probability_actor_session(private_root: Path, token: str) -> dic
 
 def _development_first_pass_mutation(private_root: Path, token: str, operation: str,
                                      value: dict) -> dict:
-    """Admission-bound first-pass operations; internal until lifecycle verification is complete."""
+    return _development_review_mutation(private_root, token, operation, value, phase="first")
+
+
+def _development_second_review_mutation(private_root: Path, token: str, operation: str,
+                                         value: dict) -> dict:
+    return _development_review_mutation(private_root, token, operation, value, phase="second")
+
+
+def _development_review_mutation(private_root: Path, token: str, operation: str,
+                                 value: dict, *, phase: str) -> dict:
+    """Admission-bound blind review; internal until lifecycle verification is complete."""
     fields = {
         "claim": set(),
         "renew": {"assignmentID"},
@@ -2199,7 +2209,7 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
         "submit": {"assignmentID", "itemID", "action", "lemma", "pos", "reason"},
     }
     if operation not in fields or not isinstance(value, dict) or set(value) - fields[operation]:
-        raise ValueError("invalid guided first-pass request fields")
+        raise ValueError("invalid guided review request fields")
     if operation != "claim" and (not isinstance(value.get("assignmentID"), str)
                                   or not value["assignmentID"]):
         raise ValueError("guided first-pass operation requires an assignment ID")
@@ -2208,11 +2218,11 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
 
     directory = development_campaign_dir(private_root)
     if not directory.is_dir():
-        raise ValueError("first-pass work requires a signed first reviewer session")
+        raise ValueError(f"{phase}-pass work requires a signed {phase} reviewer session")
     with state_transaction(directory):
         grant = _development_probability_actor_grant_locked(private_root, token)
-        if grant is None or grant[0]["role"] != "first":
-            raise ValueError("first-pass work requires a signed first reviewer session")
+        if grant is None or grant[0]["role"] != phase:
+            raise ValueError(f"{phase}-pass work requires a signed {phase} reviewer session")
         actor, admission = grant
         root, frame, design, _ = _development_regeneration_inputs_locked(private_root)
         ranges = guided_context_ranges(root, frame)
@@ -2227,15 +2237,18 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
                 state_dir, reviewer_id, language, frame_sha256=frame["frameSHA256"],
                 audit_design_sha256=design["auditDesignSHA256"],
             ):
-                raise ValueError("first reviewer lacks the imported language qualification")
+                raise ValueError(f"{phase} reviewer lacks the imported language qualification")
             first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, now)
             closure = _guided_first_pass_closure_record(frame, design, state_dir, admission, first, journal, now=now)
-            if closure is not None and operation != "submit":
+            if phase == "first" and closure is not None and operation != "submit":
                 raise ValueError("first-pass roster is sealed")
+            if phase == "second" and closure is None:
+                raise ValueError("second review requires guarded first-pass closure")
             if operation == "claim":
-                result = claim_first_pass_item.__wrapped__(
-                    frame, design, state_dir, reviewer_id, epoch_seconds=now, resume=True,
-                    authority_deadline=deadline,
+                result = _claim_review_item_locked(
+                    frame, design, state_dir, reviewer_id, now,
+                    _settle_review_assignments(state_dir, design, now, phase),
+                    resume=True, authority_deadline=deadline, phase=phase,
                 )
                 if result["item"] is not None:
                     item = result["item"]
@@ -2246,42 +2259,63 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
                 return result
 
             assignment_id = value["assignmentID"]
-            claims, _ = _first_pass_assignments(state_dir)
+            claims, _ = _review_assignments(state_dir, phase)
             claim = claims.get(assignment_id)
             if claim is None or claim["reviewerID"] != reviewer_id \
                     or claim["frameSHA256"] != frame["frameSHA256"] \
                     or claim["auditDesignSHA256"] != design["auditDesignSHA256"] \
                     or blind_item(frame, claim["itemID"])["language"] != language \
                     or claim["itemID"] not in ranges:
-                raise ValueError("first-pass assignment does not belong to the signed scope")
+                raise ValueError(f"{phase}-pass assignment does not belong to the signed scope")
             if operation == "renew":
-                return renew_first_pass_assignment.__wrapped__(
-                    state_dir, design, reviewer_id, assignment_id, epoch_seconds=now,
-                    authority_deadline=deadline,
+                return _renew_review_assignment_locked(
+                    state_dir, design, reviewer_id, assignment_id, now,
+                    authority_deadline=deadline, phase=phase,
                 )
             if operation == "pause":
-                record_timer_event.__wrapped__(state_dir, design, reviewer_id, "pause",
-                                               epoch_seconds=now, assignment_id=assignment_id)
+                if phase == "first":
+                    record_timer_event.__wrapped__(state_dir, design, reviewer_id, "pause",
+                                                   epoch_seconds=now, assignment_id=assignment_id)
+                else:
+                    active = _settle_review_assignments(state_dir, design, now, phase)
+                    if assignment_id not in active:
+                        raise ValueError("second-pass assignment is stale or expired")
+                    _pause_reviewer_locked(state_dir, design, reviewer_id, now, "reviewerSessionChanged",
+                                           assignment_id=assignment_id)
+                    append_jsonl(_assignment_journal(state_dir, phase), {
+                        "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
+                        "reason": "reviewerSessionChanged", "recordedAtUTC": utc_now(),
+                    })
                 return {"paused": True}
             response = {key: field for key, field in value.items() if key != "assignmentID"}
-            response.update(reviewerID=reviewer_id, queue="probability", **{"pass": "first"})
+            response.update(reviewerID=reviewer_id, queue="probability", **{"pass": phase})
             # A submission closes its lease and timer. The next prompt requires a new claim.
-            return submit_first_pass_assignment.__wrapped__(
-                frame, design, state_dir, response, assignment_id, epoch_seconds=now,
+            return _submit_review_assignment_locked(
+                frame, design, state_dir, response, assignment_id, now, phase=phase,
             )
 
 
 def _guided_first_pass_evidence(frame: dict, design: dict, state_dir: Path,
                                 admission: dict, now: float) -> tuple[list[dict], list[dict]]:
-    """Validate signed scope and durable assignment provenance before any first-pass write."""
+    return _guided_assignment_evidence(frame, design, state_dir, admission, now,
+                                       "first", design["reviewOrder"])
+
+
+def _guided_assignment_evidence(frame: dict, design: dict, state_dir: Path,
+                                admission: dict, now: float, phase: str,
+                                item_ids: list[str], *, cutoff: float = 0.0) -> tuple[list[dict], list[dict]]:
+    """Validate signed scope and durable assignment provenance before any guided write."""
     allowed = {row["actorID"]: row["language"] for row in admission["verification"]["assignments"]
-               if row["role"] == "first"}
+               if row["role"] == phase}
     languages = {item: doc["language"] for item, (doc, _) in item_index(frame).items()
-                 if item in design["reviewOrder"]}
+                 if item in item_ids}
     entries = read_jsonl(state_dir / "submissions.jsonl")
-    first = [row for row in entries if row.get("queue") == "probability" and row.get("pass") == "first"]
-    ids = [row["itemID"] for row in first]
-    first_pass_roster_seal(design, ids)
+    phase_responses = [row for row in entries if row.get("queue") == "probability" and row.get("pass") == phase]
+    ids = [row["itemID"] for row in phase_responses]
+    if phase == "first":
+        first_pass_roster_seal(design, ids)
+    elif len(ids) != len(set(ids)):
+        raise ValueError("duplicate independent review response")
 
     def in_scope(row: dict) -> bool:
         return (row.get("reviewerID") in allowed and row.get("itemID") in languages
@@ -2289,34 +2323,41 @@ def _guided_first_pass_evidence(frame: dict, design: dict, state_dir: Path,
                 and row.get("frameSHA256") == frame["frameSHA256"]
                 and row.get("auditDesignSHA256") == design["auditDesignSHA256"])
 
-    if any(not in_scope(row) for row in first):
-        raise ValueError("first-pass response differs from signed scope")
-    responses = {row["itemID"]: row for row in first}
-    journal = read_jsonl(state_dir / "first-pass-assignments.jsonl")
+    if any(not in_scope(row) for row in phase_responses):
+        raise ValueError(f"{phase}-pass response differs from signed scope")
+    responses = {row["itemID"]: row for row in phase_responses}
+    path = _assignment_journal(state_dir, phase)
+    if path.is_symlink() or (path.exists() and (
+        not path.is_file() or path.stat().st_nlink != 1 or stat.S_IMODE(path.stat().st_mode) != 0o600
+    )):
+        raise ValueError(f"unsafe guided {phase}-pass assignment journal")
+    journal = read_jsonl(path)
     claims, active, completed = {}, {}, set()
-    last_epoch = 0.0
+    last_epoch = cutoff
     for event in journal:
         assignment_id, action, epoch = event["assignmentID"], event["action"], event["epochSeconds"]
         if not isinstance(assignment_id, str) or not assignment_id or type(epoch) not in (int, float) \
                 or not math.isfinite(epoch) or not last_epoch <= epoch <= now:
-            raise ValueError("invalid guided first-pass assignment journal")
+            raise ValueError(f"invalid guided {phase}-pass assignment journal")
         last_epoch = epoch
         if action == "claim":
             if assignment_id in claims or not in_scope(event) or "predecessorAssignmentID" in event \
                     or event["itemID"] in completed or any(
                         claim["itemID"] == event["itemID"] or claim["reviewerID"] == event["reviewerID"]
                         for claim in active.values()):
-                raise ValueError("first-pass assignment differs from signed scope or exclusive roster")
+                raise ValueError(f"{phase}-pass assignment differs from signed scope or exclusive roster")
             claims[assignment_id] = event
             active[assignment_id] = dict(event)
         elif assignment_id not in active or action not in {"renew", "release", "complete"}:
-            raise ValueError("invalid guided first-pass assignment transition")
+            raise ValueError(f"invalid guided {phase}-pass assignment transition")
+        if action == "renew" and epoch >= active[assignment_id]["expiresEpochSeconds"]:
+            raise ValueError(f"expired guided {phase}-pass assignment renewal")
         if action in {"claim", "renew"}:
             expires = event["expiresEpochSeconds"]
             if type(expires) not in (int, float) or not math.isfinite(expires) \
                     or not epoch < expires <= epoch + FIRST_PASS_LEASE_SECONDS \
                     or expires > claims[assignment_id]["epochSeconds"] + design["sessionLimitSeconds"]:
-                raise ValueError("invalid guided first-pass assignment expiry")
+                raise ValueError(f"invalid guided {phase}-pass assignment expiry")
             active[assignment_id]["expiresEpochSeconds"] = expires
         elif action in {"release", "complete"}:
             claim = active.pop(assignment_id)
@@ -2324,14 +2365,14 @@ def _guided_first_pass_evidence(frame: dict, design: dict, state_dir: Path,
                 response = responses.get(claim["itemID"])
                 if response is None or response["reviewerID"] != claim["reviewerID"] \
                         or event.get("submissionSHA256") != digest(response):
-                    raise ValueError("first-pass assignment completion does not bind its response")
+                    raise ValueError(f"{phase}-pass assignment completion does not bind its response")
                 completed.add(claim["itemID"])
     recoverable = {claim["itemID"] for claim in active.values()
                    if claim["itemID"] in responses
                    and responses[claim["itemID"]]["reviewerID"] == claim["reviewerID"]}
     if set(responses) != completed | recoverable:
-        raise ValueError("first-pass response lacks a durable assignment")
-    return first, journal
+        raise ValueError(f"{phase}-pass response lacks a durable assignment")
+    return phase_responses, journal
 
 
 def _first_pass_stop_reason(design: dict, count: int, timer: dict) -> str:
@@ -2382,7 +2423,8 @@ def _guided_first_pass_closure_record(frame: dict, design: dict, state_dir: Path
     if not path.exists() and not path.is_symlink():
         if roster_path.exists() or roster_path.is_symlink():
             raise ValueError("first-pass roster lacks guarded closure evidence")
-        if read_jsonl(state_dir / "submissions.jsonl") != first or read_jsonl(state_dir / "adjudications.jsonl"):
+        if read_jsonl(state_dir / "submissions.jsonl") != first or read_jsonl(state_dir / "adjudications.jsonl") \
+                or any(_assignment_journal(state_dir, phase).exists() for phase in ("second", "adjudicator")):
             raise ValueError("unexpected evidence before first-pass closure")
         snapshot = _human_label_snapshot(frame, design, state_dir,
                                          first_pass_roster_seal(design, [row["itemID"] for row in first]),
@@ -2420,7 +2462,76 @@ def _guided_first_pass_closure_record(frame: dict, design: dict, state_dir: Path
             or stat.S_IMODE(roster_path.stat().st_mode) != 0o600 \
             or json.loads(roster_path.read_text(encoding="utf-8")) != roster:
         raise ValueError("first-pass roster differs from guarded closure")
+    _guided_second_review_evidence(frame, design, state_dir, admission, receipt, now)
     return receipt
+
+
+def _guided_second_review_evidence(frame: dict, design: dict, state_dir: Path,
+                                   admission: dict, closure: dict, now: float) -> None:
+    roster = closure["firstPassRosterSeal"]["secondReviewItemIDs"]
+    responses, journal = _guided_assignment_evidence(
+        frame, design, state_dir, admission, now, "second", roster,
+        cutoff=closure["cutoffEpochSeconds"],
+    )
+    entries = read_jsonl(state_dir / "submissions.jsonl")
+    if any(row.get("queue") != "probability" for row in entries) \
+            or read_jsonl(state_dir / "adjudications.jsonl") \
+            or _assignment_journal(state_dir, "adjudicator").exists():
+        raise ValueError("unexpected evidence during independent review")
+    _validate_later_review_timers(state_dir, design, closure, now, journal, "second", responses)
+
+
+def _validate_later_review_timers(state_dir: Path, design: dict, closure: dict, now: float,
+                                  journal: list[dict], phase: str, responses: list[dict]) -> None:
+    events = read_jsonl(state_dir / "timer-events.jsonl")[closure["timerEventCount"]:]
+    claims, active = _review_assignments(state_dir, phase)
+    starts, pauses = set(), {}
+    bounds = dict(claims)
+    closed, renewed = {}, {}
+    for event in journal:
+        if event["action"] == "renew":
+            renewed[event["assignmentID"]] = event["epochSeconds"]
+            bounds[event["assignmentID"]] = {**bounds[event["assignmentID"]],
+                                              "expiresEpochSeconds": event["expiresEpochSeconds"]}
+        elif event["action"] in {"complete", "release"}:
+            closed[event["assignmentID"]] = event["epochSeconds"]
+    for event in events:
+        assignment_id = event.get("assignmentID")
+        claim = bounds.get(assignment_id)
+        epoch = event["epochSeconds"]
+        if claim is None or event["reviewerID"] != claim["reviewerID"] \
+                or type(epoch) not in (int, float) or not math.isfinite(epoch) \
+                or not claim["epochSeconds"] <= epoch <= min(
+                    now, claim["expiresEpochSeconds"], closed.get(assignment_id, now)
+                ):
+            raise ValueError("independent-review timer lacks a valid assigned interval")
+        if event["action"] == "start" and assignment_id not in starts and epoch == claim["epochSeconds"]:
+            starts.add(assignment_id)
+        elif event["action"] == "pause" and assignment_id in starts and assignment_id not in pauses \
+                and epoch >= renewed.get(assignment_id, claim["epochSeconds"]):
+            pauses[assignment_id] = epoch
+        else:
+            raise ValueError("invalid independent-review timer transition")
+    by_item = {row["itemID"]: row for row in responses}
+    completions = {event["assignmentID"] for event in journal if event["action"] == "complete"}
+    accepted_assignments = completions | {key for key, claim in active.items() if claim["itemID"] in by_item}
+    if not accepted_assignments <= starts:
+        raise ValueError("independent-review response lacks an assignment timer")
+    # The response preserves UTC at microsecond precision. Match it to the
+    # assignment interval and its exact stop, allowing only timestamp rounding.
+    for key in accepted_assignments:
+        claim = bounds[key]
+        accepted_at = _review_acceptance_epoch(by_item[claim["itemID"]])
+        if not renewed.get(key, claim["epochSeconds"]) - 1e-6 <= accepted_at <= min(
+            now, claim["expiresEpochSeconds"], closed.get(key, now)
+        ) + 1e-6 or (key in pauses and abs(pauses[key] - accepted_at) > 1e-6):
+            raise ValueError("independent-review acceptance time differs from assignment timer")
+    all_events = read_jsonl(state_dir / "timer-events.jsonl")
+    if (starts & closed.keys()) - pauses.keys():
+        raise ValueError("closed independent-review timer lacks a durable stop")
+    timer = review_timer_summary(all_events, design, now=now)
+    if not set(timer["activeReviewers"]) <= {claim["reviewerID"] for claim in active.values()}:
+        raise ValueError("independent-review timer lacks an active assignment")
 
 
 def _development_first_pass_closure(private_root: Path, token: str) -> dict:
@@ -2922,11 +3033,21 @@ def review_timer_summary(events: list[dict], design: dict, *, now: float | None 
 FIRST_PASS_LEASE_SECONDS = 60
 
 
+def _assignment_journal(state_dir: Path, phase: str) -> Path:
+    return state_dir / {"first": "first-pass-assignments.jsonl",
+                        "second": "second-review-assignments.jsonl",
+                        "adjudicator": "adjudication-assignments.jsonl"}[phase]
+
+
 def _first_pass_assignments(state_dir: Path) -> tuple[dict[str, dict], dict[str, dict]]:
+    return _review_assignments(state_dir, "first")
+
+
+def _review_assignments(state_dir: Path, phase: str) -> tuple[dict[str, dict], dict[str, dict]]:
     """Replay durable assignment events. Return all claims and currently open claims."""
     claims: dict[str, dict] = {}
     open_claims: dict[str, dict] = {}
-    for event in read_jsonl(state_dir / "first-pass-assignments.jsonl"):
+    for event in read_jsonl(_assignment_journal(state_dir, phase)):
         assignment_id = event["assignmentID"]
         if event["action"] == "claim":
             claims[assignment_id] = event
@@ -2939,25 +3060,50 @@ def _first_pass_assignments(state_dir: Path) -> tuple[dict[str, dict], dict[str,
 
 
 def _pause_reviewer_locked(state_dir: Path, design: dict, reviewer_id: str, now: float,
-                           reason: str) -> None:
+                           reason: str, *, assignment_id: str | None = None) -> None:
     # Expiry may be discovered after other reviewers have recorded later events.
     # Evaluate the session at the actual cutoff before inserting its late pause.
-    events = [event for event in read_jsonl(state_dir / "timer-events.jsonl")
-              if event["epochSeconds"] <= now]
-    if reviewer_id in review_timer_summary(events, design, now=now)["activeReviewers"]:
+    events = read_jsonl(state_dir / "timer-events.jsonl")
+    # Persist assignment stops even if an apparent aggregate cap has already
+    # stopped replay. A subsequently recovered earlier stop can lower that total.
+    if assignment_id is not None:
+        assigned = [event for event in events if event.get("assignmentID") == assignment_id]
+        active = any(event["action"] == "start" for event in assigned) and not any(
+            event["action"] == "pause" for event in assigned)
+    else:
+        active = reviewer_id in timer_summary(
+            [event for event in events if event["epochSeconds"] <= now], now=now,
+            session_limit_seconds=design.get("sessionLimitSeconds"),
+        )["activeReviewers"]
+    if active:
         append_jsonl(state_dir / "timer-events.jsonl", {
             "reviewerID": reviewer_id, "action": "pause", "epochSeconds": now,
             "recordedAtUTC": utc_now(), "reason": reason,
+            **({"assignmentID": assignment_id} if assignment_id is not None else {}),
         })
 
 
+def _review_acceptance_epoch(submission: dict) -> float:
+    try:
+        accepted = datetime.fromisoformat(submission["submittedAtUTC"])
+        if accepted.tzinfo is None:
+            raise ValueError("missing timezone")
+        return accepted.timestamp()
+    except (KeyError, TypeError, ValueError, OverflowError, OSError) as error:
+        raise ValueError("invalid independent-review acceptance time") from error
+
+
 def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) -> dict[str, dict]:
+    return _settle_review_assignments(state_dir, design, now, "first")
+
+
+def _settle_review_assignments(state_dir: Path, design: dict, now: float, phase: str) -> dict[str, dict]:
     """Close abandoned leases at their cutoff, including their active timer intervals."""
-    _, open_claims = _first_pass_assignments(state_dir)
+    _, open_claims = _review_assignments(state_dir, phase)
     accepted = {
         (row["reviewerID"], row["itemID"], row["frameSHA256"], row["auditDesignSHA256"]): row
         for row in read_jsonl(state_dir / "submissions.jsonl")
-        if row.get("queue") == "probability" and row.get("pass") == "first"
+        if row.get("queue") == "probability" and row.get("pass") == phase
     }
     # Resolve elapsed lease cutoffs before using the aggregate timer to
     # decide whether any still-live assignment has reached the cap.
@@ -2970,9 +3116,14 @@ def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) ->
             # keeps the same session; otherwise settle the abandoned timer.
             if not any(other_id != assignment_id and other.get("predecessorAssignmentID") == assignment_id
                        for other_id, other in open_claims.items()):
+                cutoff = min(now, claim["expiresEpochSeconds"])
+                if phase != "first":
+                    accepted_at = _review_acceptance_epoch(submission)
+                    cutoff = max(claim["epochSeconds"], min(cutoff, accepted_at))
                 _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
-                                       min(now, claim["expiresEpochSeconds"]), "assignmentCompletionRecovered")
-            append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+                                       cutoff, "assignmentCompletionRecovered",
+                                       assignment_id=assignment_id if phase != "first" else None)
+            append_jsonl(_assignment_journal(state_dir, phase), {
                 "assignmentID": assignment_id, "action": "complete", "epochSeconds": now,
                 "submissionSHA256": digest(submission), "recordedAtUTC": utc_now(),
                 "reason": "acceptedSubmissionReconciled",
@@ -2982,8 +3133,9 @@ def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) ->
         if claim["expiresEpochSeconds"] > now:
             continue
         _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
-                               claim["expiresEpochSeconds"], "assignmentLeaseExpired")
-        append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+                               claim["expiresEpochSeconds"], "assignmentLeaseExpired",
+                               assignment_id=assignment_id if phase != "first" else None)
+        append_jsonl(_assignment_journal(state_dir, phase), {
             "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
             "reason": "expired", "recordedAtUTC": utc_now(),
         })
@@ -2992,7 +3144,10 @@ def _settle_first_pass_assignments(state_dir: Path, design: dict, now: float) ->
     for assignment_id, claim in list(open_claims.items()):
         if claim["reviewerID"] in timer["activeReviewers"] and not timer["capReached"]:
             continue
-        append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+        if phase != "first":
+            _pause_reviewer_locked(state_dir, design, claim["reviewerID"], now, "sessionStopped",
+                                   assignment_id=assignment_id)
+        append_jsonl(_assignment_journal(state_dir, phase), {
             "assignmentID": assignment_id, "action": "release", "epochSeconds": now,
             "reason": "sessionStopped", "recordedAtUTC": utc_now(),
         })
@@ -3155,7 +3310,7 @@ def next_item(frame: dict, design: dict, state_dir: Path, reviewer_id: str,
         raise ValueError("queue must be diagnostic or probability")
     index = item_index(frame)
     for item_id in candidates:
-        if queue == "probability" and review_pass == "first" and any(
+        if queue == "probability" and any(
             claim["itemID"] == item_id for claim in reserved_first or []
         ):
             continue
@@ -3259,9 +3414,9 @@ def validate_submission(frame: dict, design: dict, state_dir: Path, value: dict,
     ):
         raise ValueError("probability review requires a recorded passed calibration for this language")
     if assigned_item_id is not None:
-        if queue != "probability" or review_pass != "first" or item_id != assigned_item_id \
-                or (state_dir / "first-pass-roster-seal.json").exists():
-            raise ValueError("submission is stale or outside its assigned first-pass item")
+        if queue != "probability" or item_id != assigned_item_id \
+                or (review_pass == "first" and (state_dir / "first-pass-roster-seal.json").exists()):
+            raise ValueError("submission is stale or outside its assigned review item")
     else:
         expected, _ = next_item(
             frame, design, state_dir, reviewer_id, queue=queue, review_pass=review_pass,
@@ -3335,14 +3490,14 @@ def claim_first_pass_item(frame: dict, design: dict, state_dir: Path, reviewer_i
     """Exclusively assign one first-pass item within the frozen budget."""
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
     active = _settle_first_pass_assignments(state_dir, design, now)
-    return _claim_first_pass_item_locked(frame, design, state_dir, reviewer_id, now, active,
+    return _claim_review_item_locked(frame, design, state_dir, reviewer_id, now, active,
                                          resume=resume, authority_deadline=authority_deadline)
 
 
-def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
+def _claim_review_item_locked(frame: dict, design: dict, state_dir: Path,
                                  reviewer_id: str, now: float, active: dict[str, dict],
                                  *, predecessor_id: str | None = None, resume: bool = False,
-                                 authority_deadline: float | None = None) -> dict:
+                                 authority_deadline: float | None = None, phase: str = "first") -> dict:
     if authority_deadline is not None and now >= authority_deadline:
         raise ValueError("review authority expired")
     timer_events = read_jsonl(state_dir / "timer-events.jsonl")
@@ -3359,24 +3514,24 @@ def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
         expires = claim["expiresEpochSeconds"]
         if authority_deadline is not None and authority_deadline < expires:
             expires = authority_deadline
-            append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+            append_jsonl(_assignment_journal(state_dir, phase), {
                 "action": "renew", "assignmentID": claim["assignmentID"], "epochSeconds": now,
                 "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
             })
         return {
             "item": blind_item(frame, claim["itemID"]), "assignmentID": claim["assignmentID"],
-            "expiresEpochSeconds": expires, "statusMessage": "Assigned first-pass item resumed.",
+            "expiresEpochSeconds": expires, "statusMessage": "Assigned first-pass item resumed." if phase == "first" else "Assigned independent item resumed.",
             "allowedPOS": sorted(VALID_POS),
-            "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first"),
+            "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass=phase),
         }
     item, message = next_item(
-        frame, design, state_dir, reviewer_id, queue="probability", review_pass="first",
+        frame, design, state_dir, reviewer_id, queue="probability", review_pass=phase,
         reserved_first=list(active.values()), now=now,
     )
     if item is None:
         _pause_reviewer_locked(state_dir, design, reviewer_id, now, "noEligibleAssignment")
         return {"item": None, "assignmentID": None, "statusMessage": message,
-                "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first")}
+                "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass=phase)}
     session_start = now if starting else max(
         event["epochSeconds"] for event in timer_events
         if event["reviewerID"] == reviewer_id and event["action"] == "start"
@@ -3392,18 +3547,19 @@ def _claim_first_pass_item_locked(frame: dict, design: dict, state_dir: Path,
     }
     if predecessor_id is not None:
         claim["predecessorAssignmentID"] = predecessor_id
-    append_jsonl(state_dir / "first-pass-assignments.jsonl", claim)
+    append_jsonl(_assignment_journal(state_dir, phase), claim)
     # Persist the lease before opening a new timer. If the process stops
     # between these writes, settlement releases the unstarted assignment.
     if starting:
         append_jsonl(state_dir / "timer-events.jsonl", {
             "reviewerID": reviewer_id, "action": "start", "epochSeconds": now, "recordedAtUTC": utc_now(),
+            **({"assignmentID": claim["assignmentID"]} if phase != "first" else {}),
         })
     return {
         "item": item, "assignmentID": claim["assignmentID"],
         "expiresEpochSeconds": expires, "statusMessage": message,
         "allowedPOS": sorted(VALID_POS),
-        "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass="first"),
+        "progress": review_progress(frame, design, state_dir, reviewer_id, queue="probability", review_pass=phase),
     }
 
 
@@ -3412,13 +3568,20 @@ def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
                                 assignment_id: str, *, epoch_seconds: float | None = None,
                                 authority_deadline: float | None = None) -> dict:
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
+    return _renew_review_assignment_locked(state_dir, design, reviewer_id, assignment_id, now,
+                                           authority_deadline=authority_deadline, phase="first")
+
+
+def _renew_review_assignment_locked(state_dir: Path, design: dict, reviewer_id: str,
+                                    assignment_id: str, now: float, *,
+                                    authority_deadline: float | None, phase: str) -> dict:
     if authority_deadline is not None and now >= authority_deadline:
         raise ValueError("review authority expired")
-    active = _settle_first_pass_assignments(state_dir, design, now)
+    active = _settle_review_assignments(state_dir, design, now, phase)
     claim = active.get(assignment_id)
     if claim is None or claim["reviewerID"] != reviewer_id or \
             claim["auditDesignSHA256"] != design["auditDesignSHA256"]:
-        raise ValueError("first-pass assignment is stale or expired")
+        raise ValueError(f"{phase}-pass assignment is stale or expired")
     events = read_jsonl(state_dir / "timer-events.jsonl")
     session_start = max(event["epochSeconds"] for event in events
                         if event["reviewerID"] == reviewer_id and event["action"] == "start")
@@ -3428,7 +3591,7 @@ def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
     else:
         expires = max(expires, claim["expiresEpochSeconds"])
     if expires != claim["expiresEpochSeconds"]:
-        append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+        append_jsonl(_assignment_journal(state_dir, phase), {
             "action": "renew", "assignmentID": assignment_id, "epochSeconds": now,
             "expiresEpochSeconds": expires, "recordedAtUTC": utc_now(),
         })
@@ -3439,50 +3602,62 @@ def renew_first_pass_assignment(state_dir: Path, design: dict, reviewer_id: str,
 def submit_first_pass_assignment(frame: dict, design: dict, state_dir: Path, value: dict,
                                  assignment_id: str, *, epoch_seconds: float | None = None,
                                  advance: bool = False) -> dict:
-    """Accept only the holder of a live assignment, retaining exact retry acknowledgments."""
     now = time.time() if epoch_seconds is None else float(epoch_seconds)
-    active = _settle_first_pass_assignments(state_dir, design, now)
-    claims, _ = _first_pass_assignments(state_dir)
+    return _submit_review_assignment_locked(frame, design, state_dir, value, assignment_id, now,
+                                            advance=advance, phase="first")
+
+
+def _submit_review_assignment_locked(frame: dict, design: dict, state_dir: Path, value: dict,
+                                     assignment_id: str, now: float, *,
+                                     advance: bool = False, phase: str) -> dict:
+    """Accept only the holder of a live assignment, retaining exact retry acknowledgments."""
+    active = _settle_review_assignments(state_dir, design, now, phase)
+    claims, _ = _review_assignments(state_dir, phase)
     claim = claims.get(assignment_id)
     if claim is None or claim["frameSHA256"] != frame["frameSHA256"] or \
             claim["auditDesignSHA256"] != design["auditDesignSHA256"] or \
             claim["reviewerID"] != value.get("reviewerID") or claim["itemID"] != value.get("itemID") or \
-            value.get("queue") != "probability" or value.get("pass") != "first":
-        raise ValueError("first-pass submission has no matching assignment")
+            value.get("queue") != "probability" or value.get("pass") != phase:
+        raise ValueError(f"{phase}-pass submission has no matching assignment")
     prior = next((row for row in read_jsonl(state_dir / "submissions.jsonl")
-                  if row.get("queue") == "probability" and row.get("pass") == "first"
+                  if row.get("queue") == "probability" and row.get("pass") == phase
                   and row["reviewerID"] == claim["reviewerID"] and row["itemID"] == claim["itemID"]
                   and row["frameSHA256"] == frame["frameSHA256"]
                   and row["auditDesignSHA256"] == design["auditDesignSHA256"]), None)
     if prior is not None:
         if not any(event["action"] == "complete" and event["assignmentID"] == assignment_id
                    and event.get("submissionSHA256") == digest(prior)
-                   for event in read_jsonl(state_dir / "first-pass-assignments.jsonl")):
-            raise ValueError("first-pass assignment is stale or expired")
+                   for event in read_jsonl(_assignment_journal(state_dir, phase))):
+            raise ValueError(f"{phase}-pass assignment is stale or expired")
         if not _same_response(prior, value):
             raise ValueError("review submission is immutable and already exists")
         acknowledgment = {"accepted": True, "submissionSHA256": digest(prior), "replayed": True}
         if advance and any(row.get("predecessorAssignmentID") == assignment_id for row in active.values()):
-            acknowledgment["next"] = _claim_first_pass_item_locked(
+            acknowledgment["next"] = _claim_review_item_locked(
                 frame, design, state_dir, claim["reviewerID"], now, active,
             )
         return acknowledgment
     if assignment_id not in active:
-        raise ValueError("first-pass assignment is stale or expired")
+        raise ValueError(f"{phase}-pass assignment is stale or expired")
     result = validate_submission(frame, design, state_dir, value,
                                  assigned_item_id=claim["itemID"], now=now)
+    if phase != "first":
+        # Preserve the acceptance instant with the response so interrupting
+        # publication of its pause cannot charge the recovery delay.
+        result["submittedAtUTC"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
     append_jsonl(state_dir / "submissions.jsonl", result)
     acknowledgment = {"accepted": True, "submissionSHA256": digest(result), "replayed": False}
     # Keep the old lease recoverable until its successor or a timer pause
     # has been persisted. This bounds time even after a mid-handoff crash.
     if advance:
         active.pop(assignment_id)
-        acknowledgment["next"] = _claim_first_pass_item_locked(
+        acknowledgment["next"] = _claim_review_item_locked(
             frame, design, state_dir, claim["reviewerID"], now, active, predecessor_id=assignment_id,
         )
     else:
-        _pause_reviewer_locked(state_dir, design, claim["reviewerID"], now, "firstPassSubmitted")
-    append_jsonl(state_dir / "first-pass-assignments.jsonl", {
+        _pause_reviewer_locked(state_dir, design, claim["reviewerID"], now, "firstPassSubmitted" if phase == "first" else "reviewSubmitted",
+                               assignment_id=assignment_id if phase != "first" else None)
+    append_jsonl(_assignment_journal(state_dir, phase), {
         "action": "complete", "assignmentID": assignment_id, "epochSeconds": now,
         "submissionSHA256": digest(result), "recordedAtUTC": utc_now(),
     })

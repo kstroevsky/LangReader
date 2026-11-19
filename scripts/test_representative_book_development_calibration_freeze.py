@@ -16,7 +16,7 @@ import serve_representative_book_probability_audit as server
 import build_representative_book_reference as reference_builder
 from analyze_representative_book_probability_audit import precision_preflight
 from build_representative_book_development_audit_inventory import build_inventory
-from test_representative_book_probability_audit import make_reference
+from test_representative_book_probability_audit import make_frame, make_reference
 from test_representative_book_development_calibration_preparation import expect_invalid
 import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 from freeze_representative_book_experiment import build_probability_audit_preoutput_certificate
@@ -202,6 +202,8 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     second = server.issue_development_probability_actor_session(root, "synthetic-en-second", "second", "en")
     german = server.issue_development_probability_actor_session(root, "synthetic-German-reviewer", "first", "de")
     expect_invalid(lambda: mutate("claim", {}, second), "first reviewer session")
+    expect_invalid(lambda: server._development_second_review_mutation(root, second, "claim", {}),
+                   "requires guarded first-pass closure")
     expect_invalid(lambda: mutate("claim", {}, "x" * 43), "first reviewer session")
     expect_invalid(lambda: mutate("claim", {"reviewerID": "another"}), "request fields")
     original_costs = costs.read_bytes()
@@ -296,6 +298,73 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(close, "closure differs from recorded evidence")
     closure_path.write_bytes(original)
     assert close() == receipt
+
+    selected_id = expected["secondReviewItemIDs"][0]
+    selected_language = server.item_index(frame)[selected_id][0]["language"]
+    selected_reviewer = f"synthetic-{selected_language}-second"
+    selected_token = server.issue_development_probability_actor_session(root, selected_reviewer,
+                                                                        "second", selected_language)
+    other_language = "de" if selected_language == "en" else "en"
+    other_token = server.issue_development_probability_actor_session(
+        root, f"synthetic-{other_language}-second", "second", other_language,
+    )
+
+    def review(operation, body, token=selected_token):
+        return server._development_second_review_mutation(root, token, operation, body)
+
+    expect_invalid(lambda: review("claim", {}, probability_token), "second reviewer session")
+    expect_invalid(lambda: review("claim", {}, "x" * 43), "second reviewer session")
+    assert review("claim", {}, other_token)["item"] is None
+    first_bytes = journal_path.read_bytes()
+    independent = review("claim", {})
+    assert independent["item"]["itemID"] == selected_id
+    assert set(independent["item"]) == set(item)
+    scope = {"assignmentID": independent["assignmentID"]}
+    assert review("claim", {})["assignmentID"] == independent["assignmentID"]
+    expect_invalid(lambda: review("renew", scope, other_token), "signed scope")
+    assert review("renew", scope)["assignmentID"] == independent["assignmentID"]
+    assert review("pause", scope) == {"paused": True}
+    expect_invalid(lambda: review("renew", scope), "stale or expired")
+    independent = review("claim", {})
+    assert independent["assignmentID"] != scope["assignmentID"]
+    selected_response = {"assignmentID": independent["assignmentID"], "itemID": selected_id,
+                         "action": "invalid", "reason": "Synthetic disagreement"}
+    expect_invalid(lambda: review("submit", {**selected_response, **scope}), "stale or expired")
+    expect_invalid(lambda: review("submit", {**selected_response, "itemID": (
+        other["item"]["itemID"] if selected_id == item["itemID"] else item["itemID"]
+    )}), "no matching assignment")
+    second_journal = state / "second-review-assignments.jsonl"
+    saved_journal = second_journal.read_bytes()
+    rows = server.read_jsonl(second_journal)
+    rows[0]["reviewerID"] = "synthetic-English-reviewer"
+    second_journal.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    expect_invalid(lambda: review("submit", selected_response), "signed scope")
+    second_journal.write_bytes(saved_journal)
+
+    append = server.append_jsonl
+
+    def interrupt_completion(path, value):
+        if path == second_journal and value["action"] == "complete":
+            raise OSError("synthetic independent-review completion interruption")
+        append(path, value)
+
+    with patch.object(server, "append_jsonl", side_effect=interrupt_completion):
+        try:
+            review("submit", selected_response)
+        except OSError as error:
+            assert "synthetic independent-review completion interruption" in str(error)
+        else:
+            raise AssertionError("expected independent-review interruption")
+    second_accepted = review("submit", selected_response)
+    assert second_accepted["accepted"] and second_accepted["replayed"]
+    assert review("submit", {**selected_response, "reason": " Synthetic disagreement "}) == second_accepted
+    expect_invalid(lambda: review("submit", {**selected_response, "reason": "Changed"}), "immutable")
+    assert not server._review_assignments(state, "second")[1]
+    assert review("claim", {})["item"] is None
+    assert close() == receipt
+    assert journal_path.read_bytes() == first_bytes
+    assert closure_path.read_bytes() == original
+    assert mutate("submit", answer) == {**accepted, "replayed": True}
     return probability_token
 
 
@@ -712,6 +781,98 @@ def test_first_pass_stop_boundaries() -> None:
         events, design, now=now + 241)) == "personTimeCapReached"
 
 
+def test_independent_review_timer_custody() -> None:
+    frame = make_frame()
+    items = {language: next(item["itemID"] for doc in frame["documents"]
+                           if doc["language"] == language for item in doc["occurrences"])
+             for language in ("en", "de")}
+    design = {"auditDesignSHA256": "synthetic-design", "sessionLimitSeconds": 600,
+              "timeLimitPersonSeconds": 100}
+    admission = {"verification": {"assignments": [
+        {"actorID": language, "role": "second", "language": language} for language in items
+    ]}}
+    closure = {"timerEventCount": 0}
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        journal_path = server._assignment_journal(state, "second")
+        timer_path = state / "timer-events.jsonl"
+        for language, item_id in items.items():
+            server.append_jsonl(journal_path, {
+                "assignmentID": language, "action": "claim", "reviewerID": language,
+                "itemID": item_id, "frameSHA256": frame["frameSHA256"],
+                "auditDesignSHA256": design["auditDesignSHA256"], "epochSeconds": 1000,
+                "expiresEpochSeconds": 1060,
+            })
+            server.append_jsonl(timer_path, {"assignmentID": language, "reviewerID": language,
+                                            "action": "start", "epochSeconds": 1000})
+        response = {"reviewerID": "en", "itemID": items["en"], "queue": "probability",
+                    "pass": "second", "frameSHA256": frame["frameSHA256"],
+                    "auditDesignSHA256": design["auditDesignSHA256"],
+                    "submittedAtUTC": "1970-01-01T00:16:50+00:00"}
+        server.append_jsonl(state / "submissions.jsonl", response)
+
+        def validate(now):
+            responses, journal = server._guided_assignment_evidence(
+                frame, design, state, admission, now, "second", list(items.values()), cutoff=999,
+            )
+            server._validate_later_review_timers(state, design, closure, now, journal, "second", responses)
+
+        validate(1100)
+        assert server.review_timer_summary(server.read_jsonl(timer_path), design, now=1100)["capReached"]
+        # The English response was durable after 10 seconds. The other lease
+        # expired after 60 seconds. Recovery must charge neither idle delay.
+        assert not server._settle_review_assignments(state, design, 1100, "second")
+        validate(1100)
+        events = server.read_jsonl(timer_path)
+        timer = server.review_timer_summary(events, design, now=1100)
+        assert timer["byReviewer"] == {"en": 10, "de": 60}
+        assert timer["personSeconds"] == 70 and not timer["capReached"]
+        original = timer_path.read_bytes()
+
+        def replace_events(rows):
+            timer_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+        replace_events([row for row in events if not (row["assignmentID"] == "en" and row["action"] == "pause")])
+        expect_invalid(lambda: validate(1100), "durable stop")
+        replace_events([{**row, "assignmentID": "de"} if row["assignmentID"] == "en" else row for row in events])
+        expect_invalid(lambda: validate(1100), "valid assigned interval")
+        replace_events([{**row, "epochSeconds": 1101} if row["action"] == "pause" else row for row in events])
+        expect_invalid(lambda: validate(1100), "valid assigned interval")
+        timer_path.write_bytes(original)
+        validate(1100)
+        original_journal = journal_path.read_bytes()
+        rows = server.read_jsonl(journal_path)
+        renewal = {"assignmentID": "de", "action": "renew", "epochSeconds": 1060,
+                   "expiresEpochSeconds": 1120}
+        journal_path.write_text("".join(json.dumps(row) + "\n" for row in rows[:2] + [renewal] + rows[2:]),
+                                encoding="utf-8")
+        expect_invalid(lambda: validate(1100), "expired guided second-pass assignment renewal")
+        journal_path.write_bytes(original_journal)
+        validate(1100)
+
+    # Genuine cap crossing charges concurrent effort exactly once and closes
+    # both assignment timers, including when no browser sends a pause.
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        journal_path = server._assignment_journal(state, "second")
+        timer_path = state / "timer-events.jsonl"
+        for language, item_id in items.items():
+            server.append_jsonl(journal_path, {
+                "assignmentID": language, "action": "claim", "reviewerID": language,
+                "itemID": item_id, "frameSHA256": frame["frameSHA256"],
+                "auditDesignSHA256": design["auditDesignSHA256"], "epochSeconds": 1000,
+                "expiresEpochSeconds": 1060,
+            })
+            server.append_jsonl(timer_path, {"assignmentID": language, "reviewerID": language,
+                                            "action": "start", "epochSeconds": 1000})
+        assert not server._settle_review_assignments(state, design, 1050, "second")
+        validate(1050)
+        timer = server.review_timer_summary(server.read_jsonl(timer_path), design, now=1050)
+        assert timer["byReviewer"] == {"en": 50, "de": 50}
+        assert timer["capReached"] and not timer["activeReviewers"]
+
+
 if __name__ == "__main__":
     test_first_pass_stop_boundaries()
+    test_independent_review_timer_custody()
     test_operator_freeze_and_recover_interrupted_import()
