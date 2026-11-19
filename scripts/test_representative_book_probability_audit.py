@@ -25,6 +25,7 @@ from analyze_representative_book_probability_audit import (
     capture_scheduled_outputs,
     cp_bounds,
     evaluate,
+    human_reference_comparison,
     joint_region,
     precision_preflight,
     validate_sealed_analysis_inputs,
@@ -1723,6 +1724,12 @@ def test_weighted_region_and_deterministic_outcomes() -> None:
     region = joint_region(population, draws, {"a": -1, "b": 1}, .01)
     assert region["censusLanguageResidual"] == 0.0
     assert region["censusPooledResidual"] == 0.5
+    assert region["realizedDrawResidualVariance"] == {
+        "status": "measured", "knownDrawSlots": 2,
+        "languageSampleVariance": 2, "pooledContributionSampleVariance": 2,
+    }
+    repeated = joint_region(population, draws + [draws[0]], {"a": -1, "b": 1}, .01)
+    assert math.isclose(repeated["realizedDrawResidualVariance"]["languageSampleVariance"], 4 / 3)
     same = {"status": "unique", "key": "en|x|noun|"}
     assert _deterministic_difference(same, same) == 0
     assert _deterministic_difference({"status": "absent", "key": None}, {"status": "conflict", "key": None}) == 0
@@ -1738,6 +1745,10 @@ def test_weighted_region_and_deterministic_outcomes() -> None:
         (-1, 0, 1),
     )
     assert unknown_region["unknownDrawSlots"] == 2
+    assert unknown_region["realizedDrawResidualVariance"] == {
+        "status": "notMeasured", "knownDrawSlots": 0,
+        "languageSampleVariance": None, "pooledContributionSampleVariance": None,
+    }
     assert unknown_region["languageResidualPointSet"] == (-1.0, 1.0)
 
     truth = {"a": -1, "b": 1}
@@ -3621,6 +3632,37 @@ def test_certificates_and_release_isolation() -> None:
         assert aggregate_probability_audit(pre, seal, [bad])["status"] == "invalid"
 
 
+def test_conditional_human_reference_comparison() -> None:
+    design = {
+        "population": [{"itemID": item, "language": "en"} for item in ("a", "b", "c", "d", "e", "f")],
+        "reviewOrder": ["a", "b", "c", "d", "e", "f"],
+        "multiplicities": {"a": 2, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1},
+    }
+    reference = {"documents": [{"items": [
+        {"itemID": item, "alignment": "exactUnique" if item != "c" else "noReference",
+         "mappedLemma": "word", "mappedPOS": "noun"} for item in design["reviewOrder"]
+    ]}]}
+    log = {"entries": [
+        {"itemID": item, "queue": "probability", "pass": "first",
+         "action": action, "lemma": lemma, "pos": pos}
+        for item, action, lemma, pos in (
+            ("a", "approve", "Word", "noun"), ("b", "approve", "word", "verb"),
+            ("c", "approve", "word", "noun"), ("d", "invalid", None, None),
+            ("e", "cannotJudge", None, None),
+        )
+    ] + [{"itemID": "f", "queue": "diagnostic", "pass": "first",
+          "action": "approve", "lemma": "word", "pos": "noun"}]}
+    comparison = human_reference_comparison(design, reference, log)["languages"]
+    assert comparison["en"]["uniqueItemDispositionCounts"] == {
+        "canonicalMatch": 1, "canonicalMismatch": 1, "approvedWithoutExactReference": 1,
+        "acceptedInvalid": 1, "cannotJudge": 1, "unresolvedOrAbsent": 1,
+    }
+    assert comparison["en"]["drawSlotDispositionCounts"]["canonicalMatch"] == 2
+    assert comparison["en"]["comparableApprovedUniqueItems"] == 2
+    assert comparison["en"]["conditionalCanonicalAgreementRate"] == 0.5
+    assert comparison["de"]["conditionalCanonicalAgreementRate"] is None
+
+
 def main() -> int:
     test_identity_and_frame()
     test_physical_sample_bundle_validation()
@@ -3633,6 +3675,7 @@ def main() -> int:
     test_offline_reference_rejects_model_drift_before_reusing_cache()
     test_exact_binomial_bounds()
     test_weighted_region_and_deterministic_outcomes()
+    test_conditional_human_reference_comparison()
     test_seeded_synthetic_precision_simulation()
     test_scheduled_output_integrity()
     test_synthetic_binary_proxy_end_to_end()

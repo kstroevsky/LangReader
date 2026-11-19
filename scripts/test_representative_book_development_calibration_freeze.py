@@ -226,12 +226,17 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     def seal_review(token=operator):
         return server._development_label_output_seal(root, token)
 
+    def publish_report(token=operator):
+        return server._development_sealed_report(root, token)
+
     for token in (probability_token, second, "x" * 43):
         expect_invalid(lambda: close(token), "signed operator session")
         expect_invalid(lambda: terminal(token), "signed operator session")
         expect_invalid(lambda: seal_review(token), "signed operator session")
+        expect_invalid(lambda: publish_report(token), "signed operator session")
     expect_invalid(terminal, "requires guarded first-pass closure")
     expect_invalid(seal_review, "requires a terminal review snapshot")
+    expect_invalid(publish_report, "requires a terminal review snapshot")
     expect_invalid(close, "queue can still accept")
     claim = mutate("claim", {})
     expect_invalid(close, "active assignments")
@@ -521,6 +526,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     with patch.object(server, "immutable_private_json", side_effect=interrupt_seal):
         expect_invalid(seal_review, "synthetic interruption")
     assert archive_path.is_file() and not seal_path.exists()
+    expect_invalid(publish_report, "missing from selected private development root")
     archive_bytes = archive_path.read_bytes()
     archive = json.loads(archive_bytes)
     assert archive["terminalSnapshotSHA256"] == snapshot["terminalSnapshotSHA256"]
@@ -562,6 +568,56 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     outputs[0].write_bytes(original_output)
     assert result == evaluate(frame, design, manifest, reference, snapshot["humanLabelLog"], design["registeredLambdas"])
     assert seal_review() == seal
+    report_path = state.parent / server._DEVELOPMENT_REPORT_NAME
+    receipt_path = state.parent / server._DEVELOPMENT_COMPLETION_NAME
+
+    def interrupt_receipt(path, value):
+        if path == receipt_path:
+            raise ValueError("synthetic interruption before receipt publication")
+        original_publish(path, value)
+
+    with patch.object(server, "immutable_private_json", side_effect=interrupt_receipt):
+        expect_invalid(publish_report, "synthetic interruption")
+    assert report_path.is_file() and not receipt_path.exists()
+    report_bytes = report_path.read_bytes()
+    report = json.loads(report_bytes)
+    receipt = publish_report()
+    assert receipt == publish_report()
+    assert report_path.read_bytes() == report_bytes
+    assert receipt["reportFileSHA256"] == sha(report_path)
+    assert receipt["developmentReportSHA256"] == report["developmentReportSHA256"]
+    assert report["developmentReportSHA256"] == digest({
+        key: value for key, value in report.items() if key != "developmentReportSHA256"
+    })
+    assert report["labelOutputSealSHA256"] == seal["certificateSHA256"]
+    assert report["registeredLambdas"] == design["registeredLambdas"]
+    assert report["contrasts"] == json.loads(json.dumps(result["contrasts"]))
+    assert report["evidenceMaturity"] == "sealedDevelopment"
+    assert report["releaseDecision"] == "inconclusive"
+    assert not receipt["releaseEvidenceAuthorized"]
+    assert report["calibration"]["diagnosticJudgmentCount"] == 18
+    assert report["effort"]["completedFirstReviewCount"] == 2
+    assert report["effort"]["completedSecondReviewCount"] == 1
+    assert report["effort"]["completedAdjudicationCount"] == 1
+    for language in ("en", "de"):
+        comparison = report["humanReferenceComparison"]["languages"][language]
+        assert comparison["plannedUniqueItems"] == comparison["plannedDrawSlots"] == 1
+        assert sum(comparison["uniqueItemDispositionCounts"].values()) == 1
+        for contrast in ("A-requested->B-requested", "B-requested->C-automatic"):
+            region = report["contrasts"][contrast]["languages"][language]
+            assert region["realizedDrawResidualVariance"]["status"] == "notMeasured"
+    assert stat.S_IMODE(report_path.stat().st_mode) == stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert "contrasts" not in receipt and "humanReferenceComparison" not in receipt
+    for path in (seal_path, report_path, receipt_path):
+        raw = path.read_bytes()
+        path.write_bytes(raw + b"\n")
+        # A semantically identical seal with different bytes currently remains valid;
+        # the report and receipt themselves require byte-identical publication.
+        if path == seal_path:
+            path.write_text("{}")
+        expect_invalid(publish_report, "")
+        path.write_bytes(raw)
+    assert publish_report() == receipt
     return probability_token
 
 

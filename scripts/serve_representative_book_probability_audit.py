@@ -2761,6 +2761,8 @@ def _development_terminal_snapshot(private_root: Path, token: str) -> dict:
 _DEVELOPMENT_ARCHIVE_NAME = "private-archive-manifest.json"
 _DEVELOPMENT_SEAL_NAME = "label-output-seal.json"
 _DEVELOPMENT_HUMAN_LOG_NAME = "terminal-human-log.json"
+_DEVELOPMENT_REPORT_NAME = "sealed-development-report.json"
+_DEVELOPMENT_COMPLETION_NAME = "completion-receipt.json"
 
 
 def _validated_terminal_snapshot_locked(frame: dict, design: dict, state_dir: Path,
@@ -2918,8 +2920,16 @@ def _development_archive_inputs_locked(private_root: Path, admission: dict, pack
     if stat.S_IMODE(manifest_path.stat().st_mode) != 0o600 or json.loads(raw) != archive:
         raise ValueError("private archive manifest differs from actual campaign evidence")
     return {"archive": archive, "archiveManifestSHA256": hashlib.sha256(raw).hexdigest(),
-            "terminal": snapshot, "inputs": selected, "outputBytes": output_bytes,
+            "terminal": snapshot, "admission": admission, "inputs": selected, "outputBytes": output_bytes,
             "configurationPath": package / INPUT_FILES["configurations"]}
+
+
+def _read_published_development_seal(root: Path, directory: Path) -> dict:
+    path = directory / _DEVELOPMENT_SEAL_NAME
+    _, raw = _archive_member(root, path)
+    if stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("published development seal is unsafe")
+    return json.loads(raw)
 
 
 def validated_development_archive(archive_manifest_path: Path, *, require_seal: bool = False) -> dict:
@@ -2936,11 +2946,7 @@ def validated_development_archive(archive_manifest_path: Path, *, require_seal: 
         with state_transaction(path.parent / "frozen-review-state"):
             archive = _development_archive_inputs_locked(root, admission, package, frame, design)
             if require_seal:
-                seal_path = path.parent / _DEVELOPMENT_SEAL_NAME
-                _, raw = _archive_member(root, seal_path)
-                if stat.S_IMODE(seal_path.stat().st_mode) != 0o600:
-                    raise ValueError("published development seal is unsafe")
-                archive["publishedSeal"] = json.loads(raw)
+                archive["publishedSeal"] = _read_published_development_seal(root, path.parent)
             return archive
 
 
@@ -2977,6 +2983,56 @@ def _development_label_output_seal(private_root: Path, token: str) -> dict:
             if seal_path.stat().st_nlink != 1:
                 raise ValueError("published development seal is unsafe")
             return seal
+
+
+def _development_sealed_report(private_root: Path, token: str) -> dict:
+    """Reconstruct and publish private analysis; return only a completion receipt."""
+    from analyze_representative_book_probability_audit import build_sealed_development_report
+
+    root = private_root.resolve()
+    directory = development_campaign_dir(root)
+    if not directory.is_dir():
+        raise ValueError("development report requires the signed operator session")
+    with state_transaction(directory):
+        actor = _development_actor_session_locked(root, token)
+        if actor is None or actor["role"] != "operator" or actor["language"] is not None:
+            raise ValueError("development report requires the signed operator session")
+        admission = _current_development_probability_admission_locked(root)
+        if actor["actorID"] != admission["proposal"]["operatorID"]:
+            raise ValueError("development report requires the signed operator session")
+        package, frame, design, _ = _development_regeneration_inputs_locked(root)
+        with state_transaction(directory / "frozen-review-state"):
+            archive = _development_archive_inputs_locked(root, admission, package, frame, design)
+            archive["publishedSeal"] = _read_published_development_seal(root, directory)
+            report = build_sealed_development_report(
+                archive, directory / _DEVELOPMENT_ARCHIVE_NAME, Path(__file__).resolve().parents[1],
+            )
+            report_path = directory / _DEVELOPMENT_REPORT_NAME
+            receipt_path = directory / _DEVELOPMENT_COMPLETION_NAME
+            for path in (report_path, receipt_path):
+                if path.is_symlink() or (path.exists() and path.stat().st_nlink != 1):
+                    raise ValueError("published development report or receipt is unsafe")
+            if time.time() >= actor["expiresAtEpoch"]:
+                raise ValueError("operator authority expired")
+            immutable_private_json(report_path, report)
+            _, raw = _archive_member(root, report_path)
+            receipt = {
+                "schemaVersion": 1, "artifactKind": "developmentCompletionReceipt",
+                "status": "reportPublished", "role": "development",
+                "campaignSHA256": report["campaignSHA256"],
+                "admissionSHA256": report["admissionSHA256"],
+                "labelOutputSealSHA256": report["labelOutputSealSHA256"],
+                "archiveManifestSHA256": report["archiveManifestSHA256"],
+                "developmentReportSHA256": report["developmentReportSHA256"],
+                "reportFileSHA256": hashlib.sha256(raw).hexdigest(),
+                "releaseEvidenceAuthorized": False,
+            }
+            receipt["completionReceiptSHA256"] = digest(receipt)
+            if time.time() >= actor["expiresAtEpoch"]:
+                raise ValueError("operator authority expired")
+            immutable_private_json(receipt_path, receipt)
+            _archive_member(root, receipt_path)
+            return receipt
 
 
 def development_probability_readiness(private_root: Path, actor: dict) -> dict:

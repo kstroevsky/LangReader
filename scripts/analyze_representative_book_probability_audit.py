@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import math
+import statistics
 from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import Path
@@ -172,6 +173,17 @@ def joint_region(
         "censusPooledResidual": census_pooled,
         "unknownDrawSlots": sum(unknown.values()),
         "plannedDrawSlots": n,
+        "realizedDrawResidualVariance": {
+            "status": "measured" if n >= 2 and not unknown else "notMeasured",
+            "knownDrawSlots": n - sum(unknown.values()),
+            "languageSampleVariance": statistics.variance(
+                [residuals[draw["itemID"]] for draw in draws]
+            ) if n >= 2 and not unknown else None,
+            "pooledContributionSampleVariance": statistics.variance(
+                [float(Fraction(by_id[draw["itemID"]]["kappa"])) * residuals[draw["itemID"]]
+                 for draw in draws]
+            ) if n >= 2 and not unknown else None,
+        },
         "classes": {str(k): str(v) for k, v in classes.items()},
         "residualValues": list(residual_values),
     }
@@ -564,6 +576,7 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
                     pooled_proxy + pooled_point_set[1],
                 ))
             region["languageBounds"] = language_bounds
+            region["languageIntervalWidth"] = language_bounds[1] - language_bounds[0]
             region["languagePoint"] = language_point
             region["pooledBoundsContribution"] = pooled_bounds
             region["pooledPointContribution"] = pooled_point
@@ -587,6 +600,7 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
             pooled = {
                 "status": _status([value["status"] for value in measured]),
                 "bounds": pooled_bounds,
+                "intervalWidth": pooled_bounds[1] - pooled_bounds[0],
                 "point": pooled_point,
                 **_derive_burden(pooled_asserted, pooled_bounds, pooled_point),
             }
@@ -611,6 +625,9 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
         derived_languages[lang] = {
             "status": _status([lhs["status"], rhs["status"]]),
             "languageBounds": bounds,
+            "languageIntervalWidth": bounds[1] - bounds[0],
+            "realizedDrawResidualVariance": {"status": "notMeasured",
+                                            "reason": "joint component covariance not estimated"},
             "languagePoint": point,
             "derivedFrom": ["A-requested->B-requested", "B-requested->C-automatic"],
             **_derive_burden(asserted, bounds, point),
@@ -623,6 +640,7 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
         derived_pooled = {
             "status": _status([p1["status"], p2["status"]]),
             "bounds": bounds,
+            "intervalWidth": bounds[1] - bounds[0],
             "point": point,
             "derivedFrom": ["A-requested->B-requested", "B-requested->C-automatic"],
             **_derive_burden(asserted, bounds, point),
@@ -651,6 +669,17 @@ def validate_sealed_analysis_inputs(
     reference_configuration_path: Path,
     archive_manifest_path: Path,
     repo_root: Path,
+) -> dict[str, bytes] | None:
+    return _validate_sealed_analysis_inputs(
+        frame, design, manifest, reference, human_log, parent, seal,
+        reference_configuration_path, archive_manifest_path, repo_root,
+    )
+
+
+def _validate_sealed_analysis_inputs(
+    frame: dict, design: dict, manifest: dict, reference: dict, human_log: dict,
+    parent: dict, seal: dict, reference_configuration_path: Path,
+    archive_manifest_path: Path, repo_root: Path, *, development_archive: dict | None = None,
 ) -> dict[str, bytes] | None:
     for name, certificate in (("pre-output", parent), ("label/output", seal)):
         require_hash(certificate.get("certificateSHA256"), f"{name} certificateSHA256")
@@ -688,7 +717,9 @@ def validate_sealed_analysis_inputs(
         from serve_representative_book_probability_audit import validated_development_archive
         from freeze_representative_book_experiment import _build_probability_audit_label_output_seal
 
-        archive = validated_development_archive(archive_manifest_path, require_seal=True)
+        archive = development_archive if development_archive is not None else validated_development_archive(
+            archive_manifest_path, require_seal=True,
+        )
         expected = _build_probability_audit_label_output_seal(
             parent=parent, frame=frame, design=design, run_manifest=manifest,
             human_log=human_log, reference_output=reference,
@@ -707,6 +738,141 @@ def validate_sealed_analysis_inputs(
     if archive_hash != seal["archiveManifestSHA256"]:
         raise ValueError("analysis archive manifest differs from label/output seal")
     return None
+
+
+def human_reference_comparison(design: dict, reference: dict, human_log: dict) -> dict:
+    """Describe accepted blind labels by unique item and sampled draw slot."""
+    labels = resolved_human_labels(human_log, design)
+    references = {item["itemID"]: item for doc in reference["documents"] for item in doc["items"]}
+    languages = {}
+    for language in ("en", "de"):
+        counts, slots, alignments = Counter(), Counter(), Counter()
+        for row in design["population"]:
+            item_id = row["itemID"]
+            if row["language"] != language or item_id not in labels:
+                continue
+            label = labels[item_id]
+            ref = references.get(item_id)
+            alignment = ref["alignment"] if ref else "missingReference"
+            alignments[alignment] += 1
+            if label is None:
+                category = "unresolvedOrAbsent"
+            elif label["action"] == "cannotJudge":
+                category = "cannotJudge"
+            elif label["action"] == "invalid":
+                category = "acceptedInvalid"
+            elif alignment != "exactUnique":
+                category = "approvedWithoutExactReference"
+            else:
+                human_key = lexical_key(language, label["lemma"], label["pos"])
+                reference_key = lexical_key(language, ref["mappedLemma"], ref["mappedPOS"])
+                category = "canonicalMatch" if human_key == reference_key else "canonicalMismatch"
+            counts[category] += 1
+            slots[category] += design["multiplicities"][item_id]
+        denominator = counts["canonicalMatch"] + counts["canonicalMismatch"]
+        languages[language] = {
+            "plannedUniqueItems": sum(counts.values()), "plannedDrawSlots": sum(slots.values()),
+            "uniqueItemDispositionCounts": dict(sorted(counts.items())),
+            "drawSlotDispositionCounts": dict(sorted(slots.items())),
+            "sampledUniqueItemAlignmentCounts": dict(sorted(alignments.items())),
+            "comparableApprovedUniqueItems": denominator,
+            "conditionalCanonicalAgreementRate": counts["canonicalMatch"] / denominator if denominator else None,
+        }
+    return {
+        "languages": languages,
+        "interpretation": "Descriptive agreement conditional on an accepted approved blind label and exact unique alignment. "
+                          "This is separate from reviewer agreement and provides no population accuracy estimate.",
+    }
+
+
+def build_sealed_development_report(archive: dict, archive_path: Path, repo_root: Path) -> dict:
+    """Build a deterministic report from a revalidated, locked private archive capture."""
+    from build_representative_book_development_automated_report import build_report
+
+    inputs, terminal, admission = archive["inputs"], archive["terminal"], archive["admission"]
+    frame, design, reference, manifest, parent = (
+        inputs[key] for key in ("frame", "design", "reference", "schedule", "certificate")
+    )
+    human_log, seal = terminal["humanLabelLog"], archive["publishedSeal"]
+    output_bytes = _validate_sealed_analysis_inputs(
+        frame, design, manifest, reference, human_log, parent, seal,
+        archive["configurationPath"], archive_path, repo_root, development_archive=archive,
+    )
+    report = evaluate(frame, design, manifest, reference, human_log, design["registeredLambdas"],
+                      output_bytes=output_bytes)
+    automated = build_report(frame, design, reference, manifest, parent, inputs["costs"],
+                             output_bytes=output_bytes)
+    calibration_log = human_log["calibrationEvidence"]["sourceHumanLabelLog"]
+    calibration_time = calibration_log["timerSummary"]
+    terminal_time = human_log["timerSummary"]
+    assignments = {row["actorID"]: row["role"] for row in admission["verification"]["assignments"]}
+    phase_seconds = Counter()
+    for reviewer, seconds in terminal_time["byReviewer"].items():
+        elapsed = seconds - calibration_time["byReviewer"].get(reviewer, 0)
+        if elapsed < -1e-8 or (elapsed > 1e-8 and reviewer not in assignments):
+            raise ValueError("terminal effort differs from calibration or signed staffing")
+        if reviewer in assignments:
+            phase_seconds[assignments[reviewer]] += max(0, elapsed)
+    if not math.isclose(sum(phase_seconds.values()) + calibration_time["personSeconds"],
+                        terminal_time["personSeconds"], abs_tol=1e-7):
+        raise ValueError("terminal effort does not reconcile with calibration and review phases")
+    workload = admission["proposal"]["feasibility"]["reviewReadiness"]
+    report.update({
+        "artifactKind": "sealedDevelopmentProbabilityReport", "role": "development",
+        "panel": frame["panel"], "evidenceMaturity": "sealedDevelopment",
+        "releaseEvidenceAuthorized": False, "releaseBoundary": seal["releaseBoundary"],
+        "labelOutputSealSHA256": certificate_identity(seal),
+        "campaignSHA256": terminal["campaignSHA256"],
+        "admissionSHA256": terminal["admissionSHA256"],
+        "terminalSnapshotSHA256": terminal["terminalSnapshotSHA256"],
+        "archiveManifestSHA256": archive["archiveManifestSHA256"],
+        "registeredLambdas": design["registeredLambdas"],
+        "sample": {"selectionAlgorithm": design["selectionAlgorithm"], "quotas": design["quotas"],
+                   "plannedDrawSlots": len(design["draws"]), "uniqueItems": len(design["reviewOrder"])},
+        "terminalDisposition": {key: terminal[key] for key in (
+            "reason", "missingFirstReviewItemIDs", "missingSecondReviewItemIDs",
+            "missingAdjudicationItemIDs", "unknownItemIDs",
+        )},
+        "humanReferenceComparison": human_reference_comparison(design, reference, human_log),
+        "calibration": {
+            "diagnosticJudgmentCount": sum(row["queue"] == "diagnostic" for row in calibration_log["entries"]),
+            "qualificationStatusCounts": dict(Counter(row["status"] for row in calibration_log["qualifications"])),
+            "signedQualifiedStaffCount": len(assignments),
+        },
+        "effort": {
+            "plannedWorkload": workload,
+            "projectedFullWorkloadPersonSeconds": (
+                calibration_time["personSeconds"] + workload["adjudicationReserveSeconds"]
+                + workload["forecastSecondsPerJudgment"] * workload["minimumProbabilityJudgmentsIncludingSecondReview"]
+            ),
+            "actualPersonSeconds": terminal_time["personSeconds"],
+            "calibrationPersonSeconds": calibration_time["personSeconds"],
+            "firstReviewPersonSeconds": phase_seconds["first"],
+            "secondReviewPersonSeconds": phase_seconds["second"],
+            "adjudicationPersonSeconds": phase_seconds["adjudicator"],
+            "capReached": terminal_time["capReached"],
+            "completedFirstReviewCount": sum(row["queue"] == "probability" and row["pass"] == "first"
+                                             for row in human_log["entries"]),
+            "completedSecondReviewCount": human_log["reliability"]["completedSecondReviewCount"],
+            "completedAdjudicationCount": len(human_log["adjudications"]),
+        },
+        "machineOnlyDiagnostics": automated,
+        "preReviewFeasibility": admission["proposal"]["feasibility"],
+        "uncertainty": {
+            "structuralDifferences": "exact within the available frozen outputs; unavailable runs remain unknown",
+            "finiteFrameSampling": report["method"],
+            "residualVariance": "descriptive sample variance over all realized draw slots when every residual is known "
+                                "and at least two slots exist; multiplicities retained",
+            "dependencyGroupSensitivity": "notMeasured",
+            "measurementError": "notMeasured; intervals are conditional on the accepted labels",
+        },
+        "openDecisions": {
+            "effectMargins": "unresolved", "qualifyingSupport": "unresolved",
+            "completeScopeCertificationRoute": "unresolved", "independentCustody": "unresolved",
+        },
+    })
+    report["developmentReportSHA256"] = digest(report)
+    return report
 
 
 def main() -> None:
