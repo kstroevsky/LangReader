@@ -66,7 +66,7 @@ def synthetic_configurations(base: Path) -> dict:
 
 
 def exercise_probability_admission(root, package, repo, frame, design, configurations,
-                                   bundles, certificate, binding, private_key, calibration):
+                                   bundles, certificate, binding, private_key, calibration, operator):
     """Use real package validators and signatures on synthetic producer outputs."""
     reference = make_reference(frame)
     reference.pop("referenceOutputSHA256")
@@ -208,7 +208,14 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     costs.write_bytes(original_costs + b" ")
     expect_invalid(lambda: mutate("claim", {}), "")
     costs.write_bytes(original_costs)
+    def close(token=operator):
+        return server._development_first_pass_closure(root, token)
+
+    for token in (probability_token, second, "x" * 43):
+        expect_invalid(lambda: close(token), "signed operator session")
+    expect_invalid(close, "queue can still accept")
     claim = mutate("claim", {})
+    expect_invalid(close, "active assignments")
     item = claim["item"]
     assert item["language"] == "en"
     assert item["contextUtf16Length"] == item["utf16Length"]
@@ -229,7 +236,66 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     assert accepted["accepted"] and not accepted["replayed"]
     assert mutate("submit", answer) == {**accepted, "replayed": True}
     expect_invalid(lambda: mutate("submit", {**answer, "reason": "Changed"}), "immutable")
-    assert not server._first_pass_assignments(server.development_campaign_dir(root) / "frozen-review-state")[1]
+    state = server.development_campaign_dir(root) / "frozen-review-state"
+    assert not server._first_pass_assignments(state)[1]
+    assert mutate("claim", {})["item"] is None
+    expect_invalid(close, "queue can still accept")
+    submissions_path = state / "submissions.jsonl"
+    original = submissions_path.read_bytes()
+    submissions_path.write_bytes(original + original)
+    expect_invalid(close, "invalid first-pass submission roster")
+    submissions_path.write_bytes(original)
+    journal_path = state / "first-pass-assignments.jsonl"
+    journal = journal_path.read_bytes()
+    rows = server.read_jsonl(journal_path)
+    rows[0]["reviewerID"] = "synthetic-en-second"
+    journal_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    expect_invalid(lambda: mutate("claim", {}, german), "signed scope")
+    assert journal_path.read_bytes() != journal
+    journal_path.write_bytes(journal)
+    other = mutate("claim", {}, german)
+    assert other["item"]["language"] == "de"
+    mutate("submit", {"assignmentID": other["assignmentID"], "itemID": other["item"]["itemID"],
+                      "action": "approve", "lemma": "word", "pos": "noun"}, german)
+    roster_path = state / "first-pass-roster-seal.json"
+    closure_path = state / "first-pass-closure.json"
+    expected = server.first_pass_roster_seal(design, [item["itemID"], other["item"]["itemID"]])
+    server.immutable_private_json(roster_path, expected)
+    expect_invalid(close, "lacks guarded closure")
+    roster_path.unlink()
+    publish = server.immutable_private_json
+
+    def interrupt(path, value):
+        if path == roster_path:
+            raise OSError("synthetic roster publication interruption")
+        publish(path, value)
+
+    with patch.object(server, "immutable_private_json", side_effect=interrupt):
+        try:
+            close()
+        except OSError as error:
+            assert "synthetic roster publication interruption" in str(error)
+        else:
+            raise AssertionError("expected closure interruption")
+    assert closure_path.is_file() and not roster_path.exists()
+    expect_invalid(lambda: mutate("claim", {}), "requires operator recovery")
+    receipt = close()
+    assert receipt["reason"] == "queueExhausted" and receipt["unsubmittedItemIDs"] == []
+    assert receipt["firstPassRosterSeal"] == expected
+    assert json.loads(roster_path.read_bytes()) == expected
+    assert close() == receipt
+    expect_invalid(lambda: mutate("claim", {}), "roster is sealed")
+    assert mutate("submit", answer) == {**accepted, "replayed": True}
+    original = roster_path.read_bytes()
+    tampered = {**expected, "secondReviewItemIDs": []}
+    roster_path.write_text(json.dumps(tampered), encoding="utf-8")
+    expect_invalid(close, "roster differs from guarded closure")
+    roster_path.write_bytes(original)
+    original = closure_path.read_bytes()
+    closure_path.write_text(json.dumps({**receipt, "reason": "personTimeCapReached"}), encoding="utf-8")
+    expect_invalid(close, "closure differs from recorded evidence")
+    closure_path.write_bytes(original)
+    assert close() == receipt
     return probability_token
 
 
@@ -552,7 +618,7 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                 assert get(base, readiness_endpoint, english)[0] == 403
                 assert get(base, readiness_endpoint, verifier)[0] == 403
                 probability_token = exercise_probability_admission(root, package, repo, frame, frozen, configurations,
-                                                                    bundles, cert, binding, private_key, signed)
+                                                                    bundles, cert, binding, private_key, signed, operator)
                 # Start a fresh HTTP handler with the same durable campaign.
                 restarted_handler = server.configured_review_handler(private_root=root, campaign_enabled=True)
                 with running(restarted_handler) as restarted:
@@ -615,5 +681,37 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
             raise AssertionError("tampered sealed source must fail validation")
 
 
+def test_first_pass_stop_boundaries() -> None:
+    design = {
+        "reviewOrder": ["en", "de"], "sessionLimitSeconds": 600,
+        "timeLimitPersonSeconds": 5400,
+        "reviewBudget": {"status": "frozen", "forecastSecondsPerJudgment": 20,
+                         "adjudicationReserveSeconds": 200},
+    }
+    events = []
+    # Nine completed sessions charge 5160 person-seconds in total.
+    for index in range(9):
+        start = 1000 + index * 600
+        events.extend([
+            {"reviewerID": "synthetic-first", "action": "start", "epochSeconds": start},
+            {"reviewerID": "synthetic-first", "action": "pause",
+             "epochSeconds": start + (600 if index < 8 else 360)},
+        ])
+    now = 6400
+    timer = server.review_timer_summary(events, design, now=now)
+    assert timer["personSeconds"] == 5160
+    expect_invalid(lambda: server._first_pass_stop_reason(design, 1, timer), "queue can still accept")
+    events.extend([
+        {"reviewerID": "synthetic-first", "action": "start", "epochSeconds": now},
+        {"reviewerID": "synthetic-first", "action": "pause", "epochSeconds": now + 1},
+    ])
+    assert server._first_pass_stop_reason(design, 1, server.review_timer_summary(
+        events, design, now=now + 1)) == "frozenReserveReached"
+    events.append({"reviewerID": "synthetic-first", "action": "start", "epochSeconds": now + 2})
+    assert server._first_pass_stop_reason(design, 1, server.review_timer_summary(
+        events, design, now=now + 241)) == "personTimeCapReached"
+
+
 if __name__ == "__main__":
+    test_first_pass_stop_boundaries()
     test_operator_freeze_and_recover_interrupted_import()

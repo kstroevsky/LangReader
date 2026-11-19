@@ -1084,33 +1084,41 @@ def issue_development_actor_session(private_root: Path, authorization: Path,
 def development_actor_session(private_root: Path, token: str) -> dict | None:
     if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
         return None
+    with state_transaction(development_campaign_dir(private_root)):
+        return _development_actor_session_locked(private_root, token)
+
+
+def _development_actor_session_locked(private_root: Path, token: str) -> dict | None:
+    if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
+        return None
     directory = development_campaign_dir(private_root)
-    with state_transaction(directory):
-        campaign, _, receipt = _calibration_session_authority(private_root)
-        path = directory / "actor-sessions.json"
-        if path.is_symlink() or not path.is_file() \
-                or stat.S_IMODE(path.stat().st_mode) != 0o600:
-            return None
-        sessions = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(sessions, list):
-            raise ValueError("development actor session store is invalid")
-        expected = hashlib.sha256(token.encode("ascii")).hexdigest()
-        now = int(time.time())
-        for row in sessions:
-            if not isinstance(row, dict) or row.get("sessionRecordSHA256") != digest({
-                key: value for key, value in row.items() if key != "sessionRecordSHA256"
-            }):
-                raise ValueError("development actor session store failed integrity validation")
-            if isinstance(row.get("sessionSHA256"), str) \
-                    and secrets.compare_digest(row["sessionSHA256"], expected) \
-                    and row.get("campaignSHA256") == campaign["campaignSHA256"] \
-                    and row.get("verificationSHA256") == receipt["verificationSHA256"] \
-                    and isinstance(row.get("expiresAtEpoch"), int) \
-                    and row["expiresAtEpoch"] > now \
-                    and row.get("artifactKind") == "developmentCalibrationActorSession":
-                return {"actorID": row["actorID"], "role": row["role"],
-                        "language": row["language"], "expiresAtEpoch": row["expiresAtEpoch"]}
-    return None
+    campaign, _, receipt = _calibration_session_authority(private_root)
+    path = directory / "actor-sessions.json"
+    if path.is_symlink() or not path.is_file() \
+            or path.stat().st_nlink != 1 or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        return None
+    sessions = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(sessions, list):
+        raise ValueError("development actor session store is invalid")
+    expected = hashlib.sha256(token.encode("ascii")).hexdigest()
+    now = int(time.time())
+    actor = None
+    for row in sessions:
+        if not isinstance(row, dict) or row.get("sessionRecordSHA256") != digest({
+            key: value for key, value in row.items() if key != "sessionRecordSHA256"
+        }):
+            raise ValueError("development actor session store failed integrity validation")
+        if isinstance(row.get("sessionSHA256"), str) \
+                and secrets.compare_digest(row["sessionSHA256"], expected) \
+                and row.get("campaignSHA256") == campaign["campaignSHA256"] \
+                and row.get("verificationSHA256") == receipt["verificationSHA256"] \
+                and isinstance(row.get("expiresAtEpoch"), int) \
+                and type(row.get("issuedAtEpoch")) is int \
+                and row["issuedAtEpoch"] <= now < row["expiresAtEpoch"] \
+                and row.get("artifactKind") == "developmentCalibrationActorSession":
+            actor = {"actorID": row["actorID"], "role": row["role"],
+                    "language": row["language"], "expiresAtEpoch": row["expiresAtEpoch"]}
+    return actor
 
 
 def development_calibration_snapshot(private_root: Path) -> tuple[dict, dict, dict]:
@@ -2150,7 +2158,7 @@ def issue_development_probability_actor_session(private_root: Path, actor_id: st
         return token
 
 
-def _development_probability_actor_session_locked(private_root: Path, token: str) -> dict | None:
+def _development_probability_actor_grant_locked(private_root: Path, token: str) -> tuple[dict, dict] | None:
     if not isinstance(token, str) or not 32 <= len(token) <= 128 or not token.isascii():
         return None
     records = _probability_session_records(development_campaign_dir(private_root))
@@ -2164,8 +2172,13 @@ def _development_probability_actor_session_locked(private_root: Path, token: str
                     and row["campaignSHA256"] == admission["proposal"]["campaignSHA256"] \
                     and _probability_session_assignment(admission, row) \
                     and time.time() < row["expiresAtEpoch"]:
-                return {key: row[key] for key in ("actorID", "role", "language", "expiresAtEpoch")}
+                return ({key: row[key] for key in ("actorID", "role", "language", "expiresAtEpoch")}, admission)
     return None
+
+
+def _development_probability_actor_session_locked(private_root: Path, token: str) -> dict | None:
+    grant = _development_probability_actor_grant_locked(private_root, token)
+    return grant[0] if grant is not None else None
 
 
 def development_probability_actor_session(private_root: Path, token: str) -> dict | None:
@@ -2197,9 +2210,10 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
     if not directory.is_dir():
         raise ValueError("first-pass work requires a signed first reviewer session")
     with state_transaction(directory):
-        actor = _development_probability_actor_session_locked(private_root, token)
-        if actor is None or actor["role"] != "first":
+        grant = _development_probability_actor_grant_locked(private_root, token)
+        if grant is None or grant[0]["role"] != "first":
             raise ValueError("first-pass work requires a signed first reviewer session")
+        actor, admission = grant
         root, frame, design, _ = _development_regeneration_inputs_locked(private_root)
         ranges = guided_context_ranges(root, frame)
         state_dir = directory / "frozen-review-state"
@@ -2214,6 +2228,10 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
                 audit_design_sha256=design["auditDesignSHA256"],
             ):
                 raise ValueError("first reviewer lacks the imported language qualification")
+            first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, now)
+            closure = _guided_first_pass_closure_record(frame, design, state_dir, admission, first, journal, now=now)
+            if closure is not None and operation != "submit":
+                raise ValueError("first-pass roster is sealed")
             if operation == "claim":
                 result = claim_first_pass_item.__wrapped__(
                     frame, design, state_dir, reviewer_id, epoch_seconds=now, resume=True,
@@ -2251,6 +2269,195 @@ def _development_first_pass_mutation(private_root: Path, token: str, operation: 
             return submit_first_pass_assignment.__wrapped__(
                 frame, design, state_dir, response, assignment_id, epoch_seconds=now,
             )
+
+
+def _guided_first_pass_evidence(frame: dict, design: dict, state_dir: Path,
+                                admission: dict, now: float) -> tuple[list[dict], list[dict]]:
+    """Validate signed scope and durable assignment provenance before any first-pass write."""
+    allowed = {row["actorID"]: row["language"] for row in admission["verification"]["assignments"]
+               if row["role"] == "first"}
+    languages = {item: doc["language"] for item, (doc, _) in item_index(frame).items()
+                 if item in design["reviewOrder"]}
+    entries = read_jsonl(state_dir / "submissions.jsonl")
+    first = [row for row in entries if row.get("queue") == "probability" and row.get("pass") == "first"]
+    ids = [row["itemID"] for row in first]
+    first_pass_roster_seal(design, ids)
+
+    def in_scope(row: dict) -> bool:
+        return (row.get("reviewerID") in allowed and row.get("itemID") in languages
+                and allowed[row["reviewerID"]] == languages[row["itemID"]]
+                and row.get("frameSHA256") == frame["frameSHA256"]
+                and row.get("auditDesignSHA256") == design["auditDesignSHA256"])
+
+    if any(not in_scope(row) for row in first):
+        raise ValueError("first-pass response differs from signed scope")
+    responses = {row["itemID"]: row for row in first}
+    journal = read_jsonl(state_dir / "first-pass-assignments.jsonl")
+    claims, active, completed = {}, {}, set()
+    last_epoch = 0.0
+    for event in journal:
+        assignment_id, action, epoch = event["assignmentID"], event["action"], event["epochSeconds"]
+        if not isinstance(assignment_id, str) or not assignment_id or type(epoch) not in (int, float) \
+                or not math.isfinite(epoch) or not last_epoch <= epoch <= now:
+            raise ValueError("invalid guided first-pass assignment journal")
+        last_epoch = epoch
+        if action == "claim":
+            if assignment_id in claims or not in_scope(event) or "predecessorAssignmentID" in event \
+                    or event["itemID"] in completed or any(
+                        claim["itemID"] == event["itemID"] or claim["reviewerID"] == event["reviewerID"]
+                        for claim in active.values()):
+                raise ValueError("first-pass assignment differs from signed scope or exclusive roster")
+            claims[assignment_id] = event
+            active[assignment_id] = dict(event)
+        elif assignment_id not in active or action not in {"renew", "release", "complete"}:
+            raise ValueError("invalid guided first-pass assignment transition")
+        if action in {"claim", "renew"}:
+            expires = event["expiresEpochSeconds"]
+            if type(expires) not in (int, float) or not math.isfinite(expires) \
+                    or not epoch < expires <= epoch + FIRST_PASS_LEASE_SECONDS \
+                    or expires > claims[assignment_id]["epochSeconds"] + design["sessionLimitSeconds"]:
+                raise ValueError("invalid guided first-pass assignment expiry")
+            active[assignment_id]["expiresEpochSeconds"] = expires
+        elif action in {"release", "complete"}:
+            claim = active.pop(assignment_id)
+            if action == "complete":
+                response = responses.get(claim["itemID"])
+                if response is None or response["reviewerID"] != claim["reviewerID"] \
+                        or event.get("submissionSHA256") != digest(response):
+                    raise ValueError("first-pass assignment completion does not bind its response")
+                completed.add(claim["itemID"])
+    recoverable = {claim["itemID"] for claim in active.values()
+                   if claim["itemID"] in responses
+                   and responses[claim["itemID"]]["reviewerID"] == claim["reviewerID"]}
+    if set(responses) != completed | recoverable:
+        raise ValueError("first-pass response lacks a durable assignment")
+    return first, journal
+
+
+def _first_pass_stop_reason(design: dict, count: int, timer: dict) -> str:
+    if timer["activeReviewers"]:
+        raise ValueError("first-pass roster has active reviewer timers")
+    if count == len(design["reviewOrder"]):
+        return "queueExhausted"
+    if timer["capReached"]:
+        return "personTimeCapReached"
+    if not _reserve_allows_next(design, count, timer["personSeconds"]):
+        return "frozenReserveReached"
+    raise ValueError("first-pass queue can still accept registered items")
+
+
+def _first_pass_closure_value(design: dict, admission: dict, first: list[dict],
+                              journal: list[dict], timers: list[dict], cutoff: float) -> dict:
+    if type(cutoff) not in (int, float) or not math.isfinite(cutoff) \
+            or any(type(event["epochSeconds"]) not in (int, float)
+                   or not math.isfinite(event["epochSeconds"]) or event["epochSeconds"] > cutoff
+                   for event in timers + journal):
+        raise ValueError("invalid first-pass closure cutoff")
+    roster = first_pass_roster_seal(design, [row["itemID"] for row in first])
+    timer = review_timer_summary(timers, design, now=cutoff)
+    reason = _first_pass_stop_reason(design, len(first), timer)
+    value = {
+        "schemaVersion": 1, "artifactKind": "developmentFirstPassClosure",
+        "campaignSHA256": admission["proposal"]["campaignSHA256"],
+        "admissionSHA256": admission["admissionSHA256"],
+        "auditDesignSHA256": design["auditDesignSHA256"],
+        "operatorID": admission["proposal"]["operatorID"],
+        "cutoffEpochSeconds": cutoff, "reason": reason,
+        "firstPassRosterSeal": roster, "firstPassResponsesSHA256": digest(first),
+        "assignmentJournalSHA256": digest(journal),
+        "timerEventCount": len(timers), "timerEventsSHA256": digest(timers),
+        "timerSummary": timer,
+        "unsubmittedItemIDs": [item for item in design["reviewOrder"]
+                               if item not in roster["firstPassItemIDs"]],
+    }
+    value["closureSHA256"] = digest(value)
+    return value
+
+
+def _guided_first_pass_closure_record(frame: dict, design: dict, state_dir: Path,
+                                     admission: dict, first: list[dict], journal: list[dict],
+                                     *, now: float, recover: bool = False) -> dict | None:
+    path = state_dir / "first-pass-closure.json"
+    roster_path = state_dir / "first-pass-roster-seal.json"
+    if not path.exists() and not path.is_symlink():
+        if roster_path.exists() or roster_path.is_symlink():
+            raise ValueError("first-pass roster lacks guarded closure evidence")
+        if read_jsonl(state_dir / "submissions.jsonl") != first or read_jsonl(state_dir / "adjudications.jsonl"):
+            raise ValueError("unexpected evidence before first-pass closure")
+        snapshot = _human_label_snapshot(frame, design, state_dir,
+                                         first_pass_roster_seal(design, [row["itemID"] for row in first]),
+                                         now=now)
+        calibration = snapshot["calibrationEvidence"]["sourceHumanLabelLog"]["timerEvents"]
+        allowed = {row["actorID"] for row in admission["verification"]["assignments"] if row["role"] == "first"}
+        if any(event["reviewerID"] not in allowed or type(event["epochSeconds"]) not in (int, float)
+               or not math.isfinite(event["epochSeconds"]) or event["epochSeconds"] > now
+               for event in snapshot["timerEvents"][len(calibration):]):
+            raise ValueError("first-pass timer events differ from signed scope")
+        active = _first_pass_assignments(state_dir)[1]
+        if not set(snapshot["timerSummary"]["activeReviewers"]) <= {claim["reviewerID"] for claim in active.values()}:
+            raise ValueError("first-pass timer lacks an active assignment")
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1 \
+            or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("guarded first-pass closure is unsafe")
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    timers = read_jsonl(state_dir / "timer-events.jsonl")
+    count, cutoff = receipt.get("timerEventCount"), receipt.get("cutoffEpochSeconds")
+    if type(count) is not int or not 0 <= count <= len(timers) \
+            or type(cutoff) not in (int, float) or not cutoff <= now \
+            or _first_pass_assignments(state_dir)[1]:
+        raise ValueError("invalid guarded first-pass closure history")
+    expected = _first_pass_closure_value(design, admission, first, journal, timers[:count], cutoff)
+    if receipt != expected:
+        raise ValueError("guarded first-pass closure differs from recorded evidence")
+    roster = receipt["firstPassRosterSeal"]
+    _human_label_snapshot(frame, design, state_dir, roster, now=now)
+    if not roster_path.exists() and not roster_path.is_symlink():
+        if not recover:
+            raise ValueError("guarded first-pass closure requires operator recovery")
+        immutable_private_json(roster_path, roster)
+    if roster_path.is_symlink() or not roster_path.is_file() or roster_path.stat().st_nlink != 1 \
+            or stat.S_IMODE(roster_path.stat().st_mode) != 0o600 \
+            or json.loads(roster_path.read_text(encoding="utf-8")) != roster:
+        raise ValueError("first-pass roster differs from guarded closure")
+    return receipt
+
+
+def _development_first_pass_closure(private_root: Path, token: str) -> dict:
+    """Close the global first-pass roster under current signed operator authority."""
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        raise ValueError("first-pass closure requires the signed operator session")
+    with state_transaction(directory):
+        actor = _development_actor_session_locked(private_root, token)
+        if actor is None or actor["role"] != "operator" or actor["language"] is not None:
+            raise ValueError("first-pass closure requires the signed operator session")
+        admission = _current_development_probability_admission_locked(private_root)
+        if actor["actorID"] != admission["proposal"]["operatorID"]:
+            raise ValueError("first-pass closure requires the signed operator session")
+        _, frame, design, _ = _development_regeneration_inputs_locked(private_root)
+        state_dir = directory / "frozen-review-state"
+        with state_transaction(state_dir):
+            now = time.time()
+            if now >= actor["expiresAtEpoch"]:
+                raise ValueError("operator authority expired")
+            first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, now)
+            existing = _guided_first_pass_closure_record(frame, design, state_dir, admission,
+                                                         first, journal, now=now, recover=True)
+            if existing is not None:
+                return existing
+            if _settle_first_pass_assignments(state_dir, design, now):
+                raise ValueError("first-pass roster has active assignments")
+            first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, now)
+            timers = read_jsonl(state_dir / "timer-events.jsonl")
+            receipt = _first_pass_closure_value(design, admission, first, journal, timers, now)
+            roster = receipt["firstPassRosterSeal"]
+            _human_label_snapshot(frame, design, state_dir, roster, now=now)
+            # Receipt commits the transition. A failed roster publication is recoverable
+            # only from the identical, validated receipt; first-pass mutations stay closed.
+            immutable_private_json(state_dir / "first-pass-closure.json", receipt)
+            immutable_private_json(state_dir / "first-pass-roster-seal.json", roster)
+            return receipt
 
 
 def development_probability_readiness(private_root: Path, actor: dict) -> dict:
@@ -3526,6 +3733,11 @@ def seal_first_pass(design: dict, state_dir: Path) -> dict:
 def export_human_label_log_unlocked(frame: dict, design: dict, state_dir: Path) -> dict:
     roster_path = state_dir / "first-pass-roster-seal.json"
     roster = json.loads(roster_path.read_text(encoding="utf-8")) if roster_path.is_file() else None
+    return _human_label_snapshot(frame, design, state_dir, roster)
+
+
+def _human_label_snapshot(frame: dict, design: dict, state_dir: Path, roster: dict | None,
+                          *, now: float | None = None) -> dict:
     timer_events = read_jsonl(state_dir / "timer-events.jsonl")
     value = {
         "schemaVersion": 1,
@@ -3538,7 +3750,7 @@ def export_human_label_log_unlocked(frame: dict, design: dict, state_dir: Path) 
         "reviewers": read_jsonl(state_dir / "reviewers.jsonl"),
         "qualifications": read_jsonl(state_dir / "qualifications.jsonl"),
         "timerEvents": timer_events,
-        "timerSummary": review_timer_summary(timer_events, design),
+        "timerSummary": review_timer_summary(timer_events, design, now=now),
         "firstPassRosterSeal": roster,
     }
     evidence = imported_calibration(state_dir)
