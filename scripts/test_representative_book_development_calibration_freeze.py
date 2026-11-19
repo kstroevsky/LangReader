@@ -201,6 +201,11 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
 
     second = server.issue_development_probability_actor_session(root, "synthetic-en-second", "second", "en")
     german = server.issue_development_probability_actor_session(root, "synthetic-German-reviewer", "first", "de")
+    early_adjudicator = server.issue_development_probability_actor_session(
+        root, "synthetic-en-adjudicator", "adjudicator", "en",
+    )
+    expect_invalid(lambda: server._development_adjudication_mutation(root, early_adjudicator, "claim", {}),
+                   "requires guarded first-pass closure")
     expect_invalid(lambda: mutate("claim", {}, second), "first reviewer session")
     expect_invalid(lambda: server._development_second_review_mutation(root, second, "claim", {}),
                    "requires guarded first-pass closure")
@@ -327,6 +332,19 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(lambda: review("renew", scope), "stale or expired")
     independent = review("claim", {})
     assert independent["assignmentID"] != scope["assignmentID"]
+    adjudicator_token = server.issue_development_probability_actor_session(
+        root, f"synthetic-{selected_language}-adjudicator", "adjudicator", selected_language,
+    )
+    other_adjudicator = server.issue_development_probability_actor_session(
+        root, f"synthetic-{other_language}-adjudicator", "adjudicator", other_language,
+    )
+
+    def adjudicate(operation, body, token=adjudicator_token):
+        return server._development_adjudication_mutation(root, token, operation, body)
+
+    expect_invalid(lambda: adjudicate("claim", {}), "requires completed independent review")
+    expect_invalid(lambda: adjudicate("claim", {}, selected_token), "adjudicator reviewer session")
+    expect_invalid(lambda: adjudicate("claim", {}, "x" * 43), "adjudicator reviewer session")
     selected_response = {"assignmentID": independent["assignmentID"], "itemID": selected_id,
                          "action": "invalid", "reason": "Synthetic disagreement"}
     expect_invalid(lambda: review("submit", {**selected_response, **scope}), "stale or expired")
@@ -361,6 +379,63 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(lambda: review("submit", {**selected_response, "reason": "Changed"}), "immutable")
     assert not server._review_assignments(state, "second")[1]
     assert review("claim", {})["item"] is None
+    second_bytes = second_journal.read_bytes()
+    submission_bytes = (state / "submissions.jsonl").read_bytes()
+    assert adjudicate("claim", {}, other_adjudicator)["item"] is None
+    claim = adjudicate("claim", {})
+    assert claim["item"]["itemID"] == selected_id
+    assert set(claim["item"]) == set(item)
+    assert claim["secondAnswer"] == {
+        "action": "invalid", "reason": "Synthetic disagreement", "lemma": None, "pos": None,
+    }
+    originals = {row["pass"]: row for row in server.read_jsonl(state / "submissions.jsonl")
+                 if row["itemID"] == selected_id}
+    assert claim["firstAnswer"] == server._answer_projection(originals["first"])
+    assert adjudicate("claim", {})["firstAnswer"] == claim["firstAnswer"]
+    assert adjudicate("claim", {})["assignmentID"] == claim["assignmentID"]
+    scope = {"assignmentID": claim["assignmentID"]}
+    expect_invalid(lambda: adjudicate("renew", scope, other_adjudicator), "signed scope")
+    assert adjudicate("renew", scope)["assignmentID"] == claim["assignmentID"]
+    assert adjudicate("pause", scope) == {"paused": True}
+    claim = adjudicate("claim", {})
+    assert claim["assignmentID"] != scope["assignmentID"]
+    resolution = {"assignmentID": claim["assignmentID"], "itemID": selected_id,
+                  "action": "cannotJudge", "reason": "Synthetic unresolved disagreement"}
+    expect_invalid(lambda: adjudicate("submit", {**resolution, **scope}), "stale or expired")
+    expect_invalid(lambda: adjudicate("submit", {**resolution, "reason": ""}), "requires a reason")
+    expect_invalid(lambda: adjudicate("submit", {**resolution, "action": "other"}), "invalid adjudication action")
+    timer_path = state / "timer-events.jsonl"
+    saved_timers = timer_path.read_bytes()
+    rows = server.read_jsonl(timer_path)
+    rows[-1]["assignmentID"] = independent["assignmentID"]
+    timer_path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    expect_invalid(lambda: adjudicate("submit", resolution), "valid assigned interval")
+    timer_path.write_bytes(saved_timers)
+
+    def interrupt_pause(path, value):
+        if path == timer_path and value["action"] == "pause":
+            raise OSError("synthetic adjudication pause interruption")
+        append(path, value)
+
+    with patch.object(server, "append_jsonl", side_effect=interrupt_pause):
+        try:
+            adjudicate("submit", resolution)
+        except OSError as error:
+            assert "synthetic adjudication pause interruption" in str(error)
+        else:
+            raise AssertionError("expected adjudication interruption")
+    adjudicated = adjudicate("submit", resolution)
+    assert adjudicated["accepted"] and adjudicated["replayed"]
+    assert adjudicate("submit", {**resolution, "reason": " Synthetic unresolved disagreement "}) == adjudicated
+    expect_invalid(lambda: adjudicate("submit", {**resolution, "reason": "Changed"}), "immutable")
+    saved = server.read_jsonl(state / "adjudications.jsonl")
+    assert len(saved) == 1 and saved[0]["firstSubmissionSHA256"] == server.digest(originals["first"])
+    assert saved[0]["secondSubmissionSHA256"] == server.digest(originals["second"])
+    assert adjudicated["adjudicationSHA256"] == server.digest(saved[0])
+    assert adjudicate("claim", {})["item"] is None
+    assert second_journal.read_bytes() == second_bytes
+    assert (state / "submissions.jsonl").read_bytes() == submission_bytes
+    assert review("submit", selected_response) == second_accepted
     assert close() == receipt
     assert journal_path.read_bytes() == first_bytes
     assert closure_path.read_bytes() == original
