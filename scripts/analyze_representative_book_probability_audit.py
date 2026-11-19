@@ -426,7 +426,8 @@ def precision_preflight(frame: dict, design: dict) -> dict:
     return result
 
 
-def evaluate(frame: dict, design: dict, export_index: dict, references: dict, human_log: dict, lambdas: dict[str, dict[str, int]]) -> dict:
+def evaluate(frame: dict, design: dict, export_index: dict, references: dict, human_log: dict, lambdas: dict[str, dict[str, int]],
+             *, output_bytes: dict[str, bytes] | None = None) -> dict:
     validate_design(frame, design)
     validate_reference_output(references, frame)
     validate_human_label_log(human_log, frame, design)
@@ -434,7 +435,7 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
         raise ValueError("analysis reference weights differ from the frozen audit design")
     references_by_id = {item["itemID"]: item for doc in references["documents"] for item in doc["items"]}
     labels = resolved_human_labels(human_log, design)
-    predictions = _load_predictions(frame, export_index)
+    predictions = _load_predictions(frame, export_index, output_bytes=output_bytes)
     pops = defaultdict(list)
     draws = defaultdict(list)
     for row in design["population"]:
@@ -650,7 +651,7 @@ def validate_sealed_analysis_inputs(
     reference_configuration_path: Path,
     archive_manifest_path: Path,
     repo_root: Path,
-) -> None:
+) -> dict[str, bytes] | None:
     for name, certificate in (("pre-output", parent), ("label/output", seal)):
         require_hash(certificate.get("certificateSHA256"), f"{name} certificateSHA256")
     validate_certificate(parent, phase="preOutput")
@@ -683,6 +684,20 @@ def validate_sealed_analysis_inputs(
         raise ValueError("analysis human-label records differ from label/output seal")
     if reference["referenceOutputSHA256"] != seal["referenceOutputSHA256"]:
         raise ValueError("analysis machine reference differs from label/output seal")
+    if "developmentProducerRunID" in parent:
+        from serve_representative_book_probability_audit import validated_development_archive
+        from freeze_representative_book_experiment import _build_probability_audit_label_output_seal
+
+        archive = validated_development_archive(archive_manifest_path, require_seal=True)
+        expected = _build_probability_audit_label_output_seal(
+            parent=parent, frame=frame, design=design, run_manifest=manifest,
+            human_log=human_log, reference_output=reference,
+            reference_configuration_path=reference_configuration_path, archive_manifest_path=archive_manifest_path,
+            development_archive=archive,
+        )
+        if expected != seal or archive["publishedSeal"] != seal:
+            raise ValueError("analysis seal differs from the published private development seal")
+        return archive["outputBytes"]
     configuration_hash = hashlib.sha256(reference_configuration_path.read_bytes()).hexdigest()
     if configuration_hash != parent["referenceConfigurationSHA256"]:
         raise ValueError("analysis reference configuration differs from pre-output freeze")
@@ -691,6 +706,7 @@ def validate_sealed_analysis_inputs(
     archive_hash = hashlib.sha256(archive_manifest_path.read_bytes()).hexdigest()
     if archive_hash != seal["archiveManifestSHA256"]:
         raise ValueError("analysis archive manifest differs from label/output seal")
+    return None
 
 
 def main() -> None:
@@ -726,6 +742,7 @@ def main() -> None:
     if missing:
         p.error("analysis requires " + ", ".join(missing))
     values = [json.loads(getattr(args, name.replace('-', '_')).read_text()) for name in ("frame","design","exports","reference","human-log","lambdas")]
+    output_bytes = None
     if args.label_output_seal:
         sealed_required = {
             "--pre-output-certificate": args.pre_output_certificate,
@@ -737,11 +754,11 @@ def main() -> None:
             p.error("sealed analysis requires " + ", ".join(missing))
         parent = json.loads(args.pre_output_certificate.read_text(encoding="utf-8"))
         seal = json.loads(args.label_output_seal.read_text(encoding="utf-8"))
-        validate_sealed_analysis_inputs(
+        output_bytes = validate_sealed_analysis_inputs(
             values[0], values[1], values[2], values[3], values[4], parent, seal,
             args.reference_configuration, args.archive_manifest, Path(__file__).resolve().parents[1],
         )
-    report = evaluate(*values)
+    report = evaluate(*values, output_bytes=output_bytes)
     if args.label_output_seal:
         report["labelOutputSealSHA256"] = certificate_identity(seal)
         report["evidenceMaturity"] = (

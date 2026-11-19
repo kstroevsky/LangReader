@@ -14,12 +14,14 @@ from unittest.mock import patch
 
 import serve_representative_book_probability_audit as server
 import build_representative_book_reference as reference_builder
-from analyze_representative_book_probability_audit import precision_preflight
+from analyze_representative_book_probability_audit import evaluate, precision_preflight, validate_sealed_analysis_inputs
 from build_representative_book_development_audit_inventory import build_inventory
 from test_representative_book_probability_audit import make_frame, make_reference
 from test_representative_book_development_calibration_preparation import expect_invalid
 import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
-from freeze_representative_book_experiment import build_probability_audit_preoutput_certificate
+from freeze_representative_book_experiment import (
+    build_probability_audit_label_output_seal, build_probability_audit_preoutput_certificate,
+)
 from representative_book_probability_audit_contract import (
     development_producer_binding, digest, read_development_source_bundles, sha,
     validate_development_regeneration_selection,
@@ -221,10 +223,15 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     def terminal(token=operator):
         return server._development_terminal_snapshot(root, token)
 
+    def seal_review(token=operator):
+        return server._development_label_output_seal(root, token)
+
     for token in (probability_token, second, "x" * 43):
         expect_invalid(lambda: close(token), "signed operator session")
         expect_invalid(lambda: terminal(token), "signed operator session")
+        expect_invalid(lambda: seal_review(token), "signed operator session")
     expect_invalid(terminal, "requires guarded first-pass closure")
+    expect_invalid(seal_review, "requires a terminal review snapshot")
     expect_invalid(close, "queue can still accept")
     claim = mutate("claim", {})
     expect_invalid(close, "active assignments")
@@ -488,6 +495,73 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(lambda: server.export_human_label_log_unlocked(frame, design, state), "differs from recorded evidence")
     timer_path.write_bytes(timer_path.read_bytes()[:-1])
     assert terminal() == snapshot
+
+    archive_path = state.parent / "private-archive-manifest.json"
+    seal_path = state.parent / "label-output-seal.json"
+    config_path = package / "reference-configurations.json"
+    def build_seal(path=archive_path, **changes):
+        return build_probability_audit_label_output_seal(**{
+            "parent": certificate, "frame": frame, "design": design, "run_manifest": manifest,
+            "human_log": snapshot["humanLabelLog"], "reference_output": reference,
+            "reference_configuration_path": config_path, "archive_manifest_path": path, **changes,
+        })
+
+    def validate_seal(value):
+        return validate_sealed_analysis_inputs(frame, design, manifest, reference, snapshot["humanLabelLog"],
+                                               certificate, value, config_path, archive_path, repo)
+
+    empty_archive = write_json(state.parent / "empty-archive.json", {})
+    expect_invalid(lambda: build_seal(empty_archive), "canonical private archive")
+    original_publish = server.immutable_private_json
+    def interrupt_seal(path, value):
+        if path == seal_path:
+            raise ValueError("synthetic interruption before seal publication")
+        original_publish(path, value)
+
+    with patch.object(server, "immutable_private_json", side_effect=interrupt_seal):
+        expect_invalid(seal_review, "synthetic interruption")
+    assert archive_path.is_file() and not seal_path.exists()
+    archive_bytes = archive_path.read_bytes()
+    archive = json.loads(archive_bytes)
+    assert archive["terminalSnapshotSHA256"] == snapshot["terminalSnapshotSHA256"]
+    assert archive["admissionSHA256"] == admission["admissionSHA256"]
+    assert archive["producerBinding"] == binding
+    assert archive["memberFileSHA256"][str(timer_path.relative_to(root))] == sha(timer_path)
+    assert archive["memberFileSHA256"][str(outputs[0].relative_to(root))] == sha(outputs[0])
+    assert all("actor-sessions" not in member for member in archive["memberFileSHA256"])
+    expect_invalid(lambda: validate_seal(build_seal()), "missing from selected private development root")
+    seal = seal_review()
+    assert archive_path.read_bytes() == archive_bytes
+    assert seal == seal_review() == build_seal()
+    assert seal["developmentTerminalSnapshotSHA256"] == snapshot["terminalSnapshotSHA256"]
+    assert seal["developmentAdmissionSHA256"] == admission["admissionSHA256"]
+    assert seal["missingFirstReviewItemIDs"] == snapshot["missingFirstReviewItemIDs"]
+    assert seal["archiveManifestSHA256"] == sha(archive_path)
+    assert stat.S_IMODE(seal_path.stat().st_mode) == stat.S_IMODE(archive_path.stat().st_mode) == 0o600
+    captured = validate_seal(seal)
+    assert captured == {str(path): path.read_bytes() for path in outputs}
+    altered = {**seal, "releaseBoundary": "release approved"}
+    altered["certificateSHA256"] = digest({key: value for key, value in altered.items() if key != "certificateSHA256"})
+    expect_invalid(lambda: validate_seal(altered), "releaseBoundary")
+    for path in (timer_path, outputs[0], signoff, archive_path):
+        raw = path.read_bytes()
+        path.write_bytes(raw + b"\n")
+        expect_invalid(lambda: validate_seal(seal), "")
+        path.write_bytes(raw)
+    removed_member = json.loads(archive_bytes)
+    removed_member["memberFileSHA256"].pop(str(timer_path.relative_to(root)))
+    removed_member["archiveSHA256"] = digest({key: value for key, value in removed_member.items() if key != "archiveSHA256"})
+    archive_path.write_text(json.dumps(removed_member))
+    expect_invalid(lambda: build_seal(), "manifest differs")
+    archive_path.write_bytes(archive_bytes)
+    original_output = outputs[0].read_bytes()
+    outputs[0].write_bytes(b"invalid after capture")
+    # Registered evaluation consumes the exact validated bytes, never reopens the changed output.
+    result = evaluate(frame, design, manifest, reference, snapshot["humanLabelLog"],
+                      design["registeredLambdas"], output_bytes=captured)
+    outputs[0].write_bytes(original_output)
+    assert result == evaluate(frame, design, manifest, reference, snapshot["humanLabelLog"], design["registeredLambdas"])
+    assert seal_review() == seal
     return probability_token
 
 

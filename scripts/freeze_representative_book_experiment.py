@@ -556,6 +556,24 @@ def build_probability_audit_label_output_seal(
     reference_configuration_path: Path,
     archive_manifest_path: Path,
 ) -> dict:
+    archive = None
+    if "developmentProducerRunID" in parent:
+        from serve_representative_book_probability_audit import validated_development_archive
+
+        archive = validated_development_archive(archive_manifest_path)
+    return _build_probability_audit_label_output_seal(
+        parent=parent, frame=frame, design=design, run_manifest=run_manifest,
+        human_log=human_log, reference_output=reference_output,
+        reference_configuration_path=reference_configuration_path, archive_manifest_path=archive_manifest_path,
+        development_archive=archive,
+    )
+
+
+def _build_probability_audit_label_output_seal(
+    *, parent: dict, frame: dict, design: dict, run_manifest: dict, human_log: dict,
+    reference_output: dict, reference_configuration_path: Path, archive_manifest_path: Path,
+    development_archive: dict | None,
+) -> dict:
     validate_audit_certificate(parent, phase="preOutput")
     validate_audit_frame(frame)
     validate_design(frame, design)
@@ -571,9 +589,23 @@ def build_probability_audit_label_output_seal(
     validate_human_label_log(human_log, frame, design)
     validate_reference_output(reference_output, frame)
     validate_development_producer_outputs(parent, run_manifest, reference_output)
-    if sha256_file(reference_configuration_path) != parent["referenceConfigurationSHA256"]:
-        raise ValueError("actual reference configuration differs from pre-output freeze")
-    configuration_index = json.loads(reference_configuration_path.read_text(encoding="utf-8"))
+    if "developmentProducerRunID" in parent:
+        if development_archive is None:
+            raise ValueError("producer-bound development requires a validated terminal private archive")
+        captured = development_archive["inputs"]
+        terminal = development_archive["terminal"]
+        if (frame, design, parent, run_manifest, reference_output, human_log) != (
+            captured["frame"], captured["design"], captured["certificate"], captured["schedule"],
+            captured["reference"], terminal["humanLabelLog"],
+        ) or reference_configuration_path.resolve() != development_archive["configurationPath"].resolve():
+            raise ValueError("seal inputs differ from the validated private development archive")
+        configuration_index = captured["configurations"]
+        archive_hash = development_archive["archiveManifestSHA256"]
+    else:
+        if sha256_file(reference_configuration_path) != parent["referenceConfigurationSHA256"]:
+            raise ValueError("actual reference configuration differs from pre-output freeze")
+        configuration_index = json.loads(reference_configuration_path.read_text(encoding="utf-8"))
+        archive_hash = sha256_file(archive_manifest_path)
     validate_configuration_output(frame, configuration_index, reference_output)
     actions = set(parent.get("actionAuthorization", []))
     if "checkpointExports" not in actions or "machineReference" not in actions:
@@ -597,6 +629,10 @@ def build_probability_audit_label_output_seal(
                 and human_log.get("timerSummary", {}).get("capReached") is not True:
             raise ValueError("unresolved disagreement requires an exhausted frozen person-time cap")
     missing_first: list[str] = []
+    if development_archive is not None:
+        if roster is None:
+            raise ValueError("guided development seal requires a sealed realized first-pass roster")
+        missing_first = terminal["missingFirstReviewItemIDs"]
     if parent["purpose"] == "confirmatoryReleaseEvaluation":
         planned = set(design["reviewOrder"])
         first = {
@@ -626,11 +662,15 @@ def build_probability_audit_label_output_seal(
         "scheduledRunManifestSHA256": run_manifest.get("scheduledRunManifestSHA256") or audit_digest(run_manifest),
         "humanLabelLogSHA256": human_log["humanLabelLogSHA256"],
         "referenceOutputSHA256": reference_output["referenceOutputSHA256"],
-        "archiveManifestSHA256": sha256_file(archive_manifest_path),
+        "archiveManifestSHA256": archive_hash,
         "humanReliability": reliability,
         "missingFirstReviewItemIDs": missing_first,
         "releaseBoundary": parent["releaseBoundary"],
     }
+    if development_archive is not None:
+        value.update(developmentTerminalSnapshotSHA256=terminal["terminalSnapshotSHA256"],
+                     developmentAdmissionSHA256=terminal["admissionSHA256"],
+                     developmentProducerBinding=terminal["producerBinding"])
     value["certificateSHA256"] = audit_digest(value)
     validate_audit_certificate(value, phase="labelOutputSeal", parent=parent)
     return value
@@ -1323,6 +1363,8 @@ def main() -> int:
             if missing:
                 parser.error("probabilityAudit labelOutputSeal requires " + ", ".join(missing))
             parent = json.loads(args.pre_output_certificate.read_text(encoding="utf-8"))
+            if "developmentProducerRunID" in parent:
+                parser.error("producer-bound development seal publication requires the signed campaign operator")
             output = build_probability_audit_label_output_seal(
                 parent=parent,
                 frame=frame,

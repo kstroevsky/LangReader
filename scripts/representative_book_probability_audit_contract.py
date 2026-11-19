@@ -1092,6 +1092,19 @@ def validate_certificate(value: dict, *, phase: str, parent: dict | None = None)
         for field in ("frameSHA256", "auditDesignSHA256", "referenceConfigurationSHA256", "harnessSHA256", "rulesSHA256", "reservationInventorySHA256", "role", "purpose"):
             if value.get(field) != parent.get(field):
                 raise ValueError(f"label seal changed frozen {field}")
+        if value.get("releaseBoundary") != parent.get("releaseBoundary"):
+            raise ValueError("label seal changed frozen releaseBoundary")
+        guided_fields = {"developmentTerminalSnapshotSHA256", "developmentAdmissionSHA256",
+                         "developmentProducerBinding"}
+        if "developmentProducerRunID" in parent:
+            for field in ("developmentTerminalSnapshotSHA256", "developmentAdmissionSHA256"):
+                require_hash(value.get(field), field)
+            if value.get("developmentProducerBinding") != development_producer_binding(
+                parent, parent["developmentSourceBundleBindingSHA256"],
+            ) or parent.get("releaseBoundary") != "development evidence only; holdout and overall release pass are unauthorized":
+                raise ValueError("guided development seal changed the producer or release boundary")
+        elif guided_fields & set(value):
+            raise ValueError("guided development seal requires a producer-bound pre-output certificate")
         for field in ("scheduledRunManifestSHA256", "humanLabelLogSHA256", "referenceOutputSHA256", "archiveManifestSHA256"):
             require_hash(value.get(field), field)
         reliability = value.get("humanReliability")

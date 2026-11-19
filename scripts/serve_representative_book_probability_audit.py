@@ -2758,6 +2758,227 @@ def _development_terminal_snapshot(private_root: Path, token: str) -> dict:
             return value
 
 
+_DEVELOPMENT_ARCHIVE_NAME = "private-archive-manifest.json"
+_DEVELOPMENT_SEAL_NAME = "label-output-seal.json"
+_DEVELOPMENT_HUMAN_LOG_NAME = "terminal-human-log.json"
+
+
+def _validated_terminal_snapshot_locked(frame: dict, design: dict, state_dir: Path,
+                                        admission: dict) -> dict:
+    if not _terminal_exists(state_dir):
+        raise ValueError("development archive requires a terminal review snapshot")
+    snapshot = _read_terminal_snapshot(state_dir)
+    cutoff = snapshot["cutoffEpochSeconds"]
+    if type(cutoff) not in (int, float) or not math.isfinite(cutoff) or cutoff > time.time():
+        raise ValueError("invalid terminal review cutoff")
+    if _terminal_evidence_hashes(state_dir) != snapshot["evidenceFileSHA256"]:
+        raise ValueError("terminal review evidence differs from recorded evidence")
+    first, journal = _guided_first_pass_evidence(frame, design, state_dir, admission, cutoff)
+    closure = _guided_first_pass_closure_record(frame, design, state_dir, admission,
+                                                first, journal, now=cutoff)
+    if closure is None or _terminal_snapshot_value(frame, design, state_dir, admission, closure, cutoff) != snapshot:
+        raise ValueError("terminal review snapshot differs from recorded evidence")
+    return snapshot
+
+
+def _archive_member(root: Path, path: Path, *, optional: bool = False) -> tuple[str, bytes | None]:
+    """Read an explicitly selected independent file, never an arbitrary directory tree."""
+    path = path if path.is_absolute() else root / path
+    if not path.is_relative_to(root) or ".." in path.parts \
+            or any(part.casefold() == "confirmatory" for part in path.relative_to(root).parts):
+        raise ValueError("archive member must stay within the private development root")
+    relative = str(path.relative_to(root))
+    if optional and not path.exists() and not path.is_symlink():
+        return relative, None
+    selected = private_file(root, path, "development archive member")
+    if selected.stat().st_nlink != 1:
+        raise ValueError("development archive member must be an independent regular file")
+    return relative, selected.read_bytes()
+
+
+def _development_archive_inputs_locked(private_root: Path, admission: dict, package: Path,
+                                       frame: dict, design: dict, *, actor: dict | None = None) -> dict:
+    """Capture the private in-place archive under the campaign and review-state locks.
+
+    The caller has revalidated signed admission and regeneration before taking the
+    review-state lock. An existing archive is validated against the same explicit
+    member set on every seal or analysis. No actor session stores are archived.
+    """
+    root = private_root.resolve()
+    directory = development_campaign_dir(root)
+    state = directory / "frozen-review-state"
+    snapshot = _validated_terminal_snapshot_locked(frame, design, state, admission)
+    human_log_path = directory / _DEVELOPMENT_HUMAN_LOG_NAME
+    manifest_path = directory / _DEVELOPMENT_ARCHIVE_NAME
+    if actor is not None:
+        if time.time() >= actor["expiresAtEpoch"]:
+            raise ValueError("operator authority expired")
+        immutable_private_json(human_log_path, snapshot["humanLabelLog"])
+
+    members: dict[str, str | None] = {}
+
+    def capture(path: Path, *, optional: bool = False, expected: str | None = None) -> bytes | None:
+        name, raw = _archive_member(root, path, optional=optional)
+        checksum = hashlib.sha256(raw).hexdigest() if raw is not None else None
+        if expected is not None and checksum != expected:
+            raise ValueError("development archive member differs from bound evidence")
+        if name in members and members[name] != checksum:
+            raise ValueError("development archive member changed during capture")
+        members[name] = checksum
+        return raw
+
+    def record(path: Path, *, expected: str | None = None) -> dict:
+        value = json.loads(capture(path, expected=expected))
+        if not isinstance(value, dict):
+            raise ValueError("development archive record must be an object")
+        return value
+
+    for name in ("campaign.json", "calibration-design.json", "calibration-preparation.json",
+                 "calibration-authorization-verification.json", "calibration-authorization-locator.json",
+                 "calibration-evidence-source.json", "calibration-freeze.json", "regeneration-selection.json",
+                 "probability-admission.json"):
+        capture(directory / name)
+    if record(directory / "probability-admission.json") != admission:
+        raise ValueError("development archive admission changed during capture")
+    for name in _CALIBRATION_SOURCE_FILES:
+        capture(directory / name, optional=True)
+    for name, checksum in snapshot["evidenceFileSHA256"].items():
+        raw = capture(state / name, optional=checksum is None, expected=checksum)
+        if checksum is None and raw is not None:
+            raise ValueError("unexpected terminal review evidence")
+    if record(_terminal_path(state)) != snapshot or record(human_log_path) != snapshot["humanLabelLog"]:
+        raise ValueError("development archive differs from terminal human evidence")
+
+    # Original and selected producer artifacts, including every referenced bundle
+    # and completed checkpoint output. The signed admission independently verifies
+    # the selected inputs, outputs, model resources and producer provenance.
+    selected = {}
+    output_bytes = {}
+    evidence_paths = admission["evidencePaths"]
+    validation = admission["proposal"]["independentValidation"]
+    verification = admission["verification"]
+    signoff = record(Path(evidence_paths["signoffPath"]), expected=validation["signoffFileSHA256"])
+    capture(Path(evidence_paths["signoffSignaturePath"]), expected=validation["signatureSHA256"])
+    authorization = record(Path(evidence_paths["authorizationPath"]), expected=verification["authorizationFileSHA256"])
+    capture(Path(evidence_paths["signaturePath"]), expected=verification["signatureSHA256"])
+    selected_hashes = {
+        "configurations": signoff["referenceConfigurationFileSHA256"],
+        "reference": signoff["referenceFileSHA256"],
+        "schedule": signoff["scheduledRunManifestFileSHA256"],
+        "certificate": signoff["originalProducerCertificateFileSHA256"],
+    }
+    for producer_root in (root, package):
+        inputs = {key: record(producer_root / filename, expected=selected_hashes.get(key)
+                             if producer_root == package else None) for key, filename in INPUT_FILES.items()}
+        bundle_hashes = {}
+        for document_id, path in inputs["bundles"].items():
+            raw = capture(producer_root / Path(path))
+            bundle_hashes[document_id] = hashlib.sha256(raw).hexdigest()
+        for row in inputs["schedule"]["runs"]:
+            if row["status"] in {"validOutput", "undetermined"}:
+                path = producer_root / Path(row["outputPath"])
+                raw = capture(path, expected=row["outputSHA256"])
+                if producer_root == package:
+                    output_bytes[str(Path(row["outputPath"]))] = raw
+        if producer_root == package:
+            if digest(bundle_hashes) != signoff["sourceBundleBindingSHA256"]:
+                raise ValueError("archive source bundle bytes differ from signed producer evidence")
+            selected = inputs
+    if selected["frame"] != frame or selected["design"] != design \
+            or development_producer_binding(selected["certificate"],
+                admission["proposal"]["producerBinding"]["sourceBundleBindingSHA256"]) != snapshot["producerBinding"]:
+        raise ValueError("development archive producer differs from signed admission")
+
+    locator = record(directory / "calibration-authorization-locator.json")
+    calibration = record(Path(locator["authorizationPath"]), expected=locator["authorizationFileSHA256"])
+    capture(Path(locator["signaturePath"]), expected=locator["signatureSHA256"])
+    for name in ("operatorEvidence", "independentVerifierEvidence"):
+        capture(Path(calibration[name + "Path"]), expected=calibration[name + "SHA256"])
+    for name in ("validationEvidence", "independentVerificationEvidence"):
+        capture(package / Path(signoff[name + "Path"]), expected=signoff[name + "SHA256"])
+    capture(Path(authorization["staffingEvidencePath"]), expected=authorization["staffingEvidenceSHA256"])
+    diagnostic_reference = record(root / "independent-diagnostic-reference.json")
+    for row in diagnostic_reference["items"]:
+        capture(Path(row["verificationEvidencePath"]), expected=row["verificationEvidenceSHA256"])
+
+    archive = {
+        "schemaVersion": 1, "artifactKind": "developmentPrivateArchiveManifest",
+        "storage": "inPlacePrivateCampaign", "role": "development",
+        "campaignSHA256": snapshot["campaignSHA256"], "admissionSHA256": snapshot["admissionSHA256"],
+        "terminalSnapshotSHA256": snapshot["terminalSnapshotSHA256"],
+        "producerBinding": snapshot["producerBinding"], "operatorID": snapshot["operatorID"],
+        "memberFileSHA256": members,
+    }
+    archive["archiveSHA256"] = digest(archive)
+    if actor is not None:
+        if time.time() >= actor["expiresAtEpoch"]:
+            raise ValueError("operator authority expired")
+        immutable_private_json(manifest_path, archive)
+    _, raw = _archive_member(root, manifest_path)
+    if stat.S_IMODE(manifest_path.stat().st_mode) != 0o600 or json.loads(raw) != archive:
+        raise ValueError("private archive manifest differs from actual campaign evidence")
+    return {"archive": archive, "archiveManifestSHA256": hashlib.sha256(raw).hexdigest(),
+            "terminal": snapshot, "inputs": selected, "outputBytes": output_bytes,
+            "configurationPath": package / INPUT_FILES["configurations"]}
+
+
+def validated_development_archive(archive_manifest_path: Path, *, require_seal: bool = False) -> dict:
+    """Revalidate canonical private campaign evidence for sealing and analysis."""
+    path = archive_manifest_path.absolute()
+    if path.name != _DEVELOPMENT_ARCHIVE_NAME or path.parent.name != ".development-audit-campaign" \
+            or ".." in path.parts or any(part.casefold() == "confirmatory" for part in path.parts) \
+            or any(part.is_symlink() for part in (path, *path.parents)) or not path.is_file():
+        raise ValueError("producer-bound development requires its canonical private archive manifest")
+    root = path.parent.parent
+    with state_transaction(path.parent):
+        admission = _current_development_probability_admission_locked(root)
+        package, frame, design, _ = _development_regeneration_inputs_locked(root)
+        with state_transaction(path.parent / "frozen-review-state"):
+            archive = _development_archive_inputs_locked(root, admission, package, frame, design)
+            if require_seal:
+                seal_path = path.parent / _DEVELOPMENT_SEAL_NAME
+                _, raw = _archive_member(root, seal_path)
+                if stat.S_IMODE(seal_path.stat().st_mode) != 0o600:
+                    raise ValueError("published development seal is unsafe")
+                archive["publishedSeal"] = json.loads(raw)
+            return archive
+
+
+def _development_label_output_seal(private_root: Path, token: str) -> dict:
+    """Publish an immutable archive and label/output seal for the signed operator."""
+    from freeze_representative_book_experiment import _build_probability_audit_label_output_seal
+
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        raise ValueError("development seal requires the signed operator session")
+    with state_transaction(directory):
+        actor = _development_actor_session_locked(private_root, token)
+        if actor is None or actor["role"] != "operator" or actor["language"] is not None:
+            raise ValueError("development seal requires the signed operator session")
+        admission = _current_development_probability_admission_locked(private_root)
+        if actor["actorID"] != admission["proposal"]["operatorID"]:
+            raise ValueError("development seal requires the signed operator session")
+        package, frame, design, _ = _development_regeneration_inputs_locked(private_root)
+        with state_transaction(directory / "frozen-review-state"):
+            archive = _development_archive_inputs_locked(private_root, admission, package, frame, design, actor=actor)
+            inputs = archive["inputs"]
+            seal = _build_probability_audit_label_output_seal(
+                parent=inputs["certificate"], frame=frame, design=design, run_manifest=inputs["schedule"],
+                human_log=archive["terminal"]["humanLabelLog"], reference_output=inputs["reference"],
+                reference_configuration_path=archive["configurationPath"],
+                archive_manifest_path=directory / _DEVELOPMENT_ARCHIVE_NAME, development_archive=archive,
+            )
+            if time.time() >= actor["expiresAtEpoch"]:
+                raise ValueError("operator authority expired")
+            seal_path = directory / _DEVELOPMENT_SEAL_NAME
+            if seal_path.exists() and seal_path.stat().st_nlink != 1:
+                raise ValueError("published development seal is unsafe")
+            immutable_private_json(seal_path, seal)
+            if seal_path.stat().st_nlink != 1:
+                raise ValueError("published development seal is unsafe")
+            return seal
+
+
 def development_probability_readiness(private_root: Path, actor: dict) -> dict:
     """Operator-only setup status, with outcome-free workload and effort projections."""
     directory = development_campaign_dir(private_root)
