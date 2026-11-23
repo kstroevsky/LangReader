@@ -26,8 +26,12 @@ extension ReaderWindowController {
 
     private func scheduleVocabularyPreparationPerformanceAutomationIfNeeded() {
         guard ProcessInfo.processInfo.environment["LEAFVOCAB_PREPARATION_AUTOMATION"] == "1",
-              let documentID = currentFileMD5,
-              performanceVocabularyPreparationDocumentIDs.insert(documentID).inserted else { return }
+              let documentID = currentFileMD5 else { return }
+        if currentDocumentKind == .epub,
+           currentWebPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
+        guard performanceVocabularyPreparationDocumentIDs.insert(documentID).inserted else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.currentFileMD5 == documentID else { return }
             self.vocabularyPreparationCoordinator.resetForCurrentDocument()

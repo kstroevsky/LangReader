@@ -586,17 +586,20 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
         // contains a trustworthy resolved lemma, an exact case-sensitive base
         // spelling may join that anchor. This preserves established base-form
         // coverage without merging capitalized German homographs.
-        let resolvedAnchors = Set(records.compactMap { record -> VocabularyLexicalAnchorID? in
-            record.analysis.anchor.resolvedLemma == nil ? nil : record.analysis.anchor
-        })
+        var resolvedAnchorsByExactLemma: [String: Set<VocabularyLexicalAnchorID>] = [:]
+        for record in records {
+            guard let lemma = record.analysis.anchor.resolvedLemma else { continue }
+            let exactLemma = VocabularyTextPolicy.normalizedVocabularyText(lemma)
+                .precomposedStringWithCanonicalMapping
+            resolvedAnchorsByExactLemma[exactLemma, default: []].insert(record.analysis.anchor)
+        }
         records = records.map { record in
             guard case let .exactSurface(surface) = record.analysis.anchor.basis else {
                 return record
             }
-            let compatible = resolvedAnchors.filter { anchor in
-                guard let lemma = anchor.resolvedLemma else { return false }
-                return VocabularyTextPolicy.surfaceMatchesLemmaExactly(surface, lemma)
-            }
+            let exactSurface = VocabularyTextPolicy.normalizedVocabularyText(surface)
+                .precomposedStringWithCanonicalMapping
+            let compatible = resolvedAnchorsByExactLemma[exactSurface] ?? []
             guard compatible.count == 1, let anchor = compatible.first else { return record }
             return OccurrenceRecord(
                 analysis: VocabularyOccurrenceAnalysis(

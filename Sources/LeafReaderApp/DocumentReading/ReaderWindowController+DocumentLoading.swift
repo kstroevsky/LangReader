@@ -229,6 +229,7 @@ extension ReaderWindowController {
                 self.currentWebPlainText = plainText
                 self.invalidateDocumentAgentIndex()
                 self.scheduleDocumentEmbeddingWarmup(priorityPageIndex: self.currentEmbeddingPriorityIndex())
+                self.schedulePerformanceAutomationIfNeeded(for: self.currentDocumentKind)
             }
         }
     }
