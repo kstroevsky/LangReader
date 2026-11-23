@@ -689,6 +689,7 @@ element('probability-readiness-refresh').addEventListener('click',showProbabilit
 const probabilityOperatorActions={
   regenerationRequired:{path:'/api/development-regeneration/prepare',label:'Prepare regeneration'},
   regenerationSelectionRequired:{path:'/api/development-regeneration/select',label:'Select regeneration'},
+  fidelityReviewRequired:{path:'/api/development-fidelity-review/prepare',label:'Prepare fidelity review package'},
   firstPassClosureRequired:{path:'/api/development-probability/close-first-pass',label:'Close first pass'},
   terminalFreezeRequired:{path:'/api/development-probability/freeze-terminal',label:'Freeze terminal review'},
   terminalFrozen:{path:'/api/development-probability/seal',label:'Seal label output'},
@@ -2318,6 +2319,142 @@ def _validated_campaign_regeneration_selection(root: Path, frame: dict, identity
     return selection
 
 
+def _development_fidelity_review_package_locked(private_root: Path) -> tuple[Path, dict]:
+    """Recompute the exact selected-package evidence a fidelity reviewer must inspect."""
+    signed, calibration = _verified_development_calibration_authorization(private_root)
+    root, frame, _, identity = _development_regeneration_inputs_locked(private_root)
+    certificate, _ = read_private(root, root / INPUT_FILES["certificate"], "certificate")
+    index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+    selection = _validated_campaign_regeneration_selection(
+        root, frame, identity, signed, certificate, index,
+    )
+    inventory, feasibility = build_inventory_with_feasibility(
+        root, Path(__file__).resolve().parents[1],
+    )
+    for name, filename in INPUT_FILES.items():
+        if filename in identity["inputFileSHA256"] \
+                and inventory["rawInputFileSHA256"][name] != identity["inputFileSHA256"][filename]:
+            raise ValueError("fidelity review inventory differs from selected regeneration inputs")
+
+    selected_files = {
+        name: {
+            "path": str(development_package_path(root, root / filename)),
+            "sha256": inventory["rawInputFileSHA256"][name],
+        }
+        for name, filename in INPUT_FILES.items()
+    }
+    document_identity = {row["documentID"]: row for row in inventory["documentIdentity"]}
+    source_bundles = [
+        {
+            "documentID": document_id,
+            "path": str(development_package_path(root, Path(path))),
+            "sha256": document_identity[document_id]["bundleFileSHA256"],
+        }
+        for document_id, path in sorted(index.items())
+    ]
+    manifest, _ = read_private(root, root / INPUT_FILES["schedule"], "scheduled run manifest")
+    selected_outputs = {
+        (row["documentID"], row["mode"]): row for row in inventory["selectedOutputs"]
+    }
+    scheduled_outputs = []
+    for row in sorted(manifest["runs"], key=lambda item: (item["documentID"], item["mode"])):
+        selected = selected_outputs[(row["documentID"], row["mode"])]
+        evidence = {
+            "documentID": row["documentID"], "mode": row["mode"], "status": row["status"],
+            "sourceSHA256": row["sourceSHA256"],
+        }
+        if row["status"] in {"validOutput", "undetermined"}:
+            output = development_package_path(root, Path(row["outputPath"]))
+            if not output.is_file() or output.stat().st_nlink != 1:
+                raise ValueError("fidelity review requires independent scheduled output files")
+            evidence.update(path=str(output), sha256=selected["outputSHA256"])
+        scheduled_outputs.append(evidence)
+
+    raw = inventory["rawInputFileSHA256"]
+    precision = inventory["selectedPrecisionBinding"]
+    signoff_bindings = {
+        "frameSHA256": inventory["frameSHA256"],
+        "auditDesignSHA256": inventory["auditDesignSHA256"],
+        "referenceConfigurationFileSHA256": raw["configurations"],
+        "referenceFileSHA256": raw["reference"],
+        "referenceOutputSHA256": inventory["referenceOutputSHA256"],
+        "scheduledRunManifestSHA256": inventory["scheduledRunManifestSHA256"],
+        "scheduledRunManifestFileSHA256": raw["schedule"],
+        "selectedOutputSHA256": inventory["selectedOutputSHA256"],
+        "sourceBundleBindingSHA256": inventory["sourceBundleBindingSHA256"],
+        "referenceResourcesBindingSHA256": precision["referenceResourcesBindingSHA256"],
+        "originalProducerCertificateFileSHA256": raw["certificate"],
+        "originalProducerCertificateSHA256": inventory["originalProducerCertificateSHA256"],
+        "selectedPrecisionBindingSHA256": precision["selectedPrecisionBindingSHA256"],
+    }
+    package = {
+        "schemaVersion": 1,
+        "artifactKind": "developmentFidelityIntegrityReviewPackage",
+        "role": "development",
+        "sampledScope": "sampledTextAndIndex",
+        "selectionSHA256": selection["selectionSHA256"],
+        "operatorID": signed["operatorID"],
+        "independentVerifierID": signed["independentVerifierID"],
+        "trustedVerifierKeySHA256": calibration["trustedVerifierKeySHA256"],
+        "selectedFiles": selected_files,
+        "sourceBundles": source_bundles,
+        "documentIdentity": inventory["documentIdentity"],
+        "scheduledOutputs": scheduled_outputs,
+        "referenceResources": inventory["referenceResources"],
+        "historicalProducer": inventory["historicalProducer"],
+        "currentEnvironment": inventory["currentEnvironment"],
+        "designPrecisionPreflight": inventory["designPrecisionPreflight"],
+        "selectedPrecisionBinding": precision,
+        "feasibility": feasibility,
+        "currentGaps": inventory["gaps"],
+        "requiredSignoffBindings": signoff_bindings,
+        "reviewRequirements": {
+            "validationOwnerEvidenceRequired": True,
+            "independentVerifierEvidenceRequired": True,
+            "validationOwnerMustDifferFromIndependentVerifier": True,
+            "independentVerifierSignatureRequired": True,
+        },
+        "releaseEvidenceAuthorized": False,
+    }
+    package["reviewPackageSHA256"] = digest(package)
+    return root, package
+
+
+def prepare_development_fidelity_review(private_root: Path, actor: dict) -> dict:
+    """Persist the deterministic review package without creating human approval evidence."""
+    if actor.get("role") != "operator":
+        raise ValueError("fidelity review preparation requires an operator")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        signed, _ = _verified_development_calibration_authorization(private_root)
+        if actor.get("actorID") != signed["operatorID"] or actor.get("language") is not None:
+            raise ValueError("fidelity review preparation requires the authorized named operator")
+        root, package = _development_fidelity_review_package_locked(private_root)
+        path = root / "fidelity-integrity-review-package.json"
+        immutable_private_json(path, package)
+        if path.stat().st_nlink != 1 or stat.S_IMODE(path.stat().st_mode) != 0o600:
+            raise ValueError("published fidelity review package is unsafe")
+        return {
+            "stage": "fidelityReviewPrepared",
+            "reviewPackagePath": str(path),
+            "reviewPackageSHA256": package["reviewPackageSHA256"],
+            "currentGaps": package["currentGaps"],
+            "requiredSignoffBindings": package["requiredSignoffBindings"],
+            "releaseEvidenceAuthorized": False,
+        }
+
+
+def _current_development_fidelity_review_package_locked(private_root: Path) -> dict:
+    root, expected = _development_fidelity_review_package_locked(private_root)
+    path = private_file(root, root / "fidelity-integrity-review-package.json", "fidelity review package")
+    if path.stat().st_nlink != 1 or stat.S_IMODE(path.stat().st_mode) != 0o600:
+        raise ValueError("fidelity review package is unsafe")
+    current = json.loads(path.read_bytes())
+    if current != expected:
+        raise ValueError("fidelity review package differs from the current selected regeneration")
+    return current
+
+
 def _development_probability_proposal_locked(private_root: Path, signoff: Path,
                                              signature: Path) -> tuple[dict, Path]:
     """Recompute the admission proposal from the selected, independently verified package."""
@@ -3529,8 +3666,35 @@ def development_probability_readiness(private_root: Path, actor: dict, *, enable
                 _validated_campaign_regeneration_selection(root, frame, identity, signed, certificate, index)
             except (ValueError, OSError, KeyError, TypeError) as error:
                 return {**result, "stage": "regenerationInvalid", "blockers": [str(error)]}
+            review_path = root / "fidelity-integrity-review-package.json"
+            if not review_path.exists() and not review_path.is_symlink():
+                try:
+                    _, review = _development_fidelity_review_package_locked(private_root)
+                except (ValueError, OSError, KeyError, TypeError) as error:
+                    return {**result, "stage": "fidelityReviewPreparationBlocked", "blockers": [
+                        "Complete and validate the selected producer outputs before preparing fidelity review.",
+                        str(error),
+                    ]}
+                return {**result, "stage": "fidelityReviewRequired", "blockers": [
+                    "Prepare the exact fidelity and integrity review package for the validation owner and independent verifier."
+                ], "fidelityReview": {
+                    "currentGaps": review["currentGaps"],
+                    "requiredSignoffBindings": review["requiredSignoffBindings"],
+                    "releaseEvidenceAuthorized": False,
+                }}
+            try:
+                review = _current_development_fidelity_review_package_locked(private_root)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                return {**result, "stage": "fidelityReviewInvalid", "blockers": [str(error)]}
             return {**result, "stage": "probabilityAdmissionRequired", "blockers": [
-                "Complete producer outputs, independent fidelity signoff and signed probability admission."]}
+                "Complete the validation-owner evidence, independent verification and signed probability admission."
+            ], "fidelityReview": {
+                "reviewPackagePath": str(review_path),
+                "reviewPackageSHA256": review["reviewPackageSHA256"],
+                "currentGaps": review["currentGaps"],
+                "requiredSignoffBindings": review["requiredSignoffBindings"],
+                "releaseEvidenceAuthorized": False,
+            }}
         try:
             admission = _current_development_probability_admission_locked(private_root)
         except (ValueError, OSError, KeyError, TypeError) as error:
@@ -5140,6 +5304,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 regeneration_actions = {
                     "/api/development-regeneration/prepare": ("preparation", prepare_development_regeneration),
                     "/api/development-regeneration/select": ("selection", select_development_regeneration),
+                    "/api/development-fidelity-review/prepare": (
+                        "fidelity review preparation", prepare_development_fidelity_review,
+                    ),
                 }
                 if self.development_campaign_enabled and self.path in regeneration_actions:
                     actor = self._development_actor()

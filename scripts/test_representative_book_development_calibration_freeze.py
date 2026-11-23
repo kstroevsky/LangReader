@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import io
+import os
 import stat
 import sys
 import tempfile
@@ -70,7 +71,8 @@ def synthetic_configurations(base: Path) -> dict:
 
 
 def exercise_probability_admission(root, package, repo, frame, design, configurations,
-                                   bundles, certificate, binding, private_key, calibration, operator):
+                                   bundles, certificate, binding, private_key, calibration, operator,
+                                   prepare_fidelity_review):
     """Use real package validators and signatures on synthetic producer outputs."""
     reference = make_reference(frame)
     reference.pop("referenceOutputSHA256")
@@ -125,20 +127,52 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     })
     inventory = build_inventory(package, repo)
     assert inventory["gaps"] == ["independentProducerFidelityIntegritySignoffMissing"], inventory["gaps"]
-    raw = inventory["rawInputFileSHA256"]
+    review_status, review = prepare_fidelity_review()
+    assert review_status == 200, review
+    assert review["stage"] == "fidelityReviewPrepared"
+    assert review["currentGaps"] == ["independentProducerFidelityIntegritySignoffMissing"]
+    assert review["releaseEvidenceAuthorized"] is False
+    review_path = Path(review["reviewPackagePath"])
+    review_package = json.loads(review_path.read_bytes())
+    assert review_package["reviewPackageSHA256"] == review["reviewPackageSHA256"]
+    assert review_package["requiredSignoffBindings"] == review["requiredSignoffBindings"]
+    assert review_package["independentVerifierID"] == calibration["independentVerifierID"]
+    assert review_package["releaseEvidenceAuthorized"] is False
+    assert review_package["feasibility"]["humanGoldUsed"] is False
+    assert {row["documentID"] for row in review_package["documentIdentity"]} == {
+        row["documentID"] for row in frame["documents"]
+    }
+    assert all("utf16SpanIdentitySHA256" in row for row in review_package["documentIdentity"])
+    assert stat.S_IMODE(review_path.stat().st_mode) == 0o600
+    operator_actor = server.development_actor_session(root, operator)
+    assert operator_actor is not None and operator_actor["role"] == "operator"
+    assert server.development_probability_readiness(root, operator_actor)["stage"] == "probabilityAdmissionRequired"
+    stale_inputs = [
+        package / "scheduled-run-manifest.json",
+        outputs[0],
+        package / "machine-reference.json",
+        Path(next(iter(bundles.values()))),
+        package / "pre-output-certificate.json",
+        package / "precision-preflight.json",
+    ]
+    for stale_path in stale_inputs:
+        original = stale_path.read_bytes()
+        stale_path.write_bytes(original + b" ")
+        stale = server.development_probability_readiness(root, operator_actor)
+        assert stale["stage"] in {"regenerationInvalid", "fidelityReviewInvalid"}, (stale_path, stale)
+        stale_path.write_bytes(original)
+        assert server.development_probability_readiness(root, operator_actor)["stage"] == "probabilityAdmissionRequired"
+    os.chmod(review_path, 0o644)
+    assert server.development_probability_readiness(root, operator_actor)["stage"] == "fidelityReviewInvalid"
+    os.chmod(review_path, 0o600)
+    assert server.development_probability_readiness(root, operator_actor)["stage"] == "probabilityAdmissionRequired"
     owner = write_json(package / "fidelity.json", {"conclusion": "synthetic pass"})
     verifier = write_json(package / "verification.json", {"conclusion": "synthetic checked"})
     fidelity = {
         "schemaVersion": 1, "artifactKind": "developmentFidelityIntegritySignoff",
         "role": "development", "sampledScope": "sampledTextAndIndex",
         "fidelityDecision": "passed", "integrityDecision": "passed",
-        **{key: inventory[key] for key in ("frameSHA256", "auditDesignSHA256", "referenceOutputSHA256",
-            "scheduledRunManifestSHA256", "selectedOutputSHA256", "sourceBundleBindingSHA256",
-            "originalProducerCertificateSHA256")},
-        "referenceConfigurationFileSHA256": raw["configurations"], "referenceFileSHA256": raw["reference"],
-        "scheduledRunManifestFileSHA256": raw["schedule"], "originalProducerCertificateFileSHA256": raw["certificate"],
-        **{key: inventory["selectedPrecisionBinding"][key] for key in
-           ("referenceResourcesBindingSHA256", "selectedPrecisionBindingSHA256")},
+        **review_package["requiredSignoffBindings"],
         "validationOwnerID": "synthetic-owner", "independentVerifierID": calibration["independentVerifierID"],
         "validationEvidencePath": str(owner), "validationEvidenceSHA256": sha(owner),
         "independentVerificationEvidencePath": str(verifier), "independentVerificationEvidenceSHA256": sha(verifier),
@@ -934,6 +968,7 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
             historical_inputs = reservation_v19.v2.historical_source_lock(reservation_v19.SOURCE_REVISION)
             prepare_endpoint = "/api/development-regeneration/prepare"
             select_endpoint = "/api/development-regeneration/select"
+            fidelity_endpoint = "/api/development-fidelity-review/prepare"
             readiness_endpoint = "/api/development-probability/readiness"
 
             def regeneration_request(endpoint: str, token: str | None, *, action: bool = True,
@@ -956,6 +991,9 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
 
             def select(token: str | None, *, action: bool = True) -> tuple[int, dict]:
                 return regeneration_request(select_endpoint, token, action=action)
+
+            def prepare_fidelity(token: str | None, *, action: bool = True) -> tuple[int, dict]:
+                return regeneration_request(fidelity_endpoint, token, action=action)
 
             def readiness(token: str) -> tuple[int, dict]:
                 status, _, payload = request(base, readiness_endpoint, headers={
@@ -1037,11 +1075,18 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                     })
                     return status, json.loads(payload)
 
-                assert get(base, readiness_endpoint, operator)[1]["stage"] == "probabilityAdmissionRequired"
+                readiness_after_selection = get(base, readiness_endpoint, operator)[1]
+                assert readiness_after_selection["stage"] == "fidelityReviewPreparationBlocked", readiness_after_selection
                 assert get(base, readiness_endpoint, english)[0] == 403
                 assert get(base, readiness_endpoint, verifier)[0] == 403
+                assert prepare_fidelity(None)[0] == 401
+                assert prepare_fidelity(english)[0] == 403
+                assert prepare_fidelity(verifier)[0] == 403
+                assert prepare_fidelity(operator, action=False)[0] == 403
+                assert prepare_fidelity(operator)[0] == 422
                 probability_token = exercise_probability_admission(root, package, repo, frame, frozen, configurations,
-                                                                    bundles, cert, binding, private_key, signed, operator)
+                                                                    bundles, cert, binding, private_key, signed, operator,
+                                                                    lambda: prepare_fidelity(operator))
                 # Start a fresh HTTP handler with the same durable campaign.
                 restarted_handler = server.configured_review_handler(private_root=root, campaign_enabled=True)
                 assert restarted_handler.development_probability_enabled is True
