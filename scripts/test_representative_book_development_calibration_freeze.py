@@ -189,6 +189,21 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     actor = server.development_probability_actor_session(root, probability_token)
     assert actor == {**assignments[0], "expiresAtEpoch": actor["expiresAtEpoch"]}
     assert server.development_actor_session(root, probability_token) is None
+    schedule = package / "scheduled-run-manifest.json"
+    original_schedule = schedule.read_bytes()
+    changed_schedule = json.loads(original_schedule)
+    changed_schedule["runs"] = list(reversed(changed_schedule["runs"]))
+    changed_schedule["scheduledRunManifestSHA256"] = digest({
+        key: value for key, value in changed_schedule.items() if key != "scheduledRunManifestSHA256"
+    })
+    write_json(schedule, changed_schedule)
+    expect_invalid(lambda: server.current_development_probability_admission(root), "scheduledRunManifestSHA256")
+    expect_invalid(
+        lambda: server.development_probability_actor_session(root, probability_token),
+        "scheduledRunManifestSHA256",
+    )
+    schedule.write_bytes(original_schedule)
+    assert server.current_development_probability_admission(root) == admission
     for path in (outputs[0], costs, package / "machine-reference.json", package / "bundle-index.json"):
         original = path.read_bytes()
         path.write_bytes(original + b" ")
