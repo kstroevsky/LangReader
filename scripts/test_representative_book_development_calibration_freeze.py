@@ -197,7 +197,24 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
         path.write_bytes(original)
         assert server.current_development_probability_admission(root) == admission
 
-    # Internal synthetic integration only. The production HTTP queue remains closed.
+    # Synthetic HTTP integration only. The production HTTP queue remains closed.
+    handler = server.configured_review_handler(private_root=root, campaign_enabled=True)
+    assert handler.development_probability_enabled is True
+
+    def http(operation, token=probability_token, body=None, **extra_headers):
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+                   "X-Development-Action": handler.development_action_token, **extra_headers}
+        with running(handler) as base:
+            status, _, raw = request(base, "/api/development-probability/" + operation,
+                                     method="GET" if body is None else "POST",
+                                     body=None if body is None else json.dumps(body).encode(), headers=headers)
+        return status, json.loads(raw)
+
+    def ok(operation, token=probability_token, body=None):
+        status, result = http(operation, token, body)
+        assert status == 200, (operation, status, result)
+        return result
+
     def mutate(operation, body, token=probability_token):
         return server._development_first_pass_mutation(root, token, operation, body)
 
@@ -238,7 +255,14 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(seal_review, "requires a terminal review snapshot")
     expect_invalid(publish_report, "requires a terminal review snapshot")
     expect_invalid(close, "queue can still accept")
-    claim = mutate("claim", {})
+    initial_status = ok("status")
+    assert initial_status["stage"] == "firstReview" and initial_status["probabilityQueueOpen"]
+    assert not ok("status", second)["probabilityQueueOpen"]
+    assert http("claim", body={}, Origin="http://example.invalid")[0] == 403
+    assert http("claim", body={}, **{"X-Development-Action": "wrong"})[0] == 403
+    assert http("claim", body={"reviewerID": "another"})[0] == 422
+    assert http("close-first-pass", body={})[0] == 422
+    claim = ok("claim", body={})
     expect_invalid(close, "active assignments")
     item = claim["item"]
     assert item["language"] == "en"
@@ -248,15 +272,15 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     assignment = {"assignmentID": claim["assignmentID"]}
     assert mutate("claim", {})["assignmentID"] == claim["assignmentID"]
     expect_invalid(lambda: mutate("renew", assignment, german), "signed scope")
-    assert mutate("renew", assignment)["assignmentID"] == claim["assignmentID"]
-    assert mutate("pause", assignment) == {"paused": True}
+    assert ok("renew", body=assignment)["assignmentID"] == claim["assignmentID"]
+    assert ok("pause", body=assignment) == {"paused": True}
     expect_invalid(lambda: mutate("renew", assignment), "stale or expired")
     replacement = mutate("claim", {})
     assert replacement["item"] == item and replacement["assignmentID"] != claim["assignmentID"]
     answer = {"assignmentID": replacement["assignmentID"], "itemID": item["itemID"],
               "action": "cannotJudge", "reason": "Synthetic uncertainty"}
     expect_invalid(lambda: mutate("submit", {**answer, "pass": "second"}), "request fields")
-    accepted = mutate("submit", answer)
+    accepted = ok("submit", body=answer)
     assert accepted["accepted"] and not accepted["replayed"]
     assert mutate("submit", answer) == {**accepted, "replayed": True}
     expect_invalid(lambda: mutate("submit", {**answer, "reason": "Changed"}), "immutable")
@@ -303,6 +327,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
             raise AssertionError("expected closure interruption")
     assert closure_path.is_file() and not roster_path.exists()
     expect_invalid(lambda: mutate("claim", {}), "requires operator recovery")
+    assert ok("close-first-pass", operator, {}) == {"stage": "firstPassClosed", "releaseEvidenceAuthorized": False}
     receipt = close()
     assert receipt["reason"] == "queueExhausted" and receipt["unsubmittedItemIDs"] == []
     assert receipt["firstPassRosterSeal"] == expected
@@ -339,7 +364,9 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     expect_invalid(lambda: review("claim", {}, "x" * 43), "second reviewer session")
     assert review("claim", {}, other_token)["item"] is None
     first_bytes = journal_path.read_bytes()
-    independent = review("claim", {})
+    assert ok("status", selected_token)["stage"] == "independentReview"
+    independent = ok("claim", selected_token, {})
+    assert "firstAnswer" not in independent and "secondAnswer" not in independent
     expect_invalid(terminal, "active assignments")
     assert independent["item"]["itemID"] == selected_id
     assert set(independent["item"]) == set(item)
@@ -392,7 +419,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
             assert "synthetic independent-review completion interruption" in str(error)
         else:
             raise AssertionError("expected independent-review interruption")
-    second_accepted = review("submit", selected_response)
+    second_accepted = ok("submit", selected_token, selected_response)
     assert second_accepted["accepted"] and second_accepted["replayed"]
     assert review("submit", {**selected_response, "reason": " Synthetic disagreement "}) == second_accepted
     expect_invalid(lambda: review("submit", {**selected_response, "reason": "Changed"}), "immutable")
@@ -445,7 +472,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
             assert "synthetic adjudication pause interruption" in str(error)
         else:
             raise AssertionError("expected adjudication interruption")
-    adjudicated = adjudicate("submit", resolution)
+    adjudicated = ok("submit", adjudicator_token, resolution)
     assert adjudicated["accepted"] and adjudicated["replayed"]
     assert adjudicate("submit", {**resolution, "reason": " Synthetic unresolved disagreement "}) == adjudicated
     expect_invalid(lambda: adjudicate("submit", {**resolution, "reason": "Changed"}), "immutable")
@@ -581,6 +608,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     assert report_path.is_file() and not receipt_path.exists()
     report_bytes = report_path.read_bytes()
     report = json.loads(report_bytes)
+    assert ok("report", operator, {}) == {"stage": "reportPublished", "releaseEvidenceAuthorized": False}
     receipt = publish_report()
     assert receipt == publish_report()
     assert report_path.read_bytes() == report_bytes
@@ -608,6 +636,13 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
             assert region["realizedDrawResidualVariance"]["status"] == "notMeasured"
     assert stat.S_IMODE(report_path.stat().st_mode) == stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
     assert "contrasts" not in receipt and "humanReferenceComparison" not in receipt
+    completion = ok("status")
+    assert completion["stage"] == "reportPublished" and not completion["probabilityQueueOpen"]
+    assert not completion["releaseEvidenceAuthorized"]
+    assert set(completion) == {"stage", "probabilityQueueOpen", "personSeconds", "personTimeCapSeconds",
+                               "capReached", "releaseEvidenceAuthorized", "role", "language", "expiresAtEpoch"}
+    assert http("claim", body={})[0] == 422
+    assert http("report", body={})[0] == 422
     for path in (seal_path, report_path, receipt_path):
         raw = path.read_bytes()
         path.write_bytes(raw + b"\n")
@@ -616,6 +651,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
         if path == seal_path:
             path.write_text("{}")
         expect_invalid(publish_report, "")
+        assert http("status")[0] == 422
         path.write_bytes(raw)
     assert publish_report() == receipt
     return probability_token
@@ -706,6 +742,16 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
             status, _, html = request(base, "/")
             assert status == 200 and 'id="freeze-submit"' in html
             assert "X-Development-Action" in html and "correctnessIndependentAttested" in html
+            assert 'id="probability-review-resume"' in html
+            assert 'id="probability-operator-action"' in html
+            assert "/api/development-probability/" in html
+            for operation in ("claim", "renew", "pause", "submit"):
+                assert f"probabilityAPI('{operation}'" in html
+            for operation in ("close-first-pass", "freeze-terminal", "seal", "report"):
+                assert operation in html
+            assert "visibilitychange" in html and "pauseProbabilityOnExit" in html
+            assert "firstAnswer" in html and "secondAnswer" in html
+            assert "awaiting guided workflow verification" not in html
 
             registration = {"ontologyAcknowledged": True, "privacyAcknowledged": True,
                             "languageProficiencyDeclared": True}
@@ -943,9 +989,10 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                                                                     bundles, cert, binding, private_key, signed, operator)
                 # Start a fresh HTTP handler with the same durable campaign.
                 restarted_handler = server.configured_review_handler(private_root=root, campaign_enabled=True)
+                assert restarted_handler.development_probability_enabled is True
                 with running(restarted_handler) as restarted:
                     status, readiness = get(restarted, readiness_endpoint, operator)
-                    assert status == 200 and readiness["stage"] == "probabilityAdmissionVerified", readiness
+                    assert status == 200 and readiness["stage"] == "reportPublished", readiness
                     assert readiness["probabilityQueueOpen"] is False
                     assert len(readiness["assignments"]) == 6
                     assert readiness["workload"]["minimumPlannedSecondReviewSlots"] > 0
@@ -965,9 +1012,13 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                                "X-Development-Action": restarted_handler.development_action_token}
                     for endpoint in ("/api/development-regeneration/select", "/api/development-calibration/timer",
                                      "/api/first-pass/claim", "/api/first-pass/renew", "/api/submit", "/api/timer",
-                                     "/api/development-probability/claim"):
+                                     ):
                         status, _, payload = request(restarted, endpoint, method="POST", headers=headers, body=b"{}")
                         assert status in (401, 403), (endpoint, status, payload)
+                    status, _, payload = request(
+                        restarted, "/api/development-probability/claim", method="POST", headers=headers, body=b"{}",
+                    )
+                    assert status == 422, payload
                     assert get(restarted, "/api/next", probability_token)[0] == 403
                     assert get(restarted, "/api/adjudication-next", probability_token)[0] == 403
                     # A signed evidence change must revoke the current grant and be visible to the operator.

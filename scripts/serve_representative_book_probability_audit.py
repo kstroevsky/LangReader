@@ -279,6 +279,11 @@ ul{padding-left:24px}li{margin:8px 0}
 #freeze textarea{display:block;width:100%;min-height:80px}
 #freeze-procedures{white-space:pre-wrap;background:#f3f5f8;padding:16px;border-radius:8px}
 #freeze button{margin:8px 8px 8px 0}
+#probability-review{margin-top:24px}#probability-review label{display:block;margin:12px 0}
+#probability-review input,#probability-review select{font:inherit;padding:8px}
+#probability-review button,#probability-readiness button{margin:8px 8px 8px 0}
+#probability-review-context,#probability-review-comparison{white-space:pre-wrap;padding:16px;background:#f3f5f8}
+#probability-review-context mark{background:#ffe28a}#probability-review-surface{font-size:24px;font-weight:bold}
 </style></head><body>
 <h1>Development audit</h1>
 <p>Check the selected development inputs and the remaining setup requirements.</p>
@@ -347,6 +352,27 @@ ul{padding-left:24px}li{margin:8px 0}
   <h2>Probability review readiness</h2>
   <pre id="probability-readiness-status" style="white-space:pre-wrap" role="status" aria-live="polite"></pre>
   <button id="probability-readiness-refresh">Refresh probability readiness</button>
+  <button id="probability-operator-action" hidden></button>
+</section>
+<section id="probability-review" hidden>
+  <h2>Guided probability review</h2>
+  <p>Work independently from the displayed context. Second reviewers remain blind to first-pass answers. Adjudicators see only the two conflicting human answers that require resolution.</p>
+  <p id="probability-review-status" role="status" aria-live="polite"></p>
+  <button id="probability-review-resume" hidden>Start / Resume review</button>
+  <button id="probability-review-pause" hidden>Pause review</button>
+  <button id="probability-review-retry" hidden>Refresh review status</button>
+  <div id="probability-review-task" hidden>
+    <p id="probability-review-step"></p>
+    <div id="probability-review-surface"></div>
+    <div id="probability-review-context"></div>
+    <pre id="probability-review-comparison" hidden></pre>
+    <label>Lemma / base form <input id="probability-review-lemma" autocomplete="off"></label>
+    <label>Coarse POS <select id="probability-review-pos"></select></label>
+    <label>Reason (required for invalid / cannot judge) <input id="probability-review-reason" autocomplete="off"></label>
+    <button data-probability-action="approve">Approve lemma and POS</button>
+    <button data-probability-action="invalid">Invalid source or token</button>
+    <button data-probability-action="cannotJudge">Cannot judge</button>
+  </div>
 </section>
 <script>
 const campaignEnabled=__CAMPAIGN_ENABLED__;
@@ -368,6 +394,12 @@ let verificationTask=null;
 let verificationBusy=false;
 let freezeProposal=null;
 let freezeBusy=false;
+let probabilityReadiness=null;
+let probabilityItem=null;
+let probabilityAssignmentID=null;
+let probabilityBusy=false;
+let probabilityRenewal=null;
+let probabilityRole=null;
 async function calibrationAPI(path,body){
   const response=await fetch(path,{method:body?'POST':'GET',headers:{...actorHeader,'Content-Type':'application/json'},
     body:body?JSON.stringify(body):undefined,cache:'no-store'});
@@ -628,7 +660,8 @@ document.addEventListener('visibilitychange',()=>{
 window.addEventListener('pagehide',pauseCalibrationOnExit);
 async function loadProbabilityReadiness(){
   const report=await calibrationAPI('/api/development-probability/readiness');
-  const lines=[report.stage,...report.blockers];
+  probabilityReadiness=report;
+  const lines=[report.stage,...(report.blockers||[])];
   if(report.workload){
     const w=report.workload;
     lines.push(`Registered workload: ${w.probabilityDrawSlots} draw slots, ${w.uniqueFirstPassItems} first reviews, ${w.minimumPlannedSecondReviewSlots} planned independent second reviews.`,
@@ -638,11 +671,193 @@ async function loadProbabilityReadiness(){
       'Outcome-free precision limitations:',JSON.stringify(report.outcomeFreePrecision,null,2));
   }
   element('probability-readiness-status').textContent=lines.join('\\n');
+  const actions={
+    firstPassClosureRequired:['close-first-pass','Close first pass'],
+    terminalFreezeRequired:['freeze-terminal','Freeze terminal review'],
+    terminalFrozen:['seal','Seal label output'],
+    labelOutputSealed:['report','Publish sealed report'],
+  };
+  const next=actions[report.stage];
+  const actionButton=element('probability-operator-action');
+  actionButton.hidden=!next;
+  if(next)actionButton.textContent=next[1];
 }
 function showProbabilityReadiness(){
   loadProbabilityReadiness().catch(error=>{element('probability-readiness-status').textContent=error.message;});
 }
 element('probability-readiness-refresh').addEventListener('click',showProbabilityReadiness);
+element('probability-operator-action').addEventListener('click',async()=>{
+  const actions={
+    firstPassClosureRequired:'close-first-pass',
+    terminalFreezeRequired:'freeze-terminal',
+    terminalFrozen:'seal',
+    labelOutputSealed:'report',
+  };
+  const operation=probabilityReadiness&&actions[probabilityReadiness.stage];
+  if(!operation||probabilityBusy)return;
+  probabilityBusy=true;
+  element('probability-operator-action').disabled=true;
+  try{
+    const response=await fetch('/api/development-probability/'+operation,{
+      method:'POST',headers:{...actorHeader,'Content-Type':'application/json',
+        'X-Development-Action':actionToken},cache:'no-store',body:'{}'});
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||'Probability operator action failed');
+    await loadProbabilityReadiness();
+  }catch(error){element('probability-readiness-status').textContent=error.message;}
+  finally{probabilityBusy=false;element('probability-operator-action').disabled=false;}
+});
+async function probabilityAPI(path,body){
+  const request={method:body===undefined?'GET':'POST',
+    headers:{...actorHeader,'Content-Type':'application/json'},cache:'no-store'};
+  if(body!==undefined){
+    request.headers['X-Development-Action']=actionToken;
+    request.body=JSON.stringify(body);
+  }
+  const response=await fetch('/api/development-probability/'+path,request);
+  const result=await response.json();
+  if(!response.ok)throw new Error(result.error||'Probability review request failed');
+  return result;
+}
+function clearProbabilityRenewal(){
+  if(probabilityRenewal!==null)clearTimeout(probabilityRenewal);
+  probabilityRenewal=null;
+}
+function clearProbabilityTask(){
+  clearProbabilityRenewal();
+  probabilityItem=null;
+  probabilityAssignmentID=null;
+  element('probability-review-task').hidden=true;
+  element('probability-review-pause').hidden=true;
+}
+function setProbabilityControlsDisabled(disabled){
+  element('probability-review-resume').disabled=disabled;
+  element('probability-review-pause').disabled=disabled;
+  element('probability-review-retry').disabled=disabled;
+  document.querySelectorAll('[data-probability-action]').forEach(button=>{button.disabled=disabled;});
+}
+async function probabilityFailure(error){
+  const assignmentID=probabilityAssignmentID;
+  clearProbabilityTask();
+  if(actorToken&&assignmentID){
+    try{await probabilityAPI('pause',{assignmentID});}catch(_error){}
+  }
+  element('probability-review-resume').hidden=true;
+  element('probability-review-retry').hidden=false;
+  element('probability-review-status').textContent=error.message;
+}
+function renderProbabilityStatus(state){
+  clearProbabilityTask();
+  const budget=Math.round(state.personSeconds)+' / '+state.personTimeCapSeconds+' active-person seconds';
+  const progress=state.progress?' · '+JSON.stringify(state.progress):'';
+  element('probability-review-status').textContent=state.stage+' · '+budget+progress;
+  element('probability-review-resume').hidden=!state.probabilityQueueOpen;
+  element('probability-review-retry').hidden=state.probabilityQueueOpen;
+}
+async function loadProbabilityStatus(){
+  const state=await probabilityAPI('status');
+  renderProbabilityStatus(state);
+  return state;
+}
+function scheduleProbabilityRenewal(expiresEpochSeconds){
+  clearProbabilityRenewal();
+  if(!probabilityAssignmentID||!Number.isFinite(expiresEpochSeconds))return;
+  const delay=Math.max(1000,(expiresEpochSeconds-Date.now()/1000-15)*1000);
+  probabilityRenewal=setTimeout(async()=>{
+    if(probabilityBusy){
+      scheduleProbabilityRenewal(expiresEpochSeconds);
+      return;
+    }
+    const assignmentID=probabilityAssignmentID;
+    if(!assignmentID)return;
+    try{
+      const renewed=await probabilityAPI('renew',{assignmentID});
+      if(probabilityAssignmentID===assignmentID)scheduleProbabilityRenewal(renewed.expiresEpochSeconds);
+    }catch(error){
+      if(probabilityAssignmentID===assignmentID)await probabilityFailure(error);
+    }
+  },delay);
+}
+function renderProbabilityClaim(claim){
+  clearProbabilityTask();
+  element('probability-review-resume').hidden=true;
+  if(!claim.item){
+    element('probability-review-status').textContent=claim.statusMessage||'No eligible review item is available.';
+    element('probability-review-retry').hidden=false;
+    return;
+  }
+  probabilityItem=claim.item;
+  probabilityAssignmentID=claim.assignmentID;
+  element('probability-review-retry').hidden=true;
+  element('probability-review-task').hidden=false;
+  element('probability-review-pause').hidden=false;
+  const label=probabilityRole==='first'?'First-pass review':
+    probabilityRole==='second'?'Independent re-review':'Adjudication';
+  element('probability-review-step').textContent=label+' · '+(claim.statusMessage||'Assigned review item.');
+  element('probability-review-status').textContent=claim.progress?JSON.stringify(claim.progress):'Review the assigned item.';
+  element('probability-review-surface').textContent=claim.item.surface;
+  highlightCalibration(claim.item.context,claim.item.surface,
+    claim.item.contextUtf16Location,claim.item.contextUtf16Length,element('probability-review-context'));
+  element('probability-review-pos').replaceChildren(new Option('Select…',''),
+    ...(claim.allowedPOS||[]).map(pos=>new Option(pos,pos)));
+  element('probability-review-lemma').value='';
+  element('probability-review-reason').value='';
+  const comparison=element('probability-review-comparison');
+  const adjudication=probabilityRole==='adjudicator'&&claim.firstAnswer&&claim.secondAnswer;
+  comparison.hidden=!adjudication;
+  comparison.textContent=adjudication
+    ? JSON.stringify({firstAnswer:claim.firstAnswer,secondAnswer:claim.secondAnswer},null,2)
+    : '';
+  element('probability-review-lemma').focus();
+  scheduleProbabilityRenewal(claim.expiresEpochSeconds);
+}
+async function probabilityReviewAction(work){
+  if(probabilityBusy)return;
+  probabilityBusy=true;
+  setProbabilityControlsDisabled(true);
+  try{await work();}
+  catch(error){await probabilityFailure(error);}
+  finally{probabilityBusy=false;setProbabilityControlsDisabled(false);}
+}
+element('probability-review-resume').addEventListener('click',()=>probabilityReviewAction(async()=>{
+  renderProbabilityClaim(await probabilityAPI('claim',{}));
+}));
+element('probability-review-retry').addEventListener('click',()=>probabilityReviewAction(loadProbabilityStatus));
+element('probability-review-pause').addEventListener('click',()=>probabilityReviewAction(async()=>{
+  if(!probabilityAssignmentID)throw new Error('No active probability assignment to pause.');
+  const assignmentID=probabilityAssignmentID;
+  clearProbabilityRenewal();
+  await probabilityAPI('pause',{assignmentID});
+  await loadProbabilityStatus();
+}));
+document.querySelectorAll('[data-probability-action]').forEach(button=>button.addEventListener('click',()=>probabilityReviewAction(async()=>{
+  if(!probabilityItem||!probabilityAssignmentID)throw new Error('Start or resume a probability assignment first.');
+  const action=button.dataset.probabilityAction;
+  const lemma=element('probability-review-lemma').value.trim();
+  const pos=element('probability-review-pos').value;
+  const reason=element('probability-review-reason').value.trim();
+  if(action==='approve'&&(!lemma||!pos))throw new Error('Provide a lemma and coarse POS.');
+  if(action!=='approve'&&!reason)throw new Error('Provide a reason for this decision.');
+  const assignmentID=probabilityAssignmentID;
+  const itemID=probabilityItem.itemID;
+  clearProbabilityRenewal();
+  await probabilityAPI('submit',{assignmentID,itemID,action,lemma,pos,reason});
+  renderProbabilityClaim(await probabilityAPI('claim',{}));
+})));
+function pauseProbabilityOnExit(){
+  const assignmentID=probabilityAssignmentID;
+  if(!actorToken||!assignmentID)return;
+  clearProbabilityTask();
+  fetch('/api/development-probability/pause',{method:'POST',keepalive:true,
+    headers:{...actorHeader,'Content-Type':'application/json','X-Development-Action':actionToken},
+    body:JSON.stringify({assignmentID})}).catch(()=>{});
+}
+document.addEventListener('visibilitychange',()=>{
+  if(element('probability-review').hidden)return;
+  if(document.hidden)pauseProbabilityOnExit();
+  else loadProbabilityStatus().catch(probabilityFailure);
+});
+window.addEventListener('pagehide',pauseProbabilityOnExit);
 if(campaignEnabled){
   button.hidden=true;
   const showCampaignState=(operatorAuthorized=false)=>fetch('/api/development-campaign',{cache:'no-store'})
@@ -681,8 +896,13 @@ if(campaignEnabled){
           status.textContent=`Independent verifier ${actor.actorID} · Guided qualification review`;
           element('verification').hidden=false;
           loadVerification().catch(error=>{element('verification-progress').textContent=error.message;});
+        }else if(['first','second','adjudicator'].includes(actor.role)){
+          probabilityRole=actor.role;
+          element('probability-review').hidden=false;
+          status.textContent=actor.role+' '+actor.actorID+' · '+actor.language.toUpperCase()+' · Guided probability review';
+          loadProbabilityStatus().catch(probabilityFailure);
         }else{
-          status.textContent=`${actor.role} ${actor.actorID} · ${actor.language.toUpperCase()} · Probability invitation verified. The review queue is awaiting guided workflow verification.`;
+          status.textContent='This signed development role has no browser workflow.';
         }
       }).catch(()=>{status.textContent='Actor session expired or invalid. Ask the operator for a new invitation.';});
   }else{showCampaignState();}
@@ -2225,8 +2445,8 @@ def _development_adjudication_mutation(private_root: Path, token: str, operation
 
 
 def _development_review_mutation(private_root: Path, token: str, operation: str,
-                                 value: dict, *, phase: str) -> dict:
-    """Admission-bound blind review; internal until lifecycle verification is complete."""
+                                 value: dict, *, phase: str | None = None) -> dict:
+    """Admission-bound blind review, deriving the phase from the signed grant."""
     fields = {
         "claim": set(),
         "renew": {"assignmentID"},
@@ -2246,9 +2466,10 @@ def _development_review_mutation(private_root: Path, token: str, operation: str,
         raise ValueError(f"{phase}-pass work requires a signed {phase} reviewer session")
     with state_transaction(directory):
         grant = _development_probability_actor_grant_locked(private_root, token)
-        if grant is None or grant[0]["role"] != phase:
+        if grant is None or (phase is not None and grant[0]["role"] != phase):
             raise ValueError(f"{phase}-pass work requires a signed {phase} reviewer session")
         actor, admission = grant
+        phase = actor["role"]
         root, frame, design, _ = _development_regeneration_inputs_locked(private_root)
         ranges = guided_context_ranges(root, frame)
         state_dir = directory / "frozen-review-state"
@@ -2985,6 +3206,22 @@ def _development_label_output_seal(private_root: Path, token: str) -> dict:
             return seal
 
 
+def _development_completion_receipt(report: dict, raw: bytes) -> dict:
+    receipt = {
+        "schemaVersion": 1, "artifactKind": "developmentCompletionReceipt",
+        "status": "reportPublished", "role": "development",
+        "campaignSHA256": report["campaignSHA256"],
+        "admissionSHA256": report["admissionSHA256"],
+        "labelOutputSealSHA256": report["labelOutputSealSHA256"],
+        "archiveManifestSHA256": report["archiveManifestSHA256"],
+        "developmentReportSHA256": report["developmentReportSHA256"],
+        "reportFileSHA256": hashlib.sha256(raw).hexdigest(),
+        "releaseEvidenceAuthorized": False,
+    }
+    receipt["completionReceiptSHA256"] = digest(receipt)
+    return receipt
+
+
 def _development_sealed_report(private_root: Path, token: str) -> dict:
     """Reconstruct and publish private analysis; return only a completion receipt."""
     from analyze_representative_book_probability_audit import build_sealed_development_report
@@ -3016,18 +3253,7 @@ def _development_sealed_report(private_root: Path, token: str) -> dict:
                 raise ValueError("operator authority expired")
             immutable_private_json(report_path, report)
             _, raw = _archive_member(root, report_path)
-            receipt = {
-                "schemaVersion": 1, "artifactKind": "developmentCompletionReceipt",
-                "status": "reportPublished", "role": "development",
-                "campaignSHA256": report["campaignSHA256"],
-                "admissionSHA256": report["admissionSHA256"],
-                "labelOutputSealSHA256": report["labelOutputSealSHA256"],
-                "archiveManifestSHA256": report["archiveManifestSHA256"],
-                "developmentReportSHA256": report["developmentReportSHA256"],
-                "reportFileSHA256": hashlib.sha256(raw).hexdigest(),
-                "releaseEvidenceAuthorized": False,
-            }
-            receipt["completionReceiptSHA256"] = digest(receipt)
+            receipt = _development_completion_receipt(report, raw)
             if time.time() >= actor["expiresAtEpoch"]:
                 raise ValueError("operator authority expired")
             immutable_private_json(receipt_path, receipt)
@@ -3035,7 +3261,118 @@ def _development_sealed_report(private_root: Path, token: str) -> dict:
             return receipt
 
 
-def development_probability_readiness(private_root: Path, actor: dict) -> dict:
+def _development_lifecycle_locked(private_root: Path, admission: dict, *, enabled: bool,
+                                  actor: dict | None = None) -> dict:
+    """Project validated lifecycle state without assigning work or disclosing labels."""
+    from analyze_representative_book_probability_audit import build_sealed_development_report
+    from freeze_representative_book_experiment import _build_probability_audit_label_output_seal
+
+    root = private_root.resolve()
+    directory = development_campaign_dir(root)
+    package, frame, design, _ = _development_regeneration_inputs_locked(root)
+    state = directory / "frozen-review-state"
+    with state_transaction(state):
+        now = time.time()
+        stage, phase = "firstReview", "first"
+        if _terminal_exists(state):
+            terminal = _validated_terminal_snapshot_locked(frame, design, state, admission)
+            timer = terminal["humanLabelLog"]["timerSummary"]
+            stage, phase = "terminalFrozen", None
+            seal_path = directory / _DEVELOPMENT_SEAL_NAME
+            report_path = directory / _DEVELOPMENT_REPORT_NAME
+            receipt_path = directory / _DEVELOPMENT_COMPLETION_NAME
+            present = lambda path: path.exists() or path.is_symlink()
+            if present(seal_path):
+                archive = _development_archive_inputs_locked(root, admission, package, frame, design)
+                seal = _read_published_development_seal(root, directory)
+                inputs = archive["inputs"]
+                expected = _build_probability_audit_label_output_seal(
+                    parent=inputs["certificate"], frame=frame, design=design, run_manifest=inputs["schedule"],
+                    human_log=terminal["humanLabelLog"], reference_output=inputs["reference"],
+                    reference_configuration_path=archive["configurationPath"],
+                    archive_manifest_path=directory / _DEVELOPMENT_ARCHIVE_NAME, development_archive=archive,
+                )
+                if seal != expected:
+                    raise ValueError("published development seal differs from archive")
+                stage = "labelOutputSealed"
+                if present(report_path) or present(receipt_path):
+                    archive["publishedSeal"] = seal
+                    report = build_sealed_development_report(
+                        archive, directory / _DEVELOPMENT_ARCHIVE_NAME, Path(__file__).resolve().parents[1],
+                    )
+                    _, raw = _archive_member(root, report_path)
+                    if stat.S_IMODE(report_path.stat().st_mode) != 0o600 or raw != (
+                        json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+                    ).encode("utf-8"):
+                        raise ValueError("published development report differs from archive")
+                    if present(receipt_path):
+                        _, receipt_raw = _archive_member(root, receipt_path)
+                        expected_receipt = _development_completion_receipt(report, raw)
+                        if stat.S_IMODE(receipt_path.stat().st_mode) != 0o600 or receipt_raw != (
+                            json.dumps(expected_receipt, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+                        ).encode("utf-8"):
+                            raise ValueError("published completion receipt differs from report")
+                        stage = "reportPublished"
+            elif present(report_path) or present(receipt_path):
+                raise ValueError("published development report lacks seal")
+        else:
+            first, journal = _guided_first_pass_evidence(frame, design, state, admission, now)
+            closure = _guided_first_pass_closure_record(frame, design, state, admission, first, journal, now=now)
+            timer = review_timer_summary(read_jsonl(state / "timer-events.jsonl"), design, now=now)
+            if closure is None:
+                if not _first_pass_assignments(state)[1]:
+                    try:
+                        _first_pass_stop_reason(design, len(first), timer)
+                    except ValueError:
+                        pass
+                    else:
+                        stage, phase = "firstPassClosureRequired", None
+            else:
+                roster = closure["firstPassRosterSeal"]["secondReviewItemIDs"]
+                second = _phase_responses(state, "second")
+                if timer["capReached"]:
+                    stage, phase = "terminalFreezeRequired", None
+                elif {row["itemID"] for row in second} != set(roster) or _review_assignments(state, "second")[1]:
+                    stage, phase = "independentReview", "second"
+                else:
+                    first_by_id = {row["itemID"]: row for row in first}
+                    disagreements = {row["itemID"] for row in second
+                                     if human_response_key(first_by_id[row["itemID"]]) != human_response_key(row)}
+                    if disagreements != {row["itemID"] for row in _phase_responses(state, "adjudicator")} \
+                            or _review_assignments(state, "adjudicator")[1]:
+                        stage, phase = "adjudication", "adjudicator"
+                    else:
+                        stage, phase = "terminalFreezeRequired", None
+        result = {"stage": stage, "probabilityQueueOpen": enabled and phase is not None and not timer["capReached"],
+                  "personSeconds": timer["personSeconds"], "personTimeCapSeconds": timer["personTimeCapSeconds"],
+                  "capReached": timer["capReached"], "releaseEvidenceAuthorized": False}
+        if actor is not None:
+            role = actor["role"]
+            result["probabilityQueueOpen"] &= role == phase
+            result.update(role=role, language=actor["language"], expiresAtEpoch=actor["expiresAtEpoch"])
+            # Reveal only progress for the currently authorized review phase.
+            if role == phase:
+                result["progress"] = review_progress(
+                    frame, design, state, actor["actorID"],
+                    queue="adjudication" if role == "adjudicator" else "probability", review_pass=role,
+                )
+        return result
+
+
+def development_probability_status(private_root: Path, token: str, *, enabled: bool) -> dict | None:
+    directory = development_campaign_dir(private_root)
+    if not directory.is_dir():
+        return None
+    with state_transaction(directory):
+        grant = _development_probability_actor_grant_locked(private_root, token)
+        if grant is None:
+            return None
+        actor, admission = grant
+        result = _development_lifecycle_locked(private_root, admission, enabled=enabled, actor=actor)
+        return result if time.time() < actor["expiresAtEpoch"] else None
+
+
+def development_probability_readiness(private_root: Path, actor: dict, *, enabled: bool = False) -> dict:
     """Operator-only setup status, with outcome-free workload and effort projections."""
     directory = development_campaign_dir(private_root)
     with state_transaction(directory):
@@ -3070,8 +3407,9 @@ def development_probability_readiness(private_root: Path, actor: dict) -> dict:
         projected_seconds = (calibration_seconds + workload["adjudicationReserveSeconds"]
                              + workload["minimumProbabilityJudgmentsIncludingSecondReview"]
                              * workload["forecastSecondsPerJudgment"])
+        lifecycle = _development_lifecycle_locked(private_root, admission, enabled=enabled)
         return {
-            **result, "stage": "probabilityAdmissionVerified",
+            **result, **lifecycle,
             "admissionSHA256": admission["admissionSHA256"],
             "assignments": admission["verification"]["assignments"],
             "workload": workload,
@@ -3079,8 +3417,9 @@ def development_probability_readiness(private_root: Path, actor: dict) -> dict:
             "calibrationPersonSeconds": calibration_seconds,
             "projectedFullWorkloadPersonSeconds": projected_seconds,
             "fullWorkloadFitsForecast": projected_seconds <= workload["maximumActivePersonSeconds"],
-            "blockers": ["Complete and verify the guided probability review lifecycle before opening queues.",
-                         "Confirm actual participant availability before requesting probability judgments."],
+            "blockers": [] if enabled or lifecycle["stage"] == "reportPublished" else [
+                "Complete and verify the guided probability review lifecycle before opening queues.",
+                "Confirm actual participant availability before requesting probability judgments."],
         }
 
 
@@ -4469,6 +4808,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
     state_dir: Path
     development_private_root: Path | None = None
     development_campaign_enabled = False
+    development_probability_enabled = False
     development_action_token = ""
 
     def _json(self, status: int, value: dict) -> None:
@@ -4484,11 +4824,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         return json.loads(self.rfile.read(length) or b"{}")
 
-    def _development_action_allowed(self) -> bool:
+    def _development_request_token(self, *, action: bool = False) -> str | None:
         origin = self.headers.get("Origin")
-        if self.headers.get("X-Development-Action") != self.development_action_token \
-                or (origin and origin != f"http://{self.headers.get('Host')}") \
+        if (origin and origin != f"http://{self.headers.get('Host')}") \
                 or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
+            return None
+        if action and self.headers.get("X-Development-Action") != self.development_action_token:
+            return None
+        auth = self.headers.get("Authorization", "")
+        return auth.removeprefix("Bearer ") if auth.startswith("Bearer ") else ""
+
+    def _development_action_allowed(self) -> bool:
+        if self._development_request_token(action=True) is None:
             return False
         receipt_path = development_campaign_dir(self.development_private_root) / "calibration-authorization-verification.json"
         if not receipt_path.exists() and not receipt_path.is_symlink():
@@ -4497,16 +4844,37 @@ class ReviewHandler(BaseHTTPRequestHandler):
         return actor is not None and actor["role"] == "operator"
 
     def _development_actor(self, *, probability: bool = False) -> dict | None:
-        origin = self.headers.get("Origin")
-        if origin and origin != f"http://{self.headers.get('Host')}":
-            return None
-        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none"):
-            return None
-        auth = self.headers.get("Authorization", "")
-        if not auth.startswith("Bearer "):
+        token = self._development_request_token()
+        if not token:
             return None
         authenticate = development_probability_actor_session if probability else development_actor_session
-        return authenticate(self.development_private_root, auth.removeprefix("Bearer "))
+        return authenticate(self.development_private_root, token)
+
+    def _development_probability_post(self) -> None:
+        token = self._development_request_token(action=True)
+        if not token:
+            self._json(403, {"error": "A same-origin signed development action is required."})
+            return
+        operation = self.path.removeprefix("/api/development-probability/")
+        if operation in {"claim", "renew", "pause", "submit"}:
+            self._json(200, _development_review_mutation(
+                self.development_private_root, token, operation, self._body(),
+            ))
+            return
+        operations = {
+            "close-first-pass": (_development_first_pass_closure, "firstPassClosed"),
+            "freeze-terminal": (_development_terminal_snapshot, "terminalFrozen"),
+            "seal": (_development_label_output_seal, "labelOutputSealed"),
+            "report": (_development_sealed_report, "reportPublished"),
+        }
+        if operation not in operations:
+            self._json(403, {"error": "Unknown guided probability action."})
+            return
+        if self._body() != {}:
+            raise ValueError("operator actions use canonical campaign evidence")
+        action, stage = operations[operation]
+        action(self.development_private_root, token)
+        self._json(200, {"stage": stage, "releaseEvidenceAuthorized": False})
 
     def do_GET(self) -> None:  # noqa: N802
         try:
@@ -4541,6 +4909,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     actor = self._development_actor(probability=True)
                     self._json(200 if actor else 401, actor or {"error": "probability actor session expired or unavailable"})
                     return
+                if parsed.path == "/api/development-probability/status" and self.development_campaign_enabled:
+                    token = self._development_request_token()
+                    result = development_probability_status(
+                        self.development_private_root, token, enabled=self.development_probability_enabled,
+                    ) if token else None
+                    self._json(200 if result is not None else 401, result or {"error": "probability actor session expired or unavailable"})
+                    return
                 if parsed.path == "/api/development-probability/readiness" and self.development_campaign_enabled:
                     actor = self._development_actor()
                     if actor is None:
@@ -4548,7 +4923,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     elif actor["role"] != "operator":
                         self._json(403, {"error": "probability readiness requires an operator"})
                     else:
-                        self._json(200, development_probability_readiness(self.development_private_root, actor))
+                        self._json(200, development_probability_readiness(
+                            self.development_private_root, actor, enabled=self.development_probability_enabled,
+                        ))
                     return
                 if parsed.path == "/api/development-calibration/freeze" and self.development_campaign_enabled:
                     actor = self._development_actor()
@@ -4622,6 +4999,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         try:
             if self.development_private_root is not None:
+                if self.development_probability_enabled and self.path.startswith("/api/development-probability/"):
+                    self._development_probability_post()
+                    return
                 if self.development_campaign_enabled and self.path == "/api/development-regeneration/select":
                     actor = self._development_actor()
                     if actor is None:
@@ -4741,6 +5121,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
 def configured_review_handler(*, private_root: Path | None = None,
                               campaign_enabled: bool = False,
+                              probability_enabled: bool | None = None,
                               frame: dict | None = None, design: dict | None = None,
                               state_dir: Path | None = None) -> type[ReviewHandler]:
     """Bind state to one HTTP server, avoiding cross-server configuration leakage."""
@@ -4749,8 +5130,13 @@ def configured_review_handler(*, private_root: Path | None = None,
 
     if campaign_enabled and private_root is None:
         raise ValueError("development campaign requires a selected private root")
+    if probability_enabled is None:
+        probability_enabled = campaign_enabled
+    if probability_enabled and not campaign_enabled:
+        raise ValueError("guided probability review requires an enabled development campaign")
     ConfiguredReviewHandler.development_private_root = private_root
     ConfiguredReviewHandler.development_campaign_enabled = campaign_enabled
+    ConfiguredReviewHandler.development_probability_enabled = probability_enabled
     ConfiguredReviewHandler.development_action_token = secrets.token_urlsafe(32) if campaign_enabled else ""
     if private_root is None:
         if frame is None or design is None or state_dir is None:
