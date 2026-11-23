@@ -252,8 +252,8 @@ def validate_probability_audit_execution_certificate(
     return certificate
 
 
-def harness_sha256(repo: Path, checkpoint: str) -> str:
-    paths = [
+def checkpoint_harness_paths(repo: Path, checkpoint: str) -> list[Path]:
+    return [
         repo / "scripts/representative_book_checkpoint_export_common.swift",
         repo / (
             "scripts/export_representative_book_checkpoint_a.swift"
@@ -264,13 +264,23 @@ def harness_sha256(repo: Path, checkpoint: str) -> str:
         repo / "scripts/prepare_representative_book_checkpoint_source.py",
         repo / "scripts/test_representative_book_checkpoint_reconciliation.swift",
     ]
+
+
+def checkpoint_harness_evidence(repo: Path, checkpoint: str) -> tuple[str, list[tuple[Path, str]]]:
     digest = hashlib.sha256()
-    for path in paths:
+    files = []
+    for path in checkpoint_harness_paths(repo, checkpoint):
+        raw = path.read_bytes()
         digest.update(path.relative_to(repo).as_posix().encode())
         digest.update(b"\x00")
-        digest.update(path.read_bytes())
+        digest.update(raw)
         digest.update(b"\x00")
-    return digest.hexdigest()
+        files.append((path, hashlib.sha256(raw).hexdigest()))
+    return digest.hexdigest(), files
+
+
+def harness_sha256(repo: Path, checkpoint: str) -> str:
+    return checkpoint_harness_evidence(repo, checkpoint)[0]
 
 
 def run(command: list[str], cwd: Path, **kwargs) -> subprocess.CompletedProcess:

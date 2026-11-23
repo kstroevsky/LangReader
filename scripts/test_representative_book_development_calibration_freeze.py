@@ -26,11 +26,13 @@ from freeze_representative_book_experiment import (
     build_probability_audit_label_output_seal,
 )
 from representative_book_probability_audit_contract import (
-    DEVELOPMENT_REGENERATION_INPUTS, development_producer_binding, digest, read_development_source_bundles, sha,
+    AUDIT_HARNESS_FILES, DEVELOPMENT_REGENERATION_INPUTS, development_producer_binding, digest,
+    read_development_source_bundles, sha,
     validate_development_regeneration_selection,
 )
 from run_representative_book_checkpoint_exports import (
     AUDIT_MODE_BINDINGS, CHECKPOINTS, CONFIRMATORY_ANALYSIS_RULES, CONFIRMATORY_RESERVATION_INVENTORY,
+    checkpoint_harness_paths, harness_sha256,
 )
 from test_representative_book_development_audit_inventory import write_json
 from test_representative_book_development_audit_preflight import request, running
@@ -130,6 +132,7 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     review_status, review = prepare_fidelity_review()
     assert review_status == 200, review
     assert review["stage"] == "fidelityReviewPrepared"
+    assert prepare_fidelity_review() == (review_status, review)
     assert review["currentGaps"] == ["independentProducerFidelityIntegritySignoffMissing"]
     assert review["releaseEvidenceAuthorized"] is False
     review_path = Path(review["reviewPackagePath"])
@@ -143,6 +146,33 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
         row["documentID"] for row in frame["documents"]
     }
     assert all("utf16SpanIdentitySHA256" in row for row in review_package["documentIdentity"])
+    combined_harness = review_package["currentHarnessFiles"]["combined"]
+    assert combined_harness["aggregateSHA256"] == certificate["harnessSHA256"]
+    assert combined_harness["matchesHistoricalProducer"] is True
+    assert [row["relativePath"] for row in combined_harness["files"]] == list(AUDIT_HARNESS_FILES)
+    assert all(Path(row["path"]).is_file() and sha(Path(row["path"])) == row["sha256"]
+               for row in combined_harness["files"])
+    for checkpoint in ("A", "B", "C"):
+        harness = review_package["currentHarnessFiles"]["checkpointExports"][checkpoint]
+        assert harness["aggregateSHA256"] == harness_sha256(repo, checkpoint)
+        assert harness["aggregateSHA256"] == certificate["checkpointExportHarnessSHA256"][checkpoint]
+        assert harness["matchesHistoricalProducer"] is True
+        assert [row["relativePath"] for row in harness["files"]] == [
+            path.relative_to(repo).as_posix() for path in checkpoint_harness_paths(repo, checkpoint)
+        ]
+        assert all(Path(row["path"]).is_file() and sha(Path(row["path"])) == row["sha256"]
+                   for row in harness["files"])
+    for language, config in configurations.items():
+        resources = review_package["referenceResourceFiles"][language]
+        model_root = Path(config["modelDirectory"]).resolve()
+        assert Path(resources["modelDirectory"]) == model_root
+        assert Path(resources["resources"]["path"]) == model_root / "resources.json"
+        assert resources["resources"]["sha256"] == config["resourcesSHA256"]
+        assert resources["modelFiles"] == [{
+            "relativePath": "tokenize.pt",
+            "path": str((model_root / "tokenize.pt").resolve()),
+            "sha256": sha(model_root / "tokenize.pt"),
+        }]
     assert stat.S_IMODE(review_path.stat().st_mode) == 0o600
     operator_actor = server.development_actor_session(root, operator)
     assert operator_actor is not None and operator_actor["role"] == "operator"
@@ -165,6 +195,13 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     os.chmod(review_path, 0o644)
     assert server.development_probability_readiness(root, operator_actor)["stage"] == "fidelityReviewInvalid"
     os.chmod(review_path, 0o600)
+    assert server.development_probability_readiness(root, operator_actor)["stage"] == "probabilityAdmissionRequired"
+    review_alias = review_path.with_name("fidelity-integrity-review-package-hardlink.json")
+    os.link(review_path, review_alias)
+    try:
+        assert server.development_probability_readiness(root, operator_actor)["stage"] == "fidelityReviewInvalid"
+    finally:
+        review_alias.unlink()
     assert server.development_probability_readiness(root, operator_actor)["stage"] == "probabilityAdmissionRequired"
     owner = write_json(package / "fidelity.json", {"conclusion": "synthetic pass"})
     verifier = write_json(package / "verification.json", {"conclusion": "synthetic checked"})

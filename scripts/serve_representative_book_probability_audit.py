@@ -24,7 +24,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from build_representative_book_development_audit_inventory import (
-    INPUT_FILES, build_inventory, build_inventory_with_feasibility, private_file, read_private,
+    INPUT_FILES, build_inventory, build_inventory_with_feasibility, private_file,
+    read_private, reference_resource_evidence,
 )
 from verify_representative_book_development_probability_authorization import (
     qualified_staff, verify_probability_authorization,
@@ -40,6 +41,7 @@ from prepare_representative_book_development_calibration import prepare_package
 from verify_representative_book_development_calibration_authorization import verify_authorization
 from representative_book_probability_audit_contract import (
     AUDIT_ACTIONS,
+    AUDIT_HARNESS_FILES,
     DEVELOPMENT_REGENERATION_INPUTS,
     development_package_bundles,
     development_package_path,
@@ -49,6 +51,7 @@ from representative_book_probability_audit_contract import (
     human_response_key,
     read_development_source_bundles,
     resolved_human_labels,
+    sha,
     validate_certificate,
     validate_development_regeneration_selection,
     validate_calibration_evidence,
@@ -59,6 +62,7 @@ from representative_book_probability_audit_contract import (
 from run_representative_book_checkpoint_exports import (
     CONFIRMATORY_ANALYSIS_RULES,
     CONFIRMATORY_RESERVATION_INVENTORY,
+    checkpoint_harness_evidence,
     validate_probability_audit_execution_certificate,
 )
 
@@ -2323,13 +2327,17 @@ def _development_fidelity_review_package_locked(private_root: Path) -> tuple[Pat
     """Recompute the exact selected-package evidence a fidelity reviewer must inspect."""
     signed, calibration = _verified_development_calibration_authorization(private_root)
     root, frame, _, identity = _development_regeneration_inputs_locked(private_root)
+    repo = Path(__file__).resolve().parents[1]
     certificate, _ = read_private(root, root / INPUT_FILES["certificate"], "certificate")
     index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+    configurations, _ = read_private(
+        root, root / INPUT_FILES["configurations"], "reference configurations",
+    )
     selection = _validated_campaign_regeneration_selection(
         root, frame, identity, signed, certificate, index,
     )
     inventory, feasibility = build_inventory_with_feasibility(
-        root, Path(__file__).resolve().parents[1],
+        root, repo,
     )
     for name, filename in INPUT_FILES.items():
         if filename in identity["inputFileSHA256"] \
@@ -2370,6 +2378,47 @@ def _development_fidelity_review_package_locked(private_root: Path) -> tuple[Pat
             evidence.update(path=str(output), sha256=selected["outputSHA256"])
         scheduled_outputs.append(evidence)
 
+    reference_resource_identities, reference_resource_files = reference_resource_evidence(configurations)
+    if reference_resource_identities != inventory["referenceResources"]:
+        raise ValueError("reference resources changed during fidelity review capture")
+    audit_hashes = {relative: sha(repo / relative) for relative in AUDIT_HARNESS_FILES}
+    audit_aggregate = digest(audit_hashes)
+    if audit_aggregate != inventory["currentEnvironment"]["combinedHarnessSHA256"]:
+        raise ValueError("combined audit harness changed during fidelity review capture")
+    audit_harness = {
+        "aggregateSHA256": audit_aggregate,
+        "matchesHistoricalProducer": (
+            audit_aggregate == inventory["historicalProducer"]["combinedHarnessSHA256"]
+        ),
+        "files": [
+            {
+                "relativePath": relative,
+                "path": str((repo / relative).resolve()),
+                "sha256": audit_hashes[relative],
+            }
+            for relative in AUDIT_HARNESS_FILES
+        ],
+    }
+    checkpoint_harnesses = {}
+    for checkpoint in ("A", "B", "C"):
+        aggregate, files = checkpoint_harness_evidence(repo, checkpoint)
+        if aggregate != inventory["currentEnvironment"]["checkpointHarnessSHA256"][checkpoint]:
+            raise ValueError("checkpoint audit harness changed during fidelity review capture")
+        checkpoint_harnesses[checkpoint] = {
+            "aggregateSHA256": aggregate,
+            "matchesHistoricalProducer": (
+                aggregate == inventory["historicalProducer"]["checkpointHarnessSHA256"][checkpoint]
+            ),
+            "files": [
+                {
+                    "relativePath": path.relative_to(repo).as_posix(),
+                    "path": str(path.resolve()),
+                    "sha256": checksum,
+                }
+                for path, checksum in files
+            ],
+        }
+
     raw = inventory["rawInputFileSHA256"]
     precision = inventory["selectedPrecisionBinding"]
     signoff_bindings = {
@@ -2401,8 +2450,13 @@ def _development_fidelity_review_package_locked(private_root: Path) -> tuple[Pat
         "documentIdentity": inventory["documentIdentity"],
         "scheduledOutputs": scheduled_outputs,
         "referenceResources": inventory["referenceResources"],
+        "referenceResourceFiles": reference_resource_files,
         "historicalProducer": inventory["historicalProducer"],
         "currentEnvironment": inventory["currentEnvironment"],
+        "currentHarnessFiles": {
+            "combined": audit_harness,
+            "checkpointExports": checkpoint_harnesses,
+        },
         "designPrecisionPreflight": inventory["designPrecisionPreflight"],
         "selectedPrecisionBinding": precision,
         "feasibility": feasibility,

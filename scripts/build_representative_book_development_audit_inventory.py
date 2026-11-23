@@ -75,9 +75,10 @@ def read_private(root: Path, path: Path, label: str) -> tuple[dict, str]:
     return value, hashlib.sha256(raw).hexdigest()
 
 
-def verify_reference_resources(configurations: dict) -> dict:
-    """Check the exact offline model files without invoking Stanza or downloading data."""
+def reference_resource_evidence(configurations: dict) -> tuple[dict, dict]:
+    """Verify the exact offline model bytes and return identities plus inspectable file evidence."""
     identities = {}
+    files = {}
     for language, config in sorted(configurations.items()):
         if language not in {"en", "de"} or config.get("language") != language:
             raise ValueError("unexpected reference configuration language")
@@ -99,7 +100,24 @@ def verify_reference_resources(configurations: dict) -> dict:
             "resourcesSHA256": config["resourcesSHA256"],
             "mappingPolicySHA256": config["mappingPolicySHA256"],
         }
-    return identities
+        files[language] = {
+            "modelDirectory": str(model_root.resolve()),
+            "resources": {"path": str(resources.resolve()), "sha256": config["resourcesSHA256"]},
+            "modelFiles": [
+                {
+                    "relativePath": relative,
+                    "path": str((model_root / relative).resolve()),
+                    "sha256": checksum,
+                }
+                for relative, checksum in sorted(checksums.items())
+            ],
+        }
+    return identities, files
+
+
+def verify_reference_resources(configurations: dict) -> dict:
+    """Check the exact offline model files without invoking Stanza or downloading data."""
+    return reference_resource_evidence(configurations)[0]
 
 
 def verify_independent_signoff(
