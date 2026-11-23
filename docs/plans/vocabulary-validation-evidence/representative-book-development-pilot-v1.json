@@ -29,9 +29,9 @@
         "sha256": "88d1c74f4c30859faa2e7f1900825fc3c4613faecc41f7c02fc3bd0e909768a7"
       },
       "checkpointExportHarnessSHA256": {
-        "A": "a7f2b858c90deafacf21b49867cf4c9d8e633d4e192d00b553fced0c1483102a",
-        "B": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d",
-        "C": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d"
+        "A": "561bb13522d2f8aba8ba7bdbd0652c185acef38f22a8ad189e94d7121c5de2f7",
+        "B": "db835af3a35b776f130d38316ee5d911b443e9ba11b40504336dd20fa63872ac",
+        "C": "db835af3a35b776f130d38316ee5d911b443e9ba11b40504336dd20fa63872ac"
       }
     },
     "analysisIdentityAmendment": {
@@ -69,6 +69,16 @@
         "A": "537ef313cdc91b254bd49264a0c7337d9d251caf3c9cb08be03a60d0bed4c7a4",
         "B": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713",
         "C": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713"
+      }
+    },
+    "fidelityReviewHarnessAmendment": {
+      "date": "2026-11-23",
+      "sourceCommit": "6ca510611385a51e3d45dd4900b24f517b5b428b",
+      "reason": "Exact fidelity-review resource evidence changed the prospective checkpoint-export harness identity. Future pilot measurement must use the current identity. Historical outputs retain their actual harness identities. This prospective amendment does not authorize pilot execution.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "a7f2b858c90deafacf21b49867cf4c9d8e633d4e192d00b553fced0c1483102a",
+        "B": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d",
+        "C": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d"
       }
     },
     "requiredMeasurements": [
