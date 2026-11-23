@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import serve_representative_book_probability_audit as server
 import build_representative_book_reference as reference_builder
@@ -20,10 +22,10 @@ from test_representative_book_probability_audit import make_frame, make_referenc
 from test_representative_book_development_calibration_preparation import expect_invalid
 import validate_vocabulary_development_confirmation_reservation_v19 as reservation_v19
 from freeze_representative_book_experiment import (
-    build_probability_audit_label_output_seal, build_probability_audit_preoutput_certificate,
+    build_probability_audit_label_output_seal,
 )
 from representative_book_probability_audit_contract import (
-    development_producer_binding, digest, read_development_source_bundles, sha,
+    DEVELOPMENT_REGENERATION_INPUTS, development_producer_binding, digest, read_development_source_bundles, sha,
     validate_development_regeneration_selection,
 )
 from run_representative_book_checkpoint_exports import (
@@ -760,6 +762,8 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
             assert 'id="probability-review-resume"' in html
             assert 'id="probability-operator-action"' in html
             assert "/api/development-probability/" in html
+            for endpoint in ("/api/development-regeneration/prepare", "/api/development-regeneration/select"):
+                assert endpoint in html
             for operation in ("claim", "renew", "pause", "submit"):
                 assert f"probabilityAPI('{operation}'" in html
             for operation in ("close-first-pass", "freeze-terminal", "seal", "report"):
@@ -922,53 +926,90 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                 source["sourceHumanLabelLog"]["timerEvents"]
             ) + 2
 
-            # Exercise signed campaign selection and real certificate validation.
+            # Exercise signed campaign preparation, selection and real certificate validation.
             # Only the historical original inventory and reservation source-lock
             # are synthetic fixtures; no live corpus producer runs here.
             package = directory / "regeneration"
-            package.mkdir(mode=0o700)
-            write_json(package / "source-frame.json", frame)
-            write_json(package / "audit-design.json", frozen)
-            config = package / "reference-configurations.json"
-            config.write_bytes((root / config.name).read_bytes())
-            bundles = {}
-            for doc_id, original in original_bundles.items():
-                target = package / f"{doc_id}-bundle.json"
-                target.write_bytes(Path(original).read_bytes())
-                bundles[doc_id] = str(target)
-            write_json(package / "bundle-index.json", bundles)
             repo = Path(server.__file__).resolve().parents[1]
             historical_inputs = reservation_v19.v2.historical_source_lock(reservation_v19.SOURCE_REVISION)
-            endpoint = "/api/development-regeneration/select"
+            prepare_endpoint = "/api/development-regeneration/prepare"
+            select_endpoint = "/api/development-regeneration/select"
+            readiness_endpoint = "/api/development-probability/readiness"
 
-            def select(token: str | None, *, action: bool = True) -> tuple[int, dict]:
+            def regeneration_request(endpoint: str, token: str | None, *, action: bool = True,
+                                     body: bytes = b"{}") -> tuple[int, dict]:
                 headers = {"Content-Type": "application/json"}
                 if token is not None:
                     headers["Authorization"] = f"Bearer {token}"
                 if action:
                     headers["X-Development-Action"] = handler.development_action_token
-                status, _, payload = request(base, endpoint, method="POST", headers=headers, body=b"{}")
+                request_value = Request(base + endpoint, data=body, method="POST", headers=headers)
+                try:
+                    response = urlopen(request_value, timeout=30)
+                except HTTPError as error:
+                    response = error
+                with response:
+                    return response.status, json.loads(response.read().decode("utf-8"))
+
+            def prepare(token: str | None, *, action: bool = True, body: bytes = b"{}") -> tuple[int, dict]:
+                return regeneration_request(prepare_endpoint, token, action=action, body=body)
+
+            def select(token: str | None, *, action: bool = True) -> tuple[int, dict]:
+                return regeneration_request(select_endpoint, token, action=action)
+
+            def readiness(token: str) -> tuple[int, dict]:
+                status, _, payload = request(base, readiness_endpoint, headers={
+                    "Authorization": f"Bearer {token}",
+                })
                 return status, json.loads(payload)
 
             with patch.object(server, "build_inventory", return_value=inventory), patch.object(
                 reservation_v19.v2, "current_source_lock", return_value=historical_inputs,
             ):
-                cert = build_probability_audit_preoutput_certificate(
-                    repo_root=repo, frame=frame, design=frozen,
-                    reference_configuration_path=config,
-                    rules_path=repo / CONFIRMATORY_ANALYSIS_RULES,
-                    reservation_inventory_path=repo / CONFIRMATORY_RESERVATION_INVENTORY,
-                    purpose="developmentLimitedAudit",
-                    actions=["machineReference", "checkpointExports", "analysis", "humanProbabilityReview"],
-                    bind_development_producers=True, development_bundle_index=bundles,
-                )
-                write_json(package / "pre-output-certificate.json", cert)
+                assert readiness(operator)[1]["stage"] == "regenerationRequired"
+                assert prepare(None)[0] == 401
+                assert prepare(english)[0] == 403
+                assert prepare(verifier)[0] == 403
+                assert prepare(operator, action=False)[0] == 403
+                assert prepare(operator, body=b'{"unexpected":true}')[0] == 422
+                prepared = [prepare(operator), prepare(operator)]
+                assert prepared[0][0] == 200, prepared
+                assert all(result == prepared[0] for result in prepared)
+                assert prepared[0][1]["stage"] == "regenerationPrepared"
+                assert stat.S_IMODE(package.stat().st_mode) == 0o700
+                assert stat.S_IMODE((package / "bundles").stat().st_mode) == 0o700
+                for name in DEVELOPMENT_REGENERATION_INPUTS:
+                    assert stat.S_IMODE((package / name).stat().st_mode) == 0o600
+                config = package / "reference-configurations.json"
+                bundles = json.loads((package / "bundle-index.json").read_text())
+                assert set(bundles) == set(original_bundles)
+                assert all(stat.S_IMODE(Path(path).stat().st_mode) == 0o600 for path in bundles.values())
+                cert_path = package / "pre-output-certificate.json"
+                cert_bytes = cert_path.read_bytes()
+                cert = json.loads(cert_bytes)
+                assert prepare(operator) == prepared[0]
+                assert cert_path.read_bytes() == cert_bytes
+                assert readiness(operator)[1]["stage"] == "regenerationSelectionRequired"
+
+                source_paths = [
+                    root / "source-frame.json",
+                    root / "reference-configurations.json",
+                    Path(next(iter(original_bundles.values()))),
+                ]
+                for source_path in source_paths:
+                    source_bytes_before = source_path.read_bytes()
+                    source_path.write_bytes(source_bytes_before + b" ")
+                    assert prepare(operator)[0] == 422
+                    source_path.write_bytes(source_bytes_before)
+                    assert prepare(operator) == prepared[0]
+
                 assert select(None)[0] == 401
                 assert select(english)[0] == 403
                 assert select(verifier)[0] == 403
                 assert select(operator, action=False)[0] == 403
                 attempt = package / ".machine-reference-attempt.json"
                 attempt.touch()
+                assert prepare(operator)[0] == 422
                 assert select(operator)[0] == 422
                 attempt.unlink()
                 with ThreadPoolExecutor(max_workers=3) as workers:
@@ -988,7 +1029,6 @@ def test_operator_freeze_and_recover_interrupted_import() -> None:
                 assert select(operator)[0] == 422
                 index.write_bytes(raw)
                 assert select(operator) == results[0]
-                readiness_endpoint = "/api/development-probability/readiness"
                 session_endpoint = "/api/development-probability/session"
 
                 def get(base_url, endpoint, token, **extra_headers):

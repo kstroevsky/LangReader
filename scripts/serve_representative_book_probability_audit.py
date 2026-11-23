@@ -34,10 +34,12 @@ from build_representative_book_probability_audit import (
     make_design,
     validate_design,
 )
+from freeze_representative_book_experiment import build_probability_audit_preoutput_certificate
 from representative_book_annotation_contract import VALID_POS
 from prepare_representative_book_development_calibration import prepare_package
 from verify_representative_book_development_calibration_authorization import verify_authorization
 from representative_book_probability_audit_contract import (
+    AUDIT_ACTIONS,
     DEVELOPMENT_REGENERATION_INPUTS,
     development_package_bundles,
     development_package_path,
@@ -54,7 +56,11 @@ from representative_book_probability_audit_contract import (
     validate_frame_source_bundles,
     validate_human_label_log,
 )
-from run_representative_book_checkpoint_exports import validate_probability_audit_execution_certificate
+from run_representative_book_checkpoint_exports import (
+    CONFIRMATORY_ANALYSIS_RULES,
+    CONFIRMATORY_RESERVATION_INVENTORY,
+    validate_probability_audit_execution_certificate,
+)
 
 
 HTML = """<!doctype html>
@@ -671,34 +677,30 @@ async function loadProbabilityReadiness(){
       'Outcome-free precision limitations:',JSON.stringify(report.outcomeFreePrecision,null,2));
   }
   element('probability-readiness-status').textContent=lines.join('\\n');
-  const actions={
-    firstPassClosureRequired:['close-first-pass','Close first pass'],
-    terminalFreezeRequired:['freeze-terminal','Freeze terminal review'],
-    terminalFrozen:['seal','Seal label output'],
-    labelOutputSealed:['report','Publish sealed report'],
-  };
-  const next=actions[report.stage];
+  const next=probabilityOperatorActions[report.stage];
   const actionButton=element('probability-operator-action');
   actionButton.hidden=!next;
-  if(next)actionButton.textContent=next[1];
+  if(next)actionButton.textContent=next.label;
 }
 function showProbabilityReadiness(){
   loadProbabilityReadiness().catch(error=>{element('probability-readiness-status').textContent=error.message;});
 }
 element('probability-readiness-refresh').addEventListener('click',showProbabilityReadiness);
+const probabilityOperatorActions={
+  regenerationRequired:{path:'/api/development-regeneration/prepare',label:'Prepare regeneration'},
+  regenerationSelectionRequired:{path:'/api/development-regeneration/select',label:'Select regeneration'},
+  firstPassClosureRequired:{path:'/api/development-probability/close-first-pass',label:'Close first pass'},
+  terminalFreezeRequired:{path:'/api/development-probability/freeze-terminal',label:'Freeze terminal review'},
+  terminalFrozen:{path:'/api/development-probability/seal',label:'Seal label output'},
+  labelOutputSealed:{path:'/api/development-probability/report',label:'Publish sealed report'},
+};
 element('probability-operator-action').addEventListener('click',async()=>{
-  const actions={
-    firstPassClosureRequired:'close-first-pass',
-    terminalFreezeRequired:'freeze-terminal',
-    terminalFrozen:'seal',
-    labelOutputSealed:'report',
-  };
-  const operation=probabilityReadiness&&actions[probabilityReadiness.stage];
-  if(!operation||probabilityBusy)return;
+  const action=probabilityReadiness&&probabilityOperatorActions[probabilityReadiness.stage];
+  if(!action||probabilityBusy)return;
   probabilityBusy=true;
   element('probability-operator-action').disabled=true;
   try{
-    const response=await fetch('/api/development-probability/'+operation,{
+    const response=await fetch(action.path,{
       method:'POST',headers:{...actorHeader,'Content-Type':'application/json',
         'X-Development-Action':actionToken},cache:'no-store',body:'{}'});
     const result=await response.json();
@@ -1811,6 +1813,11 @@ def atomic_private_json(path: Path, value: dict) -> None:
 def immutable_private_json(path: Path, value: dict) -> None:
     """Commit a private evidence file once, preserving identical retries."""
     payload = (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    immutable_private_bytes(path, payload)
+
+
+def immutable_private_bytes(path: Path, payload: bytes) -> None:
+    """Commit exact private bytes once, preserving identical retries."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise ValueError("immutable development evidence path is unsafe")
@@ -2146,6 +2153,124 @@ def _development_regeneration_inputs_locked(private_root: Path) -> tuple[Path, d
         "producerBinding": producer,
     }
     return root, frame, frozen, identity
+
+
+def prepare_development_regeneration(private_root: Path, actor: dict) -> dict:
+    """Materialize the campaign-owned producer inputs after the signed calibration freeze."""
+    if actor.get("role") != "operator":
+        raise ValueError("regeneration preparation requires an operator")
+    directory = development_campaign_dir(private_root)
+    with state_transaction(directory):
+        signed, _ = _verified_development_calibration_authorization(private_root)
+        if actor.get("actorID") != signed["operatorID"] or actor.get("language") is not None:
+            raise ValueError("regeneration preparation requires the authorized named operator")
+
+        repo = Path(__file__).resolve().parents[1]
+        campaign, _, _ = _calibration_session_authority(private_root)
+        inventory = build_inventory(private_root, repo)
+        if campaign["selectedRoot"] != str(private_root.resolve()) \
+                or campaign["identity"] != development_campaign_identity(inventory):
+            raise ValueError("original development campaign inputs changed")
+        frame, calibration_design, source_log, proposal = _development_freeze_proposal_locked(private_root)
+        status = _frozen_calibration_status_locked(
+            private_root, proposal, frame, calibration_design, source_log,
+        )
+        if not status["frozen"]:
+            raise ValueError("complete the signed calibration freeze before preparing a regeneration")
+
+        package = directory / "regeneration"
+        for private_directory in (package, package / "bundles"):
+            if private_directory.is_symlink() or (private_directory.exists() and (
+                not private_directory.is_dir() or stat.S_IMODE(private_directory.stat().st_mode) != 0o700
+            )):
+                raise ValueError("development regeneration directory is unsafe")
+            private_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+        selection_path = directory / "regeneration-selection.json"
+        selected = selection_path.exists() or selection_path.is_symlink()
+        if not selected:
+            for name in ("machine-reference.json", "scheduled-run-manifest.json", "checkpoint-exports",
+                         ".machine-reference-attempt.json"):
+                output = development_package_path(package, package / name)
+                if output.exists() or output.is_symlink():
+                    raise ValueError("prepare and select the regeneration before any producer attempt")
+
+        source_root = private_root.resolve()
+        source_frame_path = private_file(source_root, source_root / INPUT_FILES["frame"], "source frame")
+        configuration_path = private_file(
+            source_root, source_root / INPUT_FILES["configurations"], "reference configurations",
+        )
+        source_index, _ = read_private(
+            source_root, source_root / INPUT_FILES["bundles"], "source bundle index",
+        )
+        if not isinstance(source_index, dict):
+            raise ValueError("source bundle index is malformed")
+        source_bundles = {
+            document_id: str(private_file(source_root, Path(path), f"bundle {document_id}"))
+            for document_id, path in source_index.items()
+            if isinstance(document_id, str) and isinstance(path, str)
+        }
+        if len(source_bundles) != len(source_index):
+            raise ValueError("source bundle index is malformed")
+        _, source_bundle_binding = read_development_source_bundles(frame, source_bundles)
+        if source_bundle_binding != inventory["sourceBundleBindingSHA256"]:
+            raise ValueError("source bundle bytes differ from the original campaign")
+
+        frozen_path = directory / "frozen-review-state" / "audit-design.json"
+        if frozen_path.is_symlink() or not frozen_path.is_file() or frozen_path.stat().st_nlink != 1:
+            raise ValueError("frozen review design is missing or unsafe")
+        frozen_bytes = frozen_path.read_bytes()
+        frozen = json.loads(frozen_bytes)
+        validate_design(frame, frozen)
+        if frozen.get("auditDesignSHA256") != status["frozenAuditDesignSHA256"]:
+            raise ValueError("frozen review design differs from the signed calibration freeze")
+
+        immutable_private_bytes(package / "source-frame.json", source_frame_path.read_bytes())
+        immutable_private_bytes(package / "audit-design.json", frozen_bytes)
+        immutable_private_bytes(package / "reference-configurations.json", configuration_path.read_bytes())
+
+        target_bundles = {}
+        for position, (document_id, source) in enumerate(sorted(source_bundles.items()), start=1):
+            name = Path(source).name
+            if not name:
+                raise ValueError("development regeneration source bundle name is missing")
+            target = package / "bundles" / f"{position:04d}-{name}"
+            immutable_private_bytes(target, Path(source).read_bytes())
+            target_bundles[document_id] = str(target)
+        immutable_private_json(package / "bundle-index.json", target_bundles)
+
+        certificate_path = package / "pre-output-certificate.json"
+        if not certificate_path.exists() and not certificate_path.is_symlink():
+            certificate = build_probability_audit_preoutput_certificate(
+                repo_root=repo,
+                frame=frame,
+                design=frozen,
+                reference_configuration_path=package / "reference-configurations.json",
+                rules_path=repo / CONFIRMATORY_ANALYSIS_RULES,
+                reservation_inventory_path=repo / CONFIRMATORY_RESERVATION_INVENTORY,
+                purpose="developmentLimitedAudit",
+                actions=sorted(AUDIT_ACTIONS),
+                bind_development_producers=True,
+                development_bundle_index=target_bundles,
+            )
+            immutable_private_json(certificate_path, certificate)
+
+        root, selected_frame, _, identity = _development_regeneration_inputs_locked(private_root)
+        certificate, _ = read_private(root, certificate_path, "pre-output certificate")
+        validate_probability_audit_execution_certificate(certificate_path, selected_frame, repo)
+        result = {
+            "prepared": True,
+            "stage": "regenerationPrepared",
+            "preOutputCertificateSHA256": certificate["certificateSHA256"],
+            "producerBinding": identity["producerBinding"],
+        }
+        if selected:
+            index, _ = read_private(root, root / INPUT_FILES["bundles"], "bundle index")
+            selection = _validated_campaign_regeneration_selection(
+                root, selected_frame, identity, signed, certificate, index,
+            )
+            result.update(stage="regenerationSelected", selectionSHA256=selection["selectionSHA256"])
+        return result
 
 
 def select_development_regeneration(private_root: Path, actor: dict) -> dict:
@@ -3384,8 +3509,18 @@ def development_probability_readiness(private_root: Path, actor: dict, *, enable
         selection = directory / "regeneration-selection.json"
         admission_path = directory / "probability-admission.json"
         if not selection.exists() and not selection.is_symlink():
-            return {**result, "stage": "regenerationRequired", "blockers": [
-                "Complete the calibration freeze and select the regenerated producer package."]}
+            package = directory / "regeneration"
+            if not package.is_dir() or any(
+                not (package / name).is_file() for name in DEVELOPMENT_REGENERATION_INPUTS
+            ):
+                return {**result, "stage": "regenerationRequired", "blockers": [
+                    "Prepare the producer-bound regeneration package from the frozen campaign inputs."]}
+            try:
+                _development_regeneration_inputs_locked(private_root)
+            except (ValueError, OSError, KeyError, TypeError) as error:
+                return {**result, "stage": "regenerationInvalid", "blockers": [str(error)]}
+            return {**result, "stage": "regenerationSelectionRequired", "blockers": [
+                "Select the prepared regeneration package before any producer starts."]}
         if not admission_path.exists() and not admission_path.is_symlink():
             try:
                 root, frame, _, identity = _development_regeneration_inputs_locked(private_root)
@@ -5002,16 +5137,21 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 if self.development_probability_enabled and self.path.startswith("/api/development-probability/"):
                     self._development_probability_post()
                     return
-                if self.development_campaign_enabled and self.path == "/api/development-regeneration/select":
+                regeneration_actions = {
+                    "/api/development-regeneration/prepare": ("preparation", prepare_development_regeneration),
+                    "/api/development-regeneration/select": ("selection", select_development_regeneration),
+                }
+                if self.development_campaign_enabled and self.path in regeneration_actions:
                     actor = self._development_actor()
+                    operation, action = regeneration_actions[self.path]
                     if actor is None:
                         self._json(401, {"error": "actor session expired or unavailable"})
                     elif actor["role"] != "operator" or not self._development_action_allowed():
-                        self._json(403, {"error": "regeneration selection requires a same-origin operator action"})
+                        self._json(403, {"error": f"regeneration {operation} requires a same-origin operator action"})
                     elif self._body() != {}:
-                        raise ValueError("regeneration selection uses the canonical campaign package")
+                        raise ValueError(f"regeneration {operation} uses the canonical campaign package")
                     else:
-                        self._json(200, select_development_regeneration(self.development_private_root, actor))
+                        self._json(200, action(self.development_private_root, actor))
                     return
                 if self.development_campaign_enabled and self.path == "/api/development-calibration/freeze":
                     actor = self._development_actor()
