@@ -705,11 +705,11 @@
       "dependencies": [
         {
           "path": "scripts/capture_perf_baseline.sh",
-          "sha256": "3ae5b0b2e1919651f2c7d13648c907821bbb5caed2dc3a5089fbeaf8aa322dd6"
+          "sha256": "8b2b00a79bd357dc6897c24adb80057f4193d4bd319738c0ef1a86a7739c450b"
         },
         {
           "path": "scripts/validate_perf_capture.swift",
-          "sha256": "200df2fd1620c11bd258a9992a74994b9a8cf3fa926663f3cd6a4369f71e86d8"
+          "sha256": "6f8c60e04fbfe6df438c08c5f5f98f2c2821b22f9828ce8c861cc2498fb06218"
         },
         {
           "path": "scripts/benchmark_vocabulary_assessment.sh",
@@ -724,11 +724,11 @@
       "performanceContract": {
         "captureRunner": {
           "path": "scripts/capture_perf_baseline.sh",
-          "sha256": "3ae5b0b2e1919651f2c7d13648c907821bbb5caed2dc3a5089fbeaf8aa322dd6"
+          "sha256": "8b2b00a79bd357dc6897c24adb80057f4193d4bd319738c0ef1a86a7739c450b"
         },
         "validator": {
           "path": "scripts/validate_perf_capture.swift",
-          "sha256": "200df2fd1620c11bd258a9992a74994b9a8cf3fa926663f3cd6a4369f71e86d8"
+          "sha256": "6f8c60e04fbfe6df438c08c5f5f98f2c2821b22f9828ce8c861cc2498fb06218"
         },
         "benchmarkRunner": {
           "path": "scripts/benchmark_vocabulary_assessment.sh",

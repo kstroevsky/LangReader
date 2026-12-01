@@ -143,8 +143,28 @@ if ! git -C "$ROOT_DIR" diff --quiet HEAD -- Sources Package.swift scripts/build
   || [[ -n "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard -- Sources Package.swift scripts/build_app.sh)" ]]; then
   SOURCE_REVISION="$SOURCE_REVISION+dirty"
 fi
-BUILD_SHA256="$(shasum -a 256 "$APP_BINARY" | awk '{print $1}')"
+CAPTURE_APP="$ROOT_DIR/$APP_NAME.app"
+CAPTURE_APP_BINARY="$APP_BINARY"
+if [[ "$PREPARATION_MODE" == "1" ]]; then
+  source_app_sha256="$(shasum -a 256 "$APP_BINARY" | awk '{print $1}')"
+  CAPTURE_APP="$RUN_DIRECTORY/$APP_NAME.app"
+  CAPTURE_APP_BINARY="$CAPTURE_APP/Contents/MacOS/$APP_NAME"
+  /usr/bin/ditto "$ROOT_DIR/$APP_NAME.app" "$CAPTURE_APP"
+  copied_app_sha256="$(shasum -a 256 "$CAPTURE_APP_BINARY" | awk '{print $1}')"
+  source_app_sha256_after_copy="$(shasum -a 256 "$APP_BINARY" | awk '{print $1}')"
+  if [[ "$source_app_sha256" != "$source_app_sha256_after_copy" || "$copied_app_sha256" != "$source_app_sha256" ]]; then
+    echo "Leaf Vocabulary executable changed while snapshotting the preparation capture app." >&2
+    exit 1
+  fi
+fi
+BUILD_SHA256="$(shasum -a 256 "$CAPTURE_APP_BINARY" | awk '{print $1}')"
+CAPTURE_ARCHITECTURE="$(uname -m)"
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+PERF_OPEN_WAIT="${LEAFREADER_PERF_OPEN_WAIT:-8}"
+VOCABULARY_PREPARATION_WAIT="${LEAFREADER_VOCABULARY_PREPARATION_WAIT:-90}"
+CONTROL_REPORT_SHA256=""
+PREPARATION_REPORT_SHA256=""
+COMPARISON_RECEIPT="$RUN_DIRECTORY/comparison-receipt.json"
 
 # Copies isolate the cold phase from existing document/session caches while the
 # warm phase intentionally reopens the exact same paths.
@@ -157,7 +177,100 @@ for fixture in "${FIXTURE_FILES[@]}"; do
   CAPTURE_FIXTURES+=("$copied_fixture")
   fixture_index=$((fixture_index + 1))
 done
-FIXTURE_SET="$(for fixture in "${CAPTURE_FIXTURES[@]}"; do shasum -a 256 "$fixture"; done | awk '{print $1}' | shasum -a 256 | awk '{print $1}')"
+
+compute_fixture_set() {
+  for fixture in "${CAPTURE_FIXTURES[@]}"; do
+    shasum -a 256 "$fixture"
+  done | awk '{print $1}' | shasum -a 256 | awk '{print $1}'
+}
+
+FIXTURE_SET="$(compute_fixture_set)"
+
+verify_capture_inputs() {
+  local actual_build_sha256
+  local actual_fixture_set
+  actual_build_sha256="$(shasum -a 256 "$CAPTURE_APP_BINARY" | awk '{print $1}')"
+  actual_fixture_set="$(compute_fixture_set)"
+  if [[ "$actual_build_sha256" != "$BUILD_SHA256" ]]; then
+    echo "Preparation capture executable changed during the comparison series." >&2
+    exit 1
+  fi
+  if [[ "$actual_fixture_set" != "$FIXTURE_SET" ]]; then
+    echo "Preparation capture fixture set changed during the comparison series." >&2
+    exit 1
+  fi
+}
+
+validate_capture() {
+  swift -swift-version 6 -warnings-as-errors "$VALIDATOR" "$@"
+}
+
+write_comparison_receipt() {
+  if [[ -z "$CONTROL_REPORT_SHA256" || -z "$PREPARATION_REPORT_SHA256" ]]; then
+    echo "Cannot write comparison receipt before both preparation reports are flushed." >&2
+    exit 1
+  fi
+  python3 - "$COMPARISON_RECEIPT" "$RUN_ID" "$RUN_STARTED" "$SOURCE_REVISION" "$BUILD_SHA256" "$FIXTURE_SET" \
+    "$PERF_OPEN_WAIT" "$VOCABULARY_PREPARATION_WAIT" "$CAPTURE_ARCHITECTURE" \
+    "$CONTROL_REPORT_SHA256" "$PREPARATION_REPORT_SHA256" <<'PY'
+import hashlib
+import json
+import sys
+
+(
+    output_path,
+    series_id,
+    started_at,
+    source_revision,
+    build_sha256,
+    fixture_set,
+    open_wait,
+    preparation_wait,
+    host_architecture,
+    control_report_sha256,
+    candidate_report_sha256,
+) = sys.argv[1:]
+
+settings = {
+    "LEAFREADER_PERF_OPEN_WAIT": open_wait,
+    "LEAFREADER_VOCABULARY_PREPARATION_WAIT": preparation_wait,
+    "LEAFVOCAB_PERF_DISABLE_SESSION_RESTORE": "1",
+    "LEAFVOCAB_PREPARATION_AUTOMATION_SCOPE": "preparation",
+    "LEAFREADER_DOCX_CACHE_SCOPE": "isolated-series",
+    "capture_app_bundle": "frozen-series-copy",
+    "capture_fixture_paths": "isolated-series-copies",
+    "host_architecture": host_architecture,
+}
+settings_payload = "".join(f"{key}={settings[key]}\n" for key in sorted(settings))
+settings_sha256 = hashlib.sha256(settings_payload.encode()).hexdigest()
+receipt = {
+    "schema_version": 1,
+    "series_id": series_id,
+    "started_at_unix_seconds": int(started_at),
+    "source_revision": source_revision,
+    "build_sha256": build_sha256,
+    "fixture_set": fixture_set,
+    "configuration": "release",
+    "settings": settings,
+    "settings_sha256": settings_sha256,
+    "control": {
+        "phase": "control",
+        "run_id": f"{series_id}-control",
+        "report_sha256": control_report_sha256,
+        "settings_sha256": settings_sha256,
+    },
+    "candidate": {
+        "phase": "preparation",
+        "run_id": f"{series_id}-preparation",
+        "report_sha256": candidate_report_sha256,
+        "settings_sha256": settings_sha256,
+    },
+}
+with open(output_path, "w", encoding="utf-8") as handle:
+    json.dump(receipt, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+PY
+}
 
 quit_app() { osascript -e "tell application \"$APP_NAME\" to quit" >/dev/null 2>&1 || true; }
 app_is_running() { pgrep -x "$APP_NAME" >/dev/null; }
@@ -223,16 +336,16 @@ trap cleanup_capture EXIT
 open_fixture() {
   local file="$1"
   echo "==> Opening $(basename "$file")"
-  /usr/bin/open -a "$ROOT_DIR/$APP_NAME.app" "$file"
+  /usr/bin/open -a "$CAPTURE_APP" "$file"
   if [[ "$INTERACTION_MODE" == "1" ]]; then
     # Cold PDF extraction plus bounded NaturalLanguage indexing may legitimately
     # take more than 30 seconds on a thermally loaded machine. The automation
     # still gates the user-visible interactions independently of completion.
     sleep "${LEAFREADER_PERF_INTERACTION_WAIT:-60}"
   elif [[ "$PREPARATION_MODE" == "1" && "${CURRENT_PERF_PHASE:-}" == "preparation" ]]; then
-    sleep "${LEAFREADER_VOCABULARY_PREPARATION_WAIT:-90}"
+    sleep "$VOCABULARY_PREPARATION_WAIT"
   elif [[ "$DOCUMENT_MODE" == "1" || "$MATRIX_MODE" == "1" || "$PREPARATION_MODE" == "1" ]]; then
-    sleep "${LEAFREADER_PERF_OPEN_WAIT:-8}"
+    sleep "$PERF_OPEN_WAIT"
   else
     sleep 3
   fi
@@ -244,6 +357,9 @@ open_fixture() {
 
 run_phase() {
   local phase="$1"
+  if [[ "$PREPARATION_MODE" == "1" ]]; then
+    verify_capture_inputs
+  fi
   CURRENT_PERF_PHASE="$phase"
   local run_base="$RUN_DIRECTORY/$phase"
   local phase_started
@@ -273,7 +389,7 @@ run_phase() {
   fi
   PERFORMANCE_ENVIRONMENT_INSTALLED=1
 
-  open -n "$ROOT_DIR/$APP_NAME.app"
+  open -n "$CAPTURE_APP"
   for _ in $(seq 1 40); do
     app_is_running && break
     sleep 0.25
@@ -305,22 +421,26 @@ run_phase() {
     exit 1
   fi
 
-  if [[ "$PREPARATION_MODE" == "1" && "$phase" == "preparation" ]]; then
-    swift "$VALIDATOR" vocabulary-preparation "$run_base.json" --control "$RUN_DIRECTORY/control.json" --not-before "$phase_started" --expected-phase "$phase"
-  elif [[ "$PREPARATION_MODE" == "1" ]]; then
-    swift "$VALIDATOR" documents "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+  if [[ "$PREPARATION_MODE" == "1" ]]; then
+    report_sha256="$(shasum -a 256 "$run_base.json" | awk '{print $1}')"
+    if [[ "$phase" == "control" ]]; then
+      CONTROL_REPORT_SHA256="$report_sha256"
+      validate_capture documents "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    else
+      PREPARATION_REPORT_SHA256="$report_sha256"
+    fi
   elif [[ "$INTERACTION_MODE" == "1" ]]; then
-    swift "$VALIDATOR" interactions "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    validate_capture interactions "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
   elif [[ "$PRIVATE_MODE" == "1" && "$phase" == "warm" ]]; then
-    swift "$VALIDATOR" private "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    validate_capture private "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
   elif [[ "$PRIVATE_MODE" == "1" ]]; then
-    swift "$VALIDATOR" documents "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    validate_capture documents "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
   elif [[ "$MATRIX_MODE" == "1" ]]; then
-    swift "$VALIDATOR" matrix "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    validate_capture matrix "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
   elif [[ "$DOCUMENT_MODE" == "1" ]]; then
-    swift "$VALIDATOR" docx "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    validate_capture docx "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
   else
-    swift "$VALIDATOR" synthetic "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
+    validate_capture synthetic "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
   fi
 }
 
@@ -343,6 +463,13 @@ wait_gone
 if [[ "$PREPARATION_MODE" == "1" ]]; then
   run_phase control
   run_phase preparation
+  verify_capture_inputs
+  write_comparison_receipt
+  validate_capture vocabulary-preparation "$RUN_DIRECTORY/preparation.json" \
+    --control "$RUN_DIRECTORY/control.json" \
+    --not-before "$RUN_STARTED" \
+    --expected-phase preparation \
+    --comparison-receipt "$COMPARISON_RECEIPT"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   run_phase interaction
 else
@@ -357,6 +484,7 @@ if [[ "$PREPARATION_MODE" == "1" ]]; then
   mv "$RUN_DIRECTORY/preparation.json" "$OUT_BASE.preparation.json"
   mv "$RUN_DIRECTORY/control.resources.csv" "$OUT_BASE.control.resources.csv"
   mv "$RUN_DIRECTORY/preparation.resources.csv" "$OUT_BASE.preparation.resources.csv"
+  mv "$COMPARISON_RECEIPT" "$OUT_BASE.comparison-receipt.json"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   mv "$RUN_DIRECTORY/interaction.txt" "$OUT_BASE.interaction.txt"
   mv "$RUN_DIRECTORY/interaction.json" "$OUT_BASE.interaction.json"
@@ -371,12 +499,16 @@ if [[ "$PRIVATE_MODE" == "1" ]]; then
 fi
 rm -f "${CAPTURE_FIXTURES[@]}"
 rm -rf "$DOCX_CACHE_ROOT"
+if [[ "$PREPARATION_MODE" == "1" ]]; then
+  rm -rf "$CAPTURE_APP"
+fi
 rmdir "$RUN_DIRECTORY"
 
 echo
 if [[ "$PREPARATION_MODE" == "1" ]]; then
   echo "Captured vocabulary preparation control and preparation reports at $OUT_BASE.{control,preparation}.{txt,json}"
   echo "Run-bound CPU/RSS series written to $OUT_BASE.{control,preparation}.resources.csv"
+  echo "Comparison receipt written to $OUT_BASE.comparison-receipt.json"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   echo "Captured interaction baseline ($OUT_BASE.interaction.txt):"
   cat "$OUT_BASE.interaction.txt"

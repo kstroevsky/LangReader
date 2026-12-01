@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Report: Decodable {
@@ -29,6 +30,51 @@ struct Report: Decodable {
     }
 }
 
+struct ComparisonReceipt: Decodable {
+    struct ReportBinding: Decodable {
+        let phase: String
+        let runID: String
+        let reportSHA256: String
+        let settingsSHA256: String
+
+        enum CodingKeys: String, CodingKey {
+            case phase
+            case runID = "run_id"
+            case reportSHA256 = "report_sha256"
+            case settingsSHA256 = "settings_sha256"
+        }
+    }
+
+    let schemaVersion: Int
+    let seriesID: String
+    let startedAtUnixSeconds: TimeInterval
+    let sourceRevision: String
+    let buildSHA256: String
+    let fixtureSet: String
+    let configuration: String
+    let settings: [String: String]
+    let settingsSHA256: String
+    let control: ReportBinding
+    let candidate: ReportBinding
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case seriesID = "series_id"
+        case startedAtUnixSeconds = "started_at_unix_seconds"
+        case sourceRevision = "source_revision"
+        case buildSHA256 = "build_sha256"
+        case fixtureSet = "fixture_set"
+        case configuration, settings, control, candidate
+        case settingsSHA256 = "settings_sha256"
+    }
+}
+
+struct ValidatedReport {
+    let report: Report
+    let counts: [String: Int]
+    let rows: [String: Report.Event]
+}
+
 enum ValidationError: LocalizedError {
     case usage
     case invalid(String)
@@ -36,7 +82,7 @@ enum ValidationError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .usage:
-            return "usage: validate_perf_capture.swift <synthetic|documents|docx|matrix|interactions|vocabulary-preparation|private> <report.json> [--not-before unix-seconds] [--expected-phase phase] [--control report.json]"
+            return "usage: validate_perf_capture.swift <synthetic|documents|docx|matrix|interactions|vocabulary-preparation|private> <report.json> [--not-before unix-seconds] [--expected-phase phase] [--control report.json] [--comparison-receipt receipt.json]"
         case .invalid(let message):
             return "Invalid performance capture: \(message)"
         }
@@ -77,6 +123,28 @@ func percentile(_ sorted: [Double], _ quantile: Double) -> Double {
     return sorted[lower] + ((sorted[upper] - sorted[lower]) * fraction)
 }
 
+func sha256Hex(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+}
+
+func settingsIdentity(_ settings: [String: String]) -> String {
+    let payload = settings.keys.sorted().map { key in
+        "\(key)=\(settings[key] ?? "")\n"
+    }.joined()
+    return sha256Hex(Data(payload.utf8))
+}
+
+let requiredComparisonSettings = [
+    "LEAFREADER_PERF_OPEN_WAIT",
+    "LEAFREADER_VOCABULARY_PREPARATION_WAIT",
+    "LEAFVOCAB_PERF_DISABLE_SESSION_RESTORE",
+    "LEAFVOCAB_PREPARATION_AUTOMATION_SCOPE",
+    "LEAFREADER_DOCX_CACHE_SCOPE",
+    "capture_app_bundle",
+    "capture_fixture_paths",
+    "host_architecture"
+]
+
 func validateRawSamples(_ row: Report.Event) throws {
     guard row.count == row.samplesMS.count else {
         throw ValidationError.invalid("\(row.event) count \(row.count) does not match \(row.samplesMS.count) raw samples")
@@ -95,6 +163,145 @@ func validateRawSamples(_ row: Report.Event) throws {
     ] where !approximatelyEqual(actual, expected) {
         throw ValidationError.invalid("\(row.event) \(name) does not match its raw samples")
     }
+}
+
+func validateReport(
+    at url: URL,
+    label: String,
+    expectedPhase: String? = nil,
+    notBefore: TimeInterval? = nil,
+    expectedMetadata: [String: String] = [:],
+    expectedRunID: String? = nil,
+    expectedSHA256: String? = nil
+) throws -> ValidatedReport {
+    let data: Data
+    do {
+        data = try Data(contentsOf: url)
+    } catch {
+        throw ValidationError.invalid("\(label) report could not be read: \(error.localizedDescription)")
+    }
+
+    if let expectedSHA256, sha256Hex(data) != expectedSHA256 {
+        throw ValidationError.invalid("\(label) report bytes do not match the comparison receipt")
+    }
+    if let threshold = notBefore {
+        let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
+        guard modified.timeIntervalSince1970 >= threshold else {
+            throw ValidationError.invalid("\(label) report predates this capture run")
+        }
+    }
+
+    let report: Report
+    do {
+        report = try JSONDecoder().decode(Report.self, from: data)
+    } catch {
+        throw ValidationError.invalid("\(label) report could not be decoded: \(error.localizedDescription)")
+    }
+    guard report.schemaVersion == 2 else {
+        throw ValidationError.invalid("\(label) report schema_version must be 2 so raw samples are available")
+    }
+    guard let phase = report.metadata["phase"], !phase.isEmpty, phase != "unclassified" else {
+        throw ValidationError.invalid("\(label) report metadata.phase must classify the capture")
+    }
+    if let expectedPhase, phase != expectedPhase {
+        throw ValidationError.invalid("\(label) report metadata.phase is \(phase), expected \(expectedPhase)")
+    }
+    for requiredMetadata in ["configuration", "source_revision", "build_sha256", "fixture_set", "run_id"] {
+        guard let value = report.metadata[requiredMetadata], !value.isEmpty else {
+            throw ValidationError.invalid("\(label) report metadata.\(requiredMetadata) is required")
+        }
+    }
+    for (key, expectedValue) in expectedMetadata.sorted(by: { $0.key < $1.key }) {
+        guard report.metadata[key] == expectedValue else {
+            throw ValidationError.invalid(
+                "\(label) report metadata.\(key) is \(report.metadata[key] ?? "missing"), expected \(expectedValue)"
+            )
+        }
+    }
+    if let expectedRunID, report.metadata["run_id"] != expectedRunID {
+        throw ValidationError.invalid(
+            "\(label) report metadata.run_id is \(report.metadata["run_id"] ?? "missing"), expected \(expectedRunID)"
+        )
+    }
+    guard !report.events.isEmpty else {
+        throw ValidationError.invalid("\(label) report has no events")
+    }
+
+    var counts: [String: Int] = [:]
+    var rows: [String: Report.Event] = [:]
+    for row in report.events {
+        do {
+            try validateRawSamples(row)
+        } catch ValidationError.invalid(let message) {
+            throw ValidationError.invalid("\(label) report \(message)")
+        }
+        guard rows[row.event] == nil else {
+            throw ValidationError.invalid("\(label) report has duplicate \(row.event) row")
+        }
+        counts[row.event, default: 0] += row.count
+        rows[row.event] = row
+    }
+    return ValidatedReport(report: report, counts: counts, rows: rows)
+}
+
+func loadComparisonReceipt(at url: URL) throws -> ComparisonReceipt {
+    let receipt: ComparisonReceipt
+    do {
+        receipt = try JSONDecoder().decode(ComparisonReceipt.self, from: Data(contentsOf: url))
+    } catch {
+        throw ValidationError.invalid("comparison receipt could not be decoded: \(error.localizedDescription)")
+    }
+    guard receipt.schemaVersion == 1 else {
+        throw ValidationError.invalid("comparison receipt schema_version must be 1")
+    }
+    for (name, value) in [
+        ("series_id", receipt.seriesID),
+        ("source_revision", receipt.sourceRevision),
+        ("build_sha256", receipt.buildSHA256),
+        ("fixture_set", receipt.fixtureSet),
+        ("configuration", receipt.configuration),
+        ("settings_sha256", receipt.settingsSHA256)
+    ] where value.isEmpty {
+        throw ValidationError.invalid("comparison receipt \(name) is required")
+    }
+    guard receipt.startedAtUnixSeconds >= 0 else {
+        throw ValidationError.invalid("comparison receipt started_at_unix_seconds must be nonnegative")
+    }
+    guard receipt.configuration == "release" else {
+        throw ValidationError.invalid("comparison receipt configuration must be release")
+    }
+    guard !receipt.settings.isEmpty,
+          receipt.settings.allSatisfy({ !$0.key.isEmpty && !$0.value.isEmpty }) else {
+        throw ValidationError.invalid("comparison receipt settings must be nonempty resolved values")
+    }
+    for key in requiredComparisonSettings where receipt.settings[key]?.isEmpty != false {
+        throw ValidationError.invalid("comparison receipt settings.\(key) is required")
+    }
+    let computedSettingsSHA256 = settingsIdentity(receipt.settings)
+    guard computedSettingsSHA256 == receipt.settingsSHA256 else {
+        throw ValidationError.invalid("comparison receipt settings_sha256 does not match resolved settings")
+    }
+    for (name, binding) in [("control", receipt.control), ("candidate", receipt.candidate)] {
+        guard !binding.phase.isEmpty, !binding.runID.isEmpty, !binding.reportSHA256.isEmpty else {
+            throw ValidationError.invalid("comparison receipt \(name) binding is incomplete")
+        }
+        guard binding.settingsSHA256 == receipt.settingsSHA256 else {
+            throw ValidationError.invalid("comparison receipt \(name) settings identity does not match the series")
+        }
+        let expectedRunID = "\(receipt.seriesID)-\(binding.phase)"
+        guard binding.runID == expectedRunID else {
+            throw ValidationError.invalid(
+                "comparison receipt \(name) run_id is \(binding.runID), expected \(expectedRunID)"
+            )
+        }
+    }
+    guard receipt.control.phase == "control" else {
+        throw ValidationError.invalid("comparison receipt control phase must be control")
+    }
+    guard receipt.candidate.phase == "preparation" else {
+        throw ValidationError.invalid("comparison receipt candidate phase must be preparation")
+    }
+    return receipt
 }
 
 func requireMaximum(_ rows: [String: Report.Event], _ event: String, atMost threshold: Double) throws {
@@ -141,6 +348,7 @@ do {
     var notBefore: TimeInterval?
     var expectedPhase: String?
     var controlURL: URL?
+    var comparisonReceiptURL: URL?
     var argumentIndex = 3
     while argumentIndex < CommandLine.arguments.count {
         guard argumentIndex + 1 < CommandLine.arguments.count else { throw ValidationError.usage }
@@ -152,44 +360,69 @@ do {
             expectedPhase = CommandLine.arguments[argumentIndex + 1]
         case "--control":
             controlURL = URL(fileURLWithPath: CommandLine.arguments[argumentIndex + 1])
+        case "--comparison-receipt":
+            comparisonReceiptURL = URL(fileURLWithPath: CommandLine.arguments[argumentIndex + 1])
         default:
             throw ValidationError.usage
         }
         argumentIndex += 2
     }
-    if let threshold = notBefore {
-        let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast
-        guard modified.timeIntervalSince1970 >= threshold else {
-            throw ValidationError.invalid("report predates this capture run")
+    let validatedReport: ValidatedReport
+    var validatedControl: ValidatedReport?
+    if mode == "vocabulary-preparation" {
+        guard let controlURL else {
+            throw ValidationError.invalid("vocabulary-preparation mode requires --control")
         }
-    }
-    let data = try Data(contentsOf: url)
-    let report = try JSONDecoder().decode(Report.self, from: data)
-    guard report.schemaVersion == 2 else {
-        throw ValidationError.invalid("schema_version must be 2 so raw samples are available")
-    }
-    guard let phase = report.metadata["phase"], !phase.isEmpty, phase != "unclassified" else {
-        throw ValidationError.invalid("metadata.phase must classify the capture")
-    }
-    if let expectedPhase, phase != expectedPhase {
-        throw ValidationError.invalid("metadata.phase is \(phase), expected \(expectedPhase)")
-    }
-    for requiredMetadata in ["configuration", "source_revision", "build_sha256", "fixture_set", "run_id"] {
-        guard let value = report.metadata[requiredMetadata], !value.isEmpty else {
-            throw ValidationError.invalid("metadata.\(requiredMetadata) is required")
+        guard let comparisonReceiptURL else {
+            throw ValidationError.invalid("vocabulary-preparation mode requires --comparison-receipt")
         }
+        let receipt = try loadComparisonReceipt(at: comparisonReceiptURL)
+        if let expectedPhase, expectedPhase != receipt.candidate.phase {
+            throw ValidationError.invalid(
+                "--expected-phase \(expectedPhase) does not match comparison receipt candidate phase \(receipt.candidate.phase)"
+            )
+        }
+        let expectedMetadata = [
+            "configuration": receipt.configuration,
+            "source_revision": receipt.sourceRevision,
+            "build_sha256": receipt.buildSHA256,
+            "fixture_set": receipt.fixtureSet
+        ]
+        let comparisonNotBefore = max(notBefore ?? receipt.startedAtUnixSeconds, receipt.startedAtUnixSeconds)
+        validatedReport = try validateReport(
+            at: url,
+            label: "candidate",
+            expectedPhase: receipt.candidate.phase,
+            notBefore: comparisonNotBefore,
+            expectedMetadata: expectedMetadata,
+            expectedRunID: receipt.candidate.runID,
+            expectedSHA256: receipt.candidate.reportSHA256
+        )
+        validatedControl = try validateReport(
+            at: controlURL,
+            label: "control",
+            expectedPhase: receipt.control.phase,
+            notBefore: comparisonNotBefore,
+            expectedMetadata: expectedMetadata,
+            expectedRunID: receipt.control.runID,
+            expectedSHA256: receipt.control.reportSHA256
+        )
+    } else {
+        if comparisonReceiptURL != nil {
+            throw ValidationError.invalid("--comparison-receipt is only valid for vocabulary-preparation mode")
+        }
+        validatedReport = try validateReport(
+            at: url,
+            label: "candidate",
+            expectedPhase: expectedPhase,
+            notBefore: notBefore
+        )
     }
-    guard !report.events.isEmpty else {
-        throw ValidationError.invalid("report has no events")
-    }
-    var counts: [String: Int] = [:]
-    var rows: [String: Report.Event] = [:]
-    for row in report.events {
-        try validateRawSamples(row)
-        guard rows[row.event] == nil else { throw ValidationError.invalid("duplicate \(row.event) row") }
-        counts[row.event, default: 0] += row.count
-        rows[row.event] = row
-    }
+
+    let report = validatedReport.report
+    let counts = validatedReport.counts
+    let rows = validatedReport.rows
+    let phase = report.metadata["phase"]!
     try require(counts, "launch", atLeast: 1)
     try require(counts, "mainWindow", atLeast: 1)
     switch mode {
@@ -283,11 +516,16 @@ do {
         try require(counts, "vocabularyPreparationImport", atLeast: 6)
         try require(counts, "mainThreadUninterruptedWork", atLeast: 6)
         try requirePercentile(rows, "mainThreadUninterruptedWork", quantile: 0.95, atMost: 16)
-        guard let controlURL else {
-            throw ValidationError.invalid("vocabulary-preparation mode requires --control")
+        guard let control = validatedControl else {
+            throw ValidationError.invalid("vocabulary-preparation comparison context was not validated")
         }
-        let control = try JSONDecoder().decode(Report.self, from: Data(contentsOf: controlURL))
-        let controlRows = Dictionary(uniqueKeysWithValues: control.events.map { ($0.event, $0) })
+        try require(control.counts, "launch", atLeast: 1)
+        try require(control.counts, "mainWindow", atLeast: 1)
+        try require(control.counts, "documentVisibleReady", atLeast: 6)
+        try require(control.counts, "pdfVisibleReady", atLeast: 2)
+        try require(control.counts, "epubVisibleReady", atLeast: 2)
+        try require(control.counts, "docxVisibleReady", atLeast: 2)
+        let controlRows = control.rows
         for event in ["documentVisibleReady", "pdfVisibleReady", "epubVisibleReady", "docxVisibleReady"] {
             guard let current = rows[event], let baseline = controlRows[event] else {
                 throw ValidationError.invalid("both preparation and control reports need \(event)")
