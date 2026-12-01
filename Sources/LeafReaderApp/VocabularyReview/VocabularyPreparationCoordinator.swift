@@ -80,6 +80,41 @@ private struct VocabularyPendingKnownScore: Equatable, Sendable {
     let typedMeaning: String?
 }
 
+enum VocabularyPreparationPerformanceCaptureOutcome: String, Codable, Equatable, Sendable {
+    case success
+    case failure
+    case cancelledOrStale = "cancelled_or_stale"
+    case incomplete
+}
+
+struct VocabularyPreparationPerformanceCaptureCompletion: Equatable, Sendable {
+    let requestID: UUID
+    let outcome: VocabularyPreparationPerformanceCaptureOutcome
+}
+
+@MainActor
+private final class VocabularyPreparationPerformanceCaptureCompletionRelay {
+    let requestID: UUID
+    private var continuation: CheckedContinuation<VocabularyPreparationPerformanceCaptureCompletion, Never>?
+
+    init(
+        requestID: UUID,
+        continuation: CheckedContinuation<VocabularyPreparationPerformanceCaptureCompletion, Never>
+    ) {
+        self.requestID = requestID
+        self.continuation = continuation
+    }
+
+    func finish(_ outcome: VocabularyPreparationPerformanceCaptureOutcome) {
+        guard let continuation else { return }
+        self.continuation = nil
+        continuation.resume(returning: VocabularyPreparationPerformanceCaptureCompletion(
+            requestID: requestID,
+            outcome: outcome
+        ))
+    }
+}
+
 @MainActor
 @Observable
 final class VocabularyPreparationCoordinator {
@@ -106,6 +141,7 @@ final class VocabularyPreparationCoordinator {
     private var definitionFailures: [String: String] = [:]
     private var definitionTask: Task<Void, Never>?
     private var workflowTask: Task<Void, Never>?
+    private var activePerformanceCaptureCompletion: VocabularyPreparationPerformanceCaptureCompletionRelay?
     private var assessmentUpdatePending = false
     private var continueAfterPendingAssessmentUpdate = false
     private var knownAdvanceTask: Task<Void, Never>?
@@ -267,6 +303,7 @@ final class VocabularyPreparationCoordinator {
     }
 
     func startAnalysis() {
+        finishActivePerformanceCapture(.cancelledOrStale)
         guard let documentSource else {
             phase = .error(AppText.localized("没有打开的文档。", "No document is open."))
             return
@@ -592,16 +629,49 @@ final class VocabularyPreparationCoordinator {
     }
 
     func createAndReview() {
+        _ = startCreateAndReview(captureCompletion: nil)
+    }
+
+    var performanceCaptureRequestID: UUID {
+        requestID
+    }
+
+    func createAndReviewForPerformanceCapture(
+        expectedRequestID: UUID
+    ) async -> VocabularyPreparationPerformanceCaptureCompletion {
+        guard expectedRequestID == requestID, phase == .results else {
+            return VocabularyPreparationPerformanceCaptureCompletion(
+                requestID: expectedRequestID,
+                outcome: .incomplete
+            )
+        }
+        return await withCheckedContinuation { continuation in
+            let captureCompletion = VocabularyPreparationPerformanceCaptureCompletionRelay(
+                requestID: expectedRequestID,
+                continuation: continuation
+            )
+            activePerformanceCaptureCompletion = captureCompletion
+            guard startCreateAndReview(captureCompletion: captureCompletion) else {
+                finishPerformanceCapture(captureCompletion, outcome: .incomplete)
+                return
+            }
+        }
+    }
+
+    @discardableResult
+    private func startCreateAndReview(
+        captureCompletion: VocabularyPreparationPerformanceCaptureCompletionRelay?
+    ) -> Bool {
         guard let inventory, !selectedKeys.isEmpty,
               let identity = activeIdentity,
               let runtime = activeRuntime,
               let provider = runtime.definitions,
               documentSource?.acceptsVocabularyPreparationIdentity(identity) == true,
-              library != nil else { return }
+              library != nil else { return false }
         let selected = inventory.candidates.filter {
             selectedKeys.contains($0.canonicalKey) && !alreadySavedKeys.contains($0.canonicalKey)
         }
-        guard !selected.isEmpty else { return }
+        guard !selected.isEmpty else { return false }
 
         let activeRequestID = requestID
         phase = .importing
@@ -646,7 +716,10 @@ final class VocabularyPreparationCoordinator {
             }
             guard !Task.isCancelled,
                   self.requestID == activeRequestID,
-                  self.documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else { return }
+                  self.documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else {
+                self.finishPerformanceCapture(captureCompletion, outcome: .cancelledOrStale)
+                return
+            }
             let definitionBatchMilliseconds = (
                 ProcessInfo.processInfo.systemUptime - definitionBatchStartedAt
             ) * 1_000
@@ -668,12 +741,15 @@ final class VocabularyPreparationCoordinator {
                 definitions: resolved,
                 identity: identity,
                 requestID: activeRequestID,
-                importStartedAt: importStartedAt
+                importStartedAt: importStartedAt,
+                captureCompletion: captureCompletion
             )
         }
+        return true
     }
 
     func cancel() {
+        finishActivePerformanceCapture(.cancelledOrStale)
         interactionTiming.cancel()
         requestID = UUID()
         cancellationToken.cancel()
@@ -1415,14 +1491,18 @@ final class VocabularyPreparationCoordinator {
         definitions: [String: VocabularyPreparedDefinition],
         identity: VocabularyPreparationDocumentIdentity,
         requestID: UUID,
-        importStartedAt: TimeInterval
+        importStartedAt: TimeInterval,
+        captureCompletion: VocabularyPreparationPerformanceCaptureCompletionRelay?
     ) async {
         guard let library, let kind = activeDocumentKind,
               let languageCode = inventory?.languageCode,
               let language = VocabularyLanguageID(languageCode),
               let runtime = activeRuntime,
               self.requestID == requestID,
-              documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else { return }
+              documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else {
+            captureCompletion?.finish(.cancelledOrStale)
+            return
+        }
         let materializationWork = mainThreadWorkTiming.begin()
         self.definitions = definitions
         let materializationStartedAt = ProcessInfo.processInfo.systemUptime
@@ -1537,9 +1617,13 @@ final class VocabularyPreparationCoordinator {
         let persistenceStartedAt = ProcessInfo.processInfo.systemUptime
         let didPersist = await library.persistVocabularyPreparationBatch(batch, documentID: identity.documentID)
         let resumedWork = mainThreadWorkTiming.begin()
-        defer { mainThreadWorkTiming.end(resumedWork) }
-        guard self.requestID == requestID,
-              documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else { return }
+        guard !Task.isCancelled,
+              self.requestID == requestID,
+              documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else {
+            mainThreadWorkTiming.end(resumedWork)
+            finishPerformanceCapture(captureCompletion, outcome: .cancelledOrStale)
+            return
+        }
         let persistenceMilliseconds = (
             ProcessInfo.processInfo.systemUptime - persistenceStartedAt
         ) * 1_000
@@ -1566,12 +1650,49 @@ final class VocabularyPreparationCoordinator {
                 "无法写入词库；没有创建任何记录。",
                 "The vocabulary library could not be updated; no records were created."
             ))
+            mainThreadWorkTiming.end(resumedWork)
+            finishPerformanceCapture(captureCompletion, outcome: .failure)
             return
         }
         session.invitationState = .completed
         session.finalSelection = selectedKeys
         sessionStore?.save(session)
-        library.finishVocabularyPreparationImport(batch)
+        guard let captureCompletion else {
+            library.finishVocabularyPreparationImport(batch)
+            mainThreadWorkTiming.end(resumedWork)
+            return
+        }
+        let uiAcknowledged = await withCheckedContinuation { continuation in
+            library.finishVocabularyPreparationImportForPerformanceCapture(batch) { acknowledged in
+                continuation.resume(returning: acknowledged)
+            }
+            mainThreadWorkTiming.end(resumedWork)
+        }
+        guard !Task.isCancelled,
+              self.requestID == requestID,
+              documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else {
+            finishPerformanceCapture(captureCompletion, outcome: .cancelledOrStale)
+            return
+        }
+        finishPerformanceCapture(captureCompletion, outcome: uiAcknowledged ? .success : .failure)
+        cancel()
+    }
+
+    private func finishPerformanceCapture(
+        _ captureCompletion: VocabularyPreparationPerformanceCaptureCompletionRelay?,
+        outcome: VocabularyPreparationPerformanceCaptureOutcome
+    ) {
+        guard let captureCompletion else { return }
+        if activePerformanceCaptureCompletion === captureCompletion {
+            activePerformanceCaptureCompletion = nil
+        }
+        captureCompletion.finish(outcome)
+    }
+
+    private func finishActivePerformanceCapture(_ outcome: VocabularyPreparationPerformanceCaptureOutcome) {
+        guard let captureCompletion = activePerformanceCaptureCompletion else { return }
+        activePerformanceCaptureCompletion = nil
+        captureCompletion.finish(outcome)
     }
 
     nonisolated private static func context(

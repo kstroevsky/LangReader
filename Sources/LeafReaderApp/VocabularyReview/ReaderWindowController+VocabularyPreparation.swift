@@ -221,6 +221,23 @@ extension ReaderWindowController: VocabularyPreparationLibraryAccess {
     }
 
     func finishVocabularyPreparationImport(_ batch: VocabularyPreparationImportBatch) {
+        finishVocabularyPreparationImport(batch, performanceCaptureCompletion: nil)
+    }
+
+    func finishVocabularyPreparationImportForPerformanceCapture(
+        _ batch: VocabularyPreparationImportBatch,
+        completion: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
+        finishVocabularyPreparationImport(
+            batch,
+            performanceCaptureCompletion: completion
+        )
+    }
+
+    private func finishVocabularyPreparationImport(
+        _ batch: VocabularyPreparationImportBatch,
+        performanceCaptureCompletion: (@MainActor @Sendable (Bool) -> Void)?
+    ) {
         switch batch {
         case .pdf(let records):
             storedWordRecords.append(contentsOf: records)
@@ -230,8 +247,13 @@ extension ReaderWindowController: VocabularyPreparationLibraryAccess {
             restoreStoredWebWordHighlights()
         }
         refreshVocabularyPanelAfterLocalSave()
-        vocabularyPreparationPanelController.close()
-        presentVocabularyTrainer()
+        if let performanceCaptureCompletion {
+            vocabularyPreparationPanelController.closeAfterCompletedImport(cancelCoordinator: false)
+            performanceCaptureCompletion(presentVocabularyTrainer())
+        } else {
+            vocabularyPreparationPanelController.close()
+            presentVocabularyTrainer()
+        }
 
         for unresolved in batch.unresolvedDefinitions {
             backfillDictionaryAnswerAsync(vocabularyID: unresolved.vocabularyID, word: unresolved.word)

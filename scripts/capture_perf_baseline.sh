@@ -164,6 +164,8 @@ PERF_OPEN_WAIT="${LEAFREADER_PERF_OPEN_WAIT:-8}"
 VOCABULARY_PREPARATION_WAIT="${LEAFREADER_VOCABULARY_PREPARATION_WAIT:-90}"
 CONTROL_REPORT_SHA256=""
 PREPARATION_REPORT_SHA256=""
+PREPARATION_COMPLETION_SHA256=""
+PREPARATION_COMPLETION="$RUN_DIRECTORY/preparation-completion.jsonl"
 COMPARISON_RECEIPT="$RUN_DIRECTORY/comparison-receipt.json"
 
 # Copies isolate the cold phase from existing document/session caches while the
@@ -206,13 +208,13 @@ validate_capture() {
 }
 
 write_comparison_receipt() {
-  if [[ -z "$CONTROL_REPORT_SHA256" || -z "$PREPARATION_REPORT_SHA256" ]]; then
-    echo "Cannot write comparison receipt before both preparation reports are flushed." >&2
+  if [[ -z "$CONTROL_REPORT_SHA256" || -z "$PREPARATION_REPORT_SHA256" || -z "$PREPARATION_COMPLETION_SHA256" ]]; then
+    echo "Cannot write comparison receipt before reports and completion evidence are flushed." >&2
     exit 1
   fi
   python3 - "$COMPARISON_RECEIPT" "$RUN_ID" "$RUN_STARTED" "$SOURCE_REVISION" "$BUILD_SHA256" "$FIXTURE_SET" \
     "$PERF_OPEN_WAIT" "$VOCABULARY_PREPARATION_WAIT" "$CAPTURE_ARCHITECTURE" \
-    "$CONTROL_REPORT_SHA256" "$PREPARATION_REPORT_SHA256" <<'PY'
+    "$CONTROL_REPORT_SHA256" "$PREPARATION_REPORT_SHA256" "$PREPARATION_COMPLETION_SHA256" <<'PY'
 import hashlib
 import json
 import sys
@@ -229,6 +231,7 @@ import sys
     host_architecture,
     control_report_sha256,
     candidate_report_sha256,
+    completion_sha256,
 ) = sys.argv[1:]
 
 settings = {
@@ -239,12 +242,13 @@ settings = {
     "LEAFREADER_DOCX_CACHE_SCOPE": "isolated-series",
     "capture_app_bundle": "frozen-series-copy",
     "capture_fixture_paths": "isolated-series-copies",
+    "vocabulary_preparation_completion_evidence": "fixture-attempt-jsonl-v1",
     "host_architecture": host_architecture,
 }
 settings_payload = "".join(f"{key}={settings[key]}\n" for key in sorted(settings))
 settings_sha256 = hashlib.sha256(settings_payload.encode()).hexdigest()
 receipt = {
-    "schema_version": 1,
+    "schema_version": 2,
     "series_id": series_id,
     "started_at_unix_seconds": int(started_at),
     "source_revision": source_revision,
@@ -264,6 +268,7 @@ receipt = {
         "run_id": f"{series_id}-preparation",
         "report_sha256": candidate_report_sha256,
         "settings_sha256": settings_sha256,
+        "completion_sha256": completion_sha256,
     },
 }
 with open(output_path, "w", encoding="utf-8") as handle:
@@ -290,6 +295,7 @@ clear_performance_environment() {
     launchctl unsetenv LEAFVOCAB_PERF_DISABLE_SESSION_RESTORE || true
     launchctl unsetenv LEAFVOCAB_PERF_AUTOMATION || true
     launchctl unsetenv LEAFVOCAB_PREPARATION_AUTOMATION || true
+    launchctl unsetenv LEAFVOCAB_PREPARATION_COMPLETION_OUT || true
     launchctl unsetenv LEAFREADER_DOCX_CACHE_ROOT || true
   fi
 }
@@ -383,9 +389,12 @@ run_phase() {
   if [[ "$INTERACTION_MODE" == "1" ]]; then
     launchctl setenv LEAFVOCAB_PERF_AUTOMATION 1
   elif [[ "$PREPARATION_MODE" == "1" && "$phase" == "preparation" ]]; then
+    : > "$PREPARATION_COMPLETION"
     launchctl setenv LEAFVOCAB_PREPARATION_AUTOMATION 1
+    launchctl setenv LEAFVOCAB_PREPARATION_COMPLETION_OUT "$PREPARATION_COMPLETION"
   else
     launchctl unsetenv LEAFVOCAB_PREPARATION_AUTOMATION || true
+    launchctl unsetenv LEAFVOCAB_PREPARATION_COMPLETION_OUT || true
   fi
   PERFORMANCE_ENVIRONMENT_INSTALLED=1
 
@@ -428,6 +437,11 @@ run_phase() {
       validate_capture documents "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
     else
       PREPARATION_REPORT_SHA256="$report_sha256"
+      if [[ ! -s "$PREPARATION_COMPLETION" ]]; then
+        echo "Vocabulary preparation completion evidence is missing or empty." >&2
+        exit 1
+      fi
+      PREPARATION_COMPLETION_SHA256="$(shasum -a 256 "$PREPARATION_COMPLETION" | awk '{print $1}')"
     fi
   elif [[ "$INTERACTION_MODE" == "1" ]]; then
     validate_capture interactions "$run_base.json" --not-before "$phase_started" --expected-phase "$phase"
@@ -469,7 +483,8 @@ if [[ "$PREPARATION_MODE" == "1" ]]; then
     --control "$RUN_DIRECTORY/control.json" \
     --not-before "$RUN_STARTED" \
     --expected-phase preparation \
-    --comparison-receipt "$COMPARISON_RECEIPT"
+    --comparison-receipt "$COMPARISON_RECEIPT" \
+    --completion "$PREPARATION_COMPLETION"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   run_phase interaction
 else
@@ -484,6 +499,7 @@ if [[ "$PREPARATION_MODE" == "1" ]]; then
   mv "$RUN_DIRECTORY/preparation.json" "$OUT_BASE.preparation.json"
   mv "$RUN_DIRECTORY/control.resources.csv" "$OUT_BASE.control.resources.csv"
   mv "$RUN_DIRECTORY/preparation.resources.csv" "$OUT_BASE.preparation.resources.csv"
+  mv "$PREPARATION_COMPLETION" "$OUT_BASE.preparation-completion.jsonl"
   mv "$COMPARISON_RECEIPT" "$OUT_BASE.comparison-receipt.json"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   mv "$RUN_DIRECTORY/interaction.txt" "$OUT_BASE.interaction.txt"
@@ -508,6 +524,7 @@ echo
 if [[ "$PREPARATION_MODE" == "1" ]]; then
   echo "Captured vocabulary preparation control and preparation reports at $OUT_BASE.{control,preparation}.{txt,json}"
   echo "Run-bound CPU/RSS series written to $OUT_BASE.{control,preparation}.resources.csv"
+  echo "Fixture completion evidence written to $OUT_BASE.preparation-completion.jsonl"
   echo "Comparison receipt written to $OUT_BASE.comparison-receipt.json"
 elif [[ "$INTERACTION_MODE" == "1" ]]; then
   echo "Captured interaction baseline ($OUT_BASE.interaction.txt):"

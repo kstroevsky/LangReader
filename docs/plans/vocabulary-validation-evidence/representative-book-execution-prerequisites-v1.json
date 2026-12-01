@@ -36,7 +36,7 @@
   },
   "scenarioSuiteRegistry": {
     "path": "docs/plans/vocabulary-validation-evidence/representative-book-scenario-suite-registry-v1.json",
-    "sha256": "445e32d2693c9e43d22733bf95aad657481bec90bcc6d7fb0299e20aa84ccd5d"
+    "sha256": "b519d7240abf06f597fe37549f07a767da30e579305c32d96bc1812fd59af927"
   },
   "performance": {
     "repetitions": null,

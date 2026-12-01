@@ -518,6 +518,175 @@ final class VocabularyPreparationCoordinatorXCTests: XCTestCase {
         XCTAssertEqual(library.finishedBatchCount, 0)
     }
 
+    func testPerformanceCaptureWaitsForFinalAcknowledgement() async throws {
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .epub)
+        let library = FakeVocabularyPreparationLibrary(suspendCaptureAcknowledgement: true)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore
+        )
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+        let requestID = coordinator.performanceCaptureRequestID
+
+        let completionTask = Task { @MainActor in
+            await coordinator.createAndReviewForPerformanceCapture(expectedRequestID: requestID)
+        }
+        try await waitUntil { library.captureFinishCallCount == 1 }
+        XCTAssertTrue(library.hasPendingCaptureAcknowledgement)
+        XCTAssertEqual(library.finishedBatchCount, 1)
+
+        library.resumeCaptureAcknowledgement(true)
+        let completion = await completionTask.value
+        XCTAssertEqual(completion.requestID, requestID)
+        XCTAssertEqual(completion.outcome, .success)
+    }
+
+    func testPerformanceCaptureReportsFailedPersistence() async throws {
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let library = FakeVocabularyPreparationLibrary(shouldPersist: false)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore
+        )
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+        let requestID = coordinator.performanceCaptureRequestID
+
+        let completion = await coordinator.createAndReviewForPerformanceCapture(expectedRequestID: requestID)
+
+        XCTAssertEqual(completion.requestID, requestID)
+        XCTAssertEqual(completion.outcome, .failure)
+        XCTAssertEqual(library.persistedBatchCount, 1)
+        XCTAssertEqual(library.finishedBatchCount, 0)
+    }
+
+    func testPerformanceCaptureReportsFailedFinalAcknowledgement() async throws {
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .epub)
+        let library = FakeVocabularyPreparationLibrary(captureAcknowledgementResult: false)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore
+        )
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+        let requestID = coordinator.performanceCaptureRequestID
+
+        let completion = await coordinator.createAndReviewForPerformanceCapture(expectedRequestID: requestID)
+
+        XCTAssertEqual(completion.requestID, requestID)
+        XCTAssertEqual(completion.outcome, .failure)
+        XCTAssertEqual(library.persistedBatchCount, 1)
+        XCTAssertEqual(library.finishedBatchCount, 1)
+        XCTAssertEqual(library.captureFinishCallCount, 1)
+    }
+
+    func testPerformanceCaptureRejectsDocumentSwitchAfterPersistenceStarts() async throws {
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let library = FakeVocabularyPreparationLibrary(suspendPersistence: true)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore
+        )
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+        let requestID = coordinator.performanceCaptureRequestID
+        let completionTask = Task { @MainActor in
+            await coordinator.createAndReviewForPerformanceCapture(expectedRequestID: requestID)
+        }
+        try await waitUntil { library.persistedBatchCount == 1 }
+
+        source.advanceGeneration()
+        library.resumePersistence(true)
+        let completion = await completionTask.value
+
+        XCTAssertEqual(completion.requestID, requestID)
+        XCTAssertEqual(completion.outcome, .cancelledOrStale)
+        XCTAssertEqual(library.finishedBatchCount, 0)
+    }
+
+    func testPerformanceCaptureCancellationResolvesWhilePersistenceIsSuspended() async throws {
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let library = FakeVocabularyPreparationLibrary(suspendPersistence: true)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore
+        )
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+        let requestID = coordinator.performanceCaptureRequestID
+        let completionTask = Task { @MainActor in
+            await coordinator.createAndReviewForPerformanceCapture(expectedRequestID: requestID)
+        }
+        try await waitUntil { library.persistedBatchCount == 1 }
+
+        coordinator.cancel()
+        let completion = await completionTask.value
+        XCTAssertEqual(completion.requestID, requestID)
+        XCTAssertEqual(completion.outcome, .cancelledOrStale)
+
+        library.resumePersistence(true)
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(library.finishedBatchCount, 0)
+    }
+
+    func testPerformanceCaptureRejectsOldRequestIdentity() async throws {
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .epub)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: FakeVocabularyPreparationLibrary(),
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore
+        )
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        let oldRequestID = coordinator.performanceCaptureRequestID
+
+        coordinator.startAnalysis()
+        let completion = await coordinator.createAndReviewForPerformanceCapture(expectedRequestID: oldRequestID)
+
+        XCTAssertEqual(completion.requestID, oldRequestID)
+        XCTAssertEqual(completion.outcome, .incomplete)
+    }
+
     func testResultPublicationRecordsOneMainThreadRegion() async throws {
         var now = 0.0
         var samples: [Double] = []
@@ -1039,6 +1208,8 @@ private final class FakeVocabularyPreparationLibrary: VocabularyPreparationLibra
     let existingKeys: Set<String>
     let shouldPersist: Bool
     let suspendPersistence: Bool
+    let suspendCaptureAcknowledgement: Bool
+    let captureAcknowledgementResult: Bool
     let onExistingKeys: (() -> Void)?
     let onPersist: (() -> Void)?
     let onFinish: (() -> Void)?
@@ -1046,12 +1217,16 @@ private final class FakeVocabularyPreparationLibrary: VocabularyPreparationLibra
     private(set) var finishedBatchCount = 0
     private(set) var lastBatch: VocabularyPreparationImportBatch?
     private(set) var lastPersistedDocumentID: String?
+    private(set) var captureFinishCallCount = 0
     private var persistenceContinuation: CheckedContinuation<Bool, Never>?
+    private var captureAcknowledgement: (@MainActor @Sendable (Bool) -> Void)?
 
     init(
         existingKeys: Set<String> = [],
         shouldPersist: Bool = true,
         suspendPersistence: Bool = false,
+        suspendCaptureAcknowledgement: Bool = false,
+        captureAcknowledgementResult: Bool = true,
         onExistingKeys: (() -> Void)? = nil,
         onPersist: (() -> Void)? = nil,
         onFinish: (() -> Void)? = nil
@@ -1059,6 +1234,8 @@ private final class FakeVocabularyPreparationLibrary: VocabularyPreparationLibra
         self.existingKeys = existingKeys
         self.shouldPersist = shouldPersist
         self.suspendPersistence = suspendPersistence
+        self.suspendCaptureAcknowledgement = suspendCaptureAcknowledgement
+        self.captureAcknowledgementResult = captureAcknowledgementResult
         self.onExistingKeys = onExistingKeys
         self.onPersist = onPersist
         self.onFinish = onFinish
@@ -1091,9 +1268,32 @@ private final class FakeVocabularyPreparationLibrary: VocabularyPreparationLibra
         lastBatch = batch
     }
 
+    func finishVocabularyPreparationImportForPerformanceCapture(
+        _ batch: VocabularyPreparationImportBatch,
+        completion: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
+        captureFinishCallCount += 1
+        finishVocabularyPreparationImport(batch)
+        if suspendCaptureAcknowledgement {
+            captureAcknowledgement = completion
+        } else {
+            completion(captureAcknowledgementResult)
+        }
+    }
+
+    var hasPendingCaptureAcknowledgement: Bool {
+        captureAcknowledgement != nil
+    }
+
     func resumePersistence(_ result: Bool? = nil) {
         let continuation = persistenceContinuation
         persistenceContinuation = nil
         continuation?.resume(returning: result ?? shouldPersist)
+    }
+
+    func resumeCaptureAcknowledgement(_ result: Bool? = nil) {
+        let completion = captureAcknowledgement
+        captureAcknowledgement = nil
+        completion?(result ?? captureAcknowledgementResult)
     }
 }

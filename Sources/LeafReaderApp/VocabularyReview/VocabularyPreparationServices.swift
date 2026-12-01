@@ -228,4 +228,18 @@ protocol VocabularyPreparationLibraryAccess: AnyObject {
         documentID: String
     ) async -> Bool
     func finishVocabularyPreparationImport(_ batch: VocabularyPreparationImportBatch)
+    func finishVocabularyPreparationImportForPerformanceCapture(
+        _ batch: VocabularyPreparationImportBatch,
+        completion: @escaping @MainActor @Sendable (Bool) -> Void
+    )
+}
+
+extension VocabularyPreparationLibraryAccess {
+    func finishVocabularyPreparationImportForPerformanceCapture(
+        _ batch: VocabularyPreparationImportBatch,
+        completion: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
+        finishVocabularyPreparationImport(batch)
+        completion(true)
+    }
 }

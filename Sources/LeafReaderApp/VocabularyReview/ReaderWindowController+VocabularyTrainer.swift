@@ -11,11 +11,12 @@ extension ReaderWindowController {
         presentVocabularyTrainer()
     }
 
-    func presentVocabularyTrainer() {
+    @discardableResult
+    func presentVocabularyTrainer() -> Bool {
         let records = makeCurrentVocabularyExportRecords()
         guard !records.isEmpty else {
             NSSound.beep()
-            return
+            return false
         }
 
         currentVocabularyExportRecords = records
@@ -30,6 +31,7 @@ extension ReaderWindowController {
         if !vocabularyReviewSession.listModeEnabled {
             backfillFrequencyForCurrentTrainerIfNeeded(autoPlayAfterCompletion: false)
         }
+        return true
     }
 
     func makeCurrentVocabularyExportRecords() -> [VocabularyExportRecord] {

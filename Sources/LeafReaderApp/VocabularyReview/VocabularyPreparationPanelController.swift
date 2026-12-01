@@ -21,6 +21,13 @@ final class VocabularyPreparationPanelController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
+    func closeAfterCompletedImport(cancelCoordinator: Bool = true) {
+        if cancelCoordinator {
+            coordinator.cancel()
+        }
+        window?.orderOut(nil)
+    }
+
     func windowWillClose(_ notification: Notification) {
         coordinator.cancel()
     }

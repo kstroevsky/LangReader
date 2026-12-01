@@ -394,7 +394,7 @@
         },
         {
           "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
-          "sha256": "4e0651c1fec408879437682ee173809ee4a847464666173a77b9f5e746754160",
+          "sha256": "5fb6edaba727408eb3b3de28bab4e2f3b4043bc70bcd7467473e013e278c21b9",
           "checkID": "stale-snapshot-never-publishes-after-reopen",
           "command": [
             "python3",
@@ -408,7 +408,7 @@
         },
         {
           "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
-          "sha256": "4e0651c1fec408879437682ee173809ee4a847464666173a77b9f5e746754160",
+          "sha256": "5fb6edaba727408eb3b3de28bab4e2f3b4043bc70bcd7467473e013e278c21b9",
           "checkID": "delayed-definition-rejected-after-language-revision",
           "command": [
             "python3",
@@ -422,7 +422,7 @@
         },
         {
           "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
-          "sha256": "4e0651c1fec408879437682ee173809ee4a847464666173a77b9f5e746754160",
+          "sha256": "5fb6edaba727408eb3b3de28bab4e2f3b4043bc70bcd7467473e013e278c21b9",
           "checkID": "delayed-definition-rejected-after-document-reopen",
           "command": [
             "python3",
@@ -705,11 +705,11 @@
       "dependencies": [
         {
           "path": "scripts/capture_perf_baseline.sh",
-          "sha256": "8b2b00a79bd357dc6897c24adb80057f4193d4bd319738c0ef1a86a7739c450b"
+          "sha256": "812db9ecfca6bfa8bcea05776e2486584769689924c32137ecd2bf43abd39984"
         },
         {
           "path": "scripts/validate_perf_capture.swift",
-          "sha256": "6f8c60e04fbfe6df438c08c5f5f98f2c2821b22f9828ce8c861cc2498fb06218"
+          "sha256": "073b0651571c989852e53787673675fa9c16d2223c78bb5fe4d5f1f6d64fa750"
         },
         {
           "path": "scripts/benchmark_vocabulary_assessment.sh",
@@ -724,11 +724,11 @@
       "performanceContract": {
         "captureRunner": {
           "path": "scripts/capture_perf_baseline.sh",
-          "sha256": "8b2b00a79bd357dc6897c24adb80057f4193d4bd319738c0ef1a86a7739c450b"
+          "sha256": "812db9ecfca6bfa8bcea05776e2486584769689924c32137ecd2bf43abd39984"
         },
         "validator": {
           "path": "scripts/validate_perf_capture.swift",
-          "sha256": "6f8c60e04fbfe6df438c08c5f5f98f2c2821b22f9828ce8c861cc2498fb06218"
+          "sha256": "073b0651571c989852e53787673675fa9c16d2223c78bb5fe4d5f1f6d64fa750"
         },
         "benchmarkRunner": {
           "path": "scripts/benchmark_vocabulary_assessment.sh",

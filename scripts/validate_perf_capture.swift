@@ -36,12 +36,14 @@ struct ComparisonReceipt: Decodable {
         let runID: String
         let reportSHA256: String
         let settingsSHA256: String
+        let completionSHA256: String?
 
         enum CodingKeys: String, CodingKey {
             case phase
             case runID = "run_id"
             case reportSHA256 = "report_sha256"
             case settingsSHA256 = "settings_sha256"
+            case completionSHA256 = "completion_sha256"
         }
     }
 
@@ -69,6 +71,39 @@ struct ComparisonReceipt: Decodable {
     }
 }
 
+enum VocabularyPreparationCompletionState: String, Decodable {
+    case started
+    case terminal
+}
+
+enum VocabularyPreparationCompletionOutcome: String, Decodable, Equatable {
+    case success
+    case failure
+    case cancelledOrStale = "cancelled_or_stale"
+    case incomplete
+}
+
+struct VocabularyPreparationCompletionRecord: Decodable, Equatable {
+    let schemaVersion: Int
+    let captureRunID: String
+    let fixtureSlot: Int
+    let attemptIndex: Int
+    let attemptID: String
+    let requestID: String
+    let state: VocabularyPreparationCompletionState
+    let outcome: VocabularyPreparationCompletionOutcome?
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case captureRunID = "capture_run_id"
+        case fixtureSlot = "fixture_slot"
+        case attemptIndex = "attempt_index"
+        case attemptID = "attempt_id"
+        case requestID = "request_id"
+        case state, outcome
+    }
+}
+
 struct ValidatedReport {
     let report: Report
     let counts: [String: Int]
@@ -82,7 +117,7 @@ enum ValidationError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .usage:
-            return "usage: validate_perf_capture.swift <synthetic|documents|docx|matrix|interactions|vocabulary-preparation|private> <report.json> [--not-before unix-seconds] [--expected-phase phase] [--control report.json] [--comparison-receipt receipt.json]"
+            return "usage: validate_perf_capture.swift <synthetic|documents|docx|matrix|interactions|vocabulary-preparation|private> <report.json> [--not-before unix-seconds] [--expected-phase phase] [--control report.json] [--comparison-receipt receipt.json] [--completion completion.jsonl]"
         case .invalid(let message):
             return "Invalid performance capture: \(message)"
         }
@@ -142,6 +177,7 @@ let requiredComparisonSettings = [
     "LEAFREADER_DOCX_CACHE_SCOPE",
     "capture_app_bundle",
     "capture_fixture_paths",
+    "vocabulary_preparation_completion_evidence",
     "host_architecture"
 ]
 
@@ -251,8 +287,8 @@ func loadComparisonReceipt(at url: URL) throws -> ComparisonReceipt {
     } catch {
         throw ValidationError.invalid("comparison receipt could not be decoded: \(error.localizedDescription)")
     }
-    guard receipt.schemaVersion == 1 else {
-        throw ValidationError.invalid("comparison receipt schema_version must be 1")
+    guard receipt.schemaVersion == 2 else {
+        throw ValidationError.invalid("comparison receipt schema_version must be 2")
     }
     for (name, value) in [
         ("series_id", receipt.seriesID),
@@ -301,7 +337,144 @@ func loadComparisonReceipt(at url: URL) throws -> ComparisonReceipt {
     guard receipt.candidate.phase == "preparation" else {
         throw ValidationError.invalid("comparison receipt candidate phase must be preparation")
     }
+    guard receipt.control.completionSHA256 == nil else {
+        throw ValidationError.invalid("comparison receipt control binding must not contain completion evidence")
+    }
+    guard let completionSHA256 = receipt.candidate.completionSHA256,
+          !completionSHA256.isEmpty else {
+        throw ValidationError.invalid("comparison receipt candidate completion_sha256 is required")
+    }
     return receipt
+}
+
+func validateVocabularyPreparationCompletion(
+    at url: URL,
+    expectedRunID: String,
+    expectedSHA256: String
+) throws {
+    let data: Data
+    do {
+        data = try Data(contentsOf: url)
+    } catch {
+        throw ValidationError.invalid("vocabulary preparation completion evidence could not be read")
+    }
+    guard sha256Hex(data) == expectedSHA256 else {
+        throw ValidationError.invalid("vocabulary preparation completion evidence does not match the comparison receipt")
+    }
+    guard let text = String(data: data, encoding: .utf8) else {
+        throw ValidationError.invalid("vocabulary preparation completion evidence is not UTF-8")
+    }
+    let lines = text.split(whereSeparator: \.isNewline)
+    guard !lines.isEmpty else {
+        throw ValidationError.invalid("vocabulary preparation completion evidence is empty")
+    }
+
+    struct AttemptIdentity: Equatable {
+        let fixtureSlot: Int
+        let attemptIndex: Int
+        let attemptID: String
+        let requestID: String
+    }
+    struct AttemptState {
+        let identity: AttemptIdentity
+        var terminalOutcome: VocabularyPreparationCompletionOutcome?
+    }
+
+    var attemptsByID: [String: AttemptState] = [:]
+    var attemptIDBySlotAndIndex: [String: String] = [:]
+    let decoder = JSONDecoder()
+    for (offset, line) in lines.enumerated() {
+        let record: VocabularyPreparationCompletionRecord
+        do {
+            record = try decoder.decode(
+                VocabularyPreparationCompletionRecord.self,
+                from: Data(line.utf8)
+            )
+        } catch {
+            throw ValidationError.invalid(
+                "vocabulary preparation completion line \(offset + 1) could not be decoded"
+            )
+        }
+        guard record.schemaVersion == 1 else {
+            throw ValidationError.invalid("vocabulary preparation completion schema_version must be 1")
+        }
+        guard record.captureRunID == expectedRunID else {
+            throw ValidationError.invalid("vocabulary preparation completion capture_run_id does not match the candidate run")
+        }
+        guard (0..<6).contains(record.fixtureSlot) else {
+            throw ValidationError.invalid("vocabulary preparation completion fixture_slot must be in 0...5")
+        }
+        guard record.attemptIndex >= 0 else {
+            throw ValidationError.invalid("vocabulary preparation completion attempt_index must be nonnegative")
+        }
+        guard UUID(uuidString: record.attemptID) != nil,
+              UUID(uuidString: record.requestID) != nil else {
+            throw ValidationError.invalid("vocabulary preparation completion attempt_id and request_id must be UUIDs")
+        }
+        let identity = AttemptIdentity(
+            fixtureSlot: record.fixtureSlot,
+            attemptIndex: record.attemptIndex,
+            attemptID: record.attemptID.lowercased(),
+            requestID: record.requestID.lowercased()
+        )
+        let slotAttemptKey = "\(record.fixtureSlot):\(record.attemptIndex)"
+
+        switch record.state {
+        case .started:
+            guard record.outcome == nil else {
+                throw ValidationError.invalid("vocabulary preparation started record must not contain an outcome")
+            }
+            if let existing = attemptsByID[identity.attemptID] {
+                guard existing.identity == identity else {
+                    throw ValidationError.invalid("vocabulary preparation attempt_id was reused with different identity")
+                }
+                continue
+            }
+            if let existingAttemptID = attemptIDBySlotAndIndex[slotAttemptKey],
+               existingAttemptID != identity.attemptID {
+                throw ValidationError.invalid("vocabulary preparation retry reused a fixture attempt_index")
+            }
+            attemptIDBySlotAndIndex[slotAttemptKey] = identity.attemptID
+            attemptsByID[identity.attemptID] = AttemptState(identity: identity, terminalOutcome: nil)
+        case .terminal:
+            guard let outcome = record.outcome else {
+                throw ValidationError.invalid("vocabulary preparation terminal record requires an outcome")
+            }
+            guard var attempt = attemptsByID[identity.attemptID] else {
+                throw ValidationError.invalid("vocabulary preparation terminal record has no matching started attempt")
+            }
+            guard attempt.identity == identity else {
+                throw ValidationError.invalid("vocabulary preparation terminal record does not match its started attempt")
+            }
+            if let existingOutcome = attempt.terminalOutcome {
+                guard existingOutcome == outcome else {
+                    throw ValidationError.invalid("vocabulary preparation attempt has conflicting terminal outcomes")
+                }
+                continue
+            }
+            attempt.terminalOutcome = outcome
+            attemptsByID[identity.attemptID] = attempt
+        }
+    }
+
+    let expectedSlots = Set(0..<6)
+    let observedSlots = Set(attemptsByID.values.map(\.identity.fixtureSlot))
+    guard observedSlots == expectedSlots else {
+        throw ValidationError.invalid("vocabulary preparation completion evidence must cover fixture slots 0...5 exactly")
+    }
+    for slot in 0..<6 {
+        let attempts = attemptsByID.values
+            .filter { $0.identity.fixtureSlot == slot }
+            .sorted { $0.identity.attemptIndex < $1.identity.attemptIndex }
+        let indices = attempts.map(\.identity.attemptIndex)
+        guard indices == Array(0..<attempts.count) else {
+            throw ValidationError.invalid("vocabulary preparation fixture \(slot) has non-contiguous retry indices")
+        }
+        guard let latest = attempts.last,
+              latest.terminalOutcome == .success else {
+            throw ValidationError.invalid("vocabulary preparation fixture \(slot) lacks terminal success for its latest attempt")
+        }
+    }
 }
 
 func requireMaximum(_ rows: [String: Report.Event], _ event: String, atMost threshold: Double) throws {
@@ -349,6 +522,7 @@ do {
     var expectedPhase: String?
     var controlURL: URL?
     var comparisonReceiptURL: URL?
+    var completionURL: URL?
     var argumentIndex = 3
     while argumentIndex < CommandLine.arguments.count {
         guard argumentIndex + 1 < CommandLine.arguments.count else { throw ValidationError.usage }
@@ -362,6 +536,8 @@ do {
             controlURL = URL(fileURLWithPath: CommandLine.arguments[argumentIndex + 1])
         case "--comparison-receipt":
             comparisonReceiptURL = URL(fileURLWithPath: CommandLine.arguments[argumentIndex + 1])
+        case "--completion":
+            completionURL = URL(fileURLWithPath: CommandLine.arguments[argumentIndex + 1])
         default:
             throw ValidationError.usage
         }
@@ -375,6 +551,9 @@ do {
         }
         guard let comparisonReceiptURL else {
             throw ValidationError.invalid("vocabulary-preparation mode requires --comparison-receipt")
+        }
+        guard let completionURL else {
+            throw ValidationError.invalid("vocabulary-preparation mode requires --completion")
         }
         let receipt = try loadComparisonReceipt(at: comparisonReceiptURL)
         if let expectedPhase, expectedPhase != receipt.candidate.phase {
@@ -407,9 +586,17 @@ do {
             expectedRunID: receipt.control.runID,
             expectedSHA256: receipt.control.reportSHA256
         )
+        try validateVocabularyPreparationCompletion(
+            at: completionURL,
+            expectedRunID: receipt.candidate.runID,
+            expectedSHA256: receipt.candidate.completionSHA256!
+        )
     } else {
         if comparisonReceiptURL != nil {
             throw ValidationError.invalid("--comparison-receipt is only valid for vocabulary-preparation mode")
+        }
+        if completionURL != nil {
+            throw ValidationError.invalid("--completion is only valid for vocabulary-preparation mode")
         }
         validatedReport = try validateReport(
             at: url,
