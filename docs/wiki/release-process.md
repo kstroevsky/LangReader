@@ -19,13 +19,13 @@ Build the app:
 Publish a release:
 
 ```sh
-./scripts/publish_release.sh <version>
+./scripts/publish_release.sh <version> --receipt release/<version>/accepted-release-receipt.json
 ```
 
 Publish, sync GitHub Wiki, and clean old local release artifacts:
 
 ```sh
-./scripts/publish_release.sh <version> --push-wiki --cleanup-releases
+./scripts/publish_release.sh <version> --receipt release/<version>/accepted-release-receipt.json --push-wiki --cleanup-releases
 ```
 
 Smoke-test a built package:
@@ -51,7 +51,7 @@ Check version references:
 
 - `scripts/build_app.sh`: builds and signs `Leaf Reader.app`, pruning bundled speech runtime packaging/debug noise before signing. Compilation reuses SwiftPM's persistent `.build` products. Daily builds default to `--debug --arm64`; release packaging calls it with `--release --universal`.
 - `scripts/release_pkg.sh`: builds release package artifacts.
-- `scripts/publish_release.sh`: runs tests, packages, checks version references, and publishes.
+- `scripts/publish_release.sh`: validates the reviewed acceptance receipt and publishes the exact accepted package without rebuilding it.
 - `scripts/smoke_release_pkg.sh`: expands and validates the signed package payload.
 - `scripts/release_size_report.sh`: reports app, package, speech runtime size, and the largest bundled runtime files.
 - `scripts/audit_app_bundle.sh`: audits the current app bundle, speech runtime symlinks, and largest bundled resources.
@@ -63,7 +63,7 @@ Check version references:
 
 ## Rule
 
-Add a `## What's New in <version>` section to `README.md`, then run tests and version checks before publishing. Release artifacts under `release/` are local generated outputs unless explicitly committed.
+Add a `## What's New in <version>` section to `README.md`, then run tests, package, and complete the required install/update/recovery acceptance before publishing. Record the accepted package and evidence in `release/<version>/accepted-release-receipt.json` or another reviewed local receipt path. Release artifacts and receipts under `release/` are local generated outputs unless explicitly committed.
 
 ## Related Files
 

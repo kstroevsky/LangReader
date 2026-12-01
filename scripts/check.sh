@@ -29,6 +29,9 @@ echo "==> Testing wiki Han-script scanner"
 echo "==> Checking wiki"
 ./scripts/check_wiki.sh
 
+echo "==> Testing accepted-artifact release publication"
+python3 ./scripts/test_release_publication.py
+
 echo "==> Checking UI theme coverage"
 ./scripts/check_ui_theme.sh
 

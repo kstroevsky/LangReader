@@ -9,6 +9,10 @@ fi
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 INPUT="$1"
 EXPECTED_VERSION="${2:-}"
+EXPECTED_BUNDLE_IDENTIFIER="${LEAFREADER_EXPECTED_BUNDLE_IDENTIFIER:-}"
+EXPECTED_EXECUTABLE_SHA256="${LEAFREADER_EXPECTED_EXECUTABLE_SHA256:-}"
+EXPECTED_APP_ARCHITECTURES="${LEAFREADER_EXPECTED_APP_ARCHITECTURES:-arm64,x86_64}"
+EXPECTED_INSTALLER_IDENTITY="${LEAFREADER_EXPECTED_INSTALLER_IDENTITY:-}"
 
 if [[ -f "$INPUT" ]]; then
   PKG_PATH="$INPUT"
@@ -43,8 +47,13 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> Checking package signature"
-pkgutil --check-signature "$PKG_PATH" >/dev/null
+PKG_SIGNATURE_OUTPUT="$(pkgutil --check-signature "$PKG_PATH")"
+if [[ -n "$EXPECTED_INSTALLER_IDENTITY" ]] && ! grep -Fq -- "$EXPECTED_INSTALLER_IDENTITY" <<< "$PKG_SIGNATURE_OUTPUT"; then
+  echo "Release pkg installer identity does not match expected identity: $EXPECTED_INSTALLER_IDENTITY" >&2
+  exit 1
+fi
 spctl --assess --type install "$PKG_PATH" >/dev/null
+xcrun stapler validate "$PKG_PATH" >/dev/null
 
 echo "==> Expanding package payload"
 pkgutil --expand-full "$PKG_PATH" "$TMP_DIR/pkg"
@@ -54,6 +63,7 @@ INFO_PLIST="$APP_PATH/Contents/Info.plist"
 EXECUTABLE="$APP_PATH/Contents/MacOS/Leaf Reader"
 ECDICT_DB="$APP_PATH/Contents/Resources/ECDICT/ecdict.db"
 SPEECH_RUNTIMES="$APP_PATH/Contents/Resources/SpeechRuntimes"
+SPARKLE_FRAMEWORK="$APP_PATH/Contents/Frameworks/Sparkle.framework"
 
 [[ -d "$APP_PATH" ]] || {
   echo "Expanded app missing: $APP_PATH" >&2
@@ -68,7 +78,9 @@ SPEECH_RUNTIMES="$APP_PATH/Contents/Resources/SpeechRuntimes"
   exit 1
 }
 APP_ARCHS="$(lipo -archs "$EXECUTABLE")"
-for expected_arch in arm64 x86_64; do
+IFS=',' read -r -a EXPECTED_ARCH_LIST <<< "$EXPECTED_APP_ARCHITECTURES"
+for expected_arch in "${EXPECTED_ARCH_LIST[@]}"; do
+  [[ -n "$expected_arch" ]] || continue
   if [[ " $APP_ARCHS " != *" $expected_arch "* ]]; then
     echo "Release app executable is missing $expected_arch architecture: $APP_ARCHS" >&2
     exit 1
@@ -77,6 +89,7 @@ done
 
 SHORT_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")"
 BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST")"
+BUNDLE_IDENTIFIER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")"
 [[ "$SHORT_VERSION" == "$EXPECTED_VERSION" ]] || {
   echo "CFBundleShortVersionString is $SHORT_VERSION, expected $EXPECTED_VERSION" >&2
   exit 1
@@ -85,6 +98,17 @@ BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLI
   echo "CFBundleVersion is $BUNDLE_VERSION, expected $EXPECTED_VERSION" >&2
   exit 1
 }
+if [[ -n "$EXPECTED_BUNDLE_IDENTIFIER" && "$BUNDLE_IDENTIFIER" != "$EXPECTED_BUNDLE_IDENTIFIER" ]]; then
+  echo "CFBundleIdentifier is $BUNDLE_IDENTIFIER, expected $EXPECTED_BUNDLE_IDENTIFIER" >&2
+  exit 1
+fi
+if [[ -n "$EXPECTED_EXECUTABLE_SHA256" ]]; then
+  EXECUTABLE_SHA256="$(shasum -a 256 "$EXECUTABLE" | awk '{print $1}')"
+  [[ "$EXECUTABLE_SHA256" == "$EXPECTED_EXECUTABLE_SHA256" ]] || {
+    echo "Release app executable SHA-256 is $EXECUTABLE_SHA256, expected $EXPECTED_EXECUTABLE_SHA256" >&2
+    exit 1
+  }
+fi
 
 echo "==> Checking bundled resources"
 [[ -f "$APP_PATH/Contents/Resources/AIPrompts.json" ]] || {
@@ -108,6 +132,21 @@ ECDICT_COUNT="$(sqlite3 "file:$ECDICT_DB?mode=ro&immutable=1" 'select count(*) f
 for runtime in piper-tts-runtime kokoro-coreml supertonic-coreml; do
   [[ -e "$SPEECH_RUNTIMES/$runtime" ]] || {
     echo "Speech runtime missing from expanded app: $runtime" >&2
+    exit 1
+  }
+done
+
+[[ -d "$SPARKLE_FRAMEWORK" ]] || {
+  echo "Sparkle.framework missing from expanded app" >&2
+  exit 1
+}
+[[ -L "$SPARKLE_FRAMEWORK/Versions/Current" ]] || {
+  echo "Sparkle.framework Versions/Current symlink was not preserved" >&2
+  exit 1
+}
+for framework_link in Sparkle Resources; do
+  [[ -L "$SPARKLE_FRAMEWORK/$framework_link" ]] || {
+    echo "Sparkle.framework $framework_link symlink was not preserved" >&2
     exit 1
   }
 done
