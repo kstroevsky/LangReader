@@ -518,6 +518,167 @@ final class VocabularyPreparationCoordinatorXCTests: XCTestCase {
         XCTAssertEqual(library.finishedBatchCount, 0)
     }
 
+    func testResultPublicationRecordsOneMainThreadRegion() async throws {
+        var now = 0.0
+        var samples: [Double] = []
+        let timing = ReaderMainThreadWorkTiming(
+            isEnabled: { true },
+            clock: {
+                let value = now
+                now += 0.001
+                return value
+            },
+            sink: { samples.append($0) }
+        )
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: FakeVocabularyPreparationLibrary(),
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore,
+            mainThreadWorkTiming: timing
+        )
+
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        try await waitUntil { samples.count == 1 }
+
+        XCTAssertEqual(samples.count, 1)
+        XCTAssertEqual(samples[0], 1, accuracy: 0.000_001)
+    }
+
+    func testImportMainThreadTimingExcludesSuspendedPersistence() async throws {
+        var now = 0.0
+        var samples: [Double] = []
+        let timing = ReaderMainThreadWorkTiming(
+            isEnabled: { true },
+            clock: { now },
+            sink: { samples.append($0) }
+        )
+        let library = FakeVocabularyPreparationLibrary(
+            onExistingKeys: { now += 0.004 },
+            onPersist: { now += 5.0 },
+            onFinish: { now += 0.006 }
+        )
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore,
+            mainThreadWorkTiming: timing
+        )
+
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        samples.removeAll()
+        now = 0
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        for item in coordinator.results?.items ?? [] {
+            coordinator.updateSelection(item.id, selected: false)
+        }
+        coordinator.updateSelection(key, selected: true)
+
+        coordinator.createAndReview()
+        try await waitUntil { library.finishedBatchCount == 1 }
+
+        XCTAssertEqual(samples.count, 2)
+        XCTAssertEqual(samples[0], 4, accuracy: 0.000_001)
+        XCTAssertEqual(samples[1], 6, accuracy: 0.000_001)
+    }
+
+    func testFailedImportStillClosesResumedMainThreadRegion() async throws {
+        var now = 0.0
+        var samples: [Double] = []
+        let timing = ReaderMainThreadWorkTiming(
+            isEnabled: { true },
+            clock: { now },
+            sink: { samples.append($0) }
+        )
+        let library = FakeVocabularyPreparationLibrary(
+            shouldPersist: false,
+            onExistingKeys: { now += 0.003 },
+            onPersist: { now += 5.0 }
+        )
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore,
+            mainThreadWorkTiming: timing
+        )
+
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        samples.removeAll()
+        now = 0
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+
+        coordinator.createAndReview()
+        try await waitUntil {
+            if case .error = coordinator.phase { return true }
+            return false
+        }
+
+        XCTAssertEqual(samples.count, 2)
+        XCTAssertEqual(samples[0], 3, accuracy: 0.000_001)
+        XCTAssertEqual(samples[1], 0, accuracy: 0.000_001)
+        XCTAssertEqual(library.finishedBatchCount, 0)
+    }
+
+    func testCancelledImportClosesStaleResumedMainThreadRegion() async throws {
+        var now = 0.0
+        var samples: [Double] = []
+        let timing = ReaderMainThreadWorkTiming(
+            isEnabled: { true },
+            clock: { now },
+            sink: { samples.append($0) }
+        )
+        let library = FakeVocabularyPreparationLibrary(
+            suspendPersistence: true,
+            onExistingKeys: { now += 0.002 }
+        )
+        let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
+        let coordinator = VocabularyPreparationCoordinator(
+            documentSource: source,
+            library: library,
+            languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+            readerPriorStore: readerPriorStore,
+            researchEvidenceStore: researchEvidenceStore,
+            mainThreadWorkTiming: timing
+        )
+
+        coordinator.resetForCurrentDocument()
+        coordinator.startAnalysis()
+        try await waitUntil { coordinator.phase == .inventory }
+        try await answerEveryAvailableQuestionUnknown(in: coordinator)
+        samples.removeAll()
+        now = 0
+        let key = try XCTUnwrap(coordinator.results?.items.first?.id)
+        coordinator.updateSelection(key, selected: true)
+
+        coordinator.createAndReview()
+        try await waitUntil { library.persistedBatchCount == 1 }
+        coordinator.cancel()
+        library.resumePersistence(true)
+        try await waitUntil { samples.count == 2 }
+
+        XCTAssertEqual(samples[0], 2, accuracy: 0.000_001)
+        XCTAssertEqual(samples[1], 0, accuracy: 0.000_001)
+        XCTAssertEqual(library.finishedBatchCount, 0)
+    }
+
     func testOnlyCompletedAssessmentUpdatesLocalReaderProfile() async throws {
         let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: .pdf)
         let store = FakeVocabularyReaderPriorStore()
@@ -877,18 +1038,35 @@ private final class FakeVocabularyResearchEvidenceStore: VocabularyResearchEvide
 private final class FakeVocabularyPreparationLibrary: VocabularyPreparationLibraryAccess {
     let existingKeys: Set<String>
     let shouldPersist: Bool
+    let suspendPersistence: Bool
+    let onExistingKeys: (() -> Void)?
+    let onPersist: (() -> Void)?
+    let onFinish: (() -> Void)?
     private(set) var persistedBatchCount = 0
     private(set) var finishedBatchCount = 0
     private(set) var lastBatch: VocabularyPreparationImportBatch?
     private(set) var lastPersistedDocumentID: String?
+    private var persistenceContinuation: CheckedContinuation<Bool, Never>?
 
-    init(existingKeys: Set<String> = [], shouldPersist: Bool = true) {
+    init(
+        existingKeys: Set<String> = [],
+        shouldPersist: Bool = true,
+        suspendPersistence: Bool = false,
+        onExistingKeys: (() -> Void)? = nil,
+        onPersist: (() -> Void)? = nil,
+        onFinish: (() -> Void)? = nil
+    ) {
         self.existingKeys = existingKeys
         self.shouldPersist = shouldPersist
+        self.suspendPersistence = suspendPersistence
+        self.onExistingKeys = onExistingKeys
+        self.onPersist = onPersist
+        self.onFinish = onFinish
     }
 
     func vocabularyPreparationExistingKeys(language: VocabularyLanguageID, kind: ReaderDocumentKind) -> Set<String> {
-        existingKeys
+        onExistingKeys?()
+        return existingKeys
     }
 
     func persistVocabularyPreparationBatch(
@@ -898,11 +1076,24 @@ private final class FakeVocabularyPreparationLibrary: VocabularyPreparationLibra
         persistedBatchCount += 1
         lastBatch = batch
         lastPersistedDocumentID = documentID
+        onPersist?()
+        if suspendPersistence {
+            return await withCheckedContinuation { continuation in
+                persistenceContinuation = continuation
+            }
+        }
         return shouldPersist
     }
 
     func finishVocabularyPreparationImport(_ batch: VocabularyPreparationImportBatch) {
+        onFinish?()
         finishedBatchCount += 1
         lastBatch = batch
+    }
+
+    func resumePersistence(_ result: Bool? = nil) {
+        let continuation = persistenceContinuation
+        persistenceContinuation = nil
+        continuation?.resume(returning: result ?? shouldPersist)
     }
 }

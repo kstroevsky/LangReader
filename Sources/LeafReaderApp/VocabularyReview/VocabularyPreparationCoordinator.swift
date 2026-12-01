@@ -93,6 +93,7 @@ final class VocabularyPreparationCoordinator {
     private let languageCatalog: VocabularyLanguageCatalog
     private let readerPriorStore: any VocabularyReaderPriorStoring
     private let researchEvidenceStore: any VocabularyResearchEvidenceStoring
+    private let mainThreadWorkTiming: ReaderMainThreadWorkTiming
     private var assessment: AdaptiveVocabularyAssessment?
     private var session = VocabularyPreparationSession()
     private var sessionStore: VocabularyPreparationSessionStore?
@@ -158,7 +159,8 @@ final class VocabularyPreparationCoordinator {
         library: any VocabularyPreparationLibraryAccess,
         languageCatalog: VocabularyLanguageCatalog,
         readerPriorStore: any VocabularyReaderPriorStoring = VocabularyReaderPriorStore.shared,
-        researchEvidenceStore: any VocabularyResearchEvidenceStoring = VocabularyResearchEvidenceStore.shared
+        researchEvidenceStore: any VocabularyResearchEvidenceStoring = VocabularyResearchEvidenceStore.shared,
+        mainThreadWorkTiming: ReaderMainThreadWorkTiming = .live
     ) {
         Self.migrateLegacyExperimentalLexicalReconciliationToggle()
         self.documentSource = documentSource
@@ -166,6 +168,7 @@ final class VocabularyPreparationCoordinator {
         self.languageCatalog = languageCatalog
         self.readerPriorStore = readerPriorStore
         self.researchEvidenceStore = researchEvidenceStore
+        self.mainThreadWorkTiming = mainThreadWorkTiming
     }
 
     var preparationLanguageChoices: [VocabularyLanguageID] {
@@ -1319,11 +1322,11 @@ final class VocabularyPreparationCoordinator {
     }
 
     private func showResults(_ proposed: VocabularyAssessmentResult) {
-        let mainWorkStartedAt = ProcessInfo.processInfo.systemUptime
+        let publicationWork = mainThreadWorkTiming.begin()
         let span = ReaderPerformance.begin(.vocabularyPreparationResults)
         defer {
             ReaderPerformance.end(span)
-            ReaderPerformance.recordMainThreadWork(startedAt: mainWorkStartedAt)
+            mainThreadWorkTiming.end(publicationWork)
         }
         let restored = session.finalSelection
         let baseSelection = restored.isEmpty
@@ -1420,6 +1423,7 @@ final class VocabularyPreparationCoordinator {
               let runtime = activeRuntime,
               self.requestID == requestID,
               documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else { return }
+        let materializationWork = mainThreadWorkTiming.begin()
         self.definitions = definitions
         let materializationStartedAt = ProcessInfo.processInfo.systemUptime
         let createdAt = Date()
@@ -1529,8 +1533,11 @@ final class VocabularyPreparationCoordinator {
             .vocabularyPreparationImportMaterialization,
             milliseconds: materializationMilliseconds
         )
+        mainThreadWorkTiming.end(materializationWork)
         let persistenceStartedAt = ProcessInfo.processInfo.systemUptime
         let didPersist = await library.persistVocabularyPreparationBatch(batch, documentID: identity.documentID)
+        let resumedWork = mainThreadWorkTiming.begin()
+        defer { mainThreadWorkTiming.end(resumedWork) }
         guard self.requestID == requestID,
               documentSource?.acceptsVocabularyPreparationIdentity(identity) == true else { return }
         let persistenceMilliseconds = (
@@ -1564,9 +1571,7 @@ final class VocabularyPreparationCoordinator {
         session.invitationState = .completed
         session.finalSelection = selectedKeys
         sessionStore?.save(session)
-        let mainWorkStartedAt = ProcessInfo.processInfo.systemUptime
         library.finishVocabularyPreparationImport(batch)
-        ReaderPerformance.recordMainThreadWork(startedAt: mainWorkStartedAt)
     }
 
     nonisolated private static func context(
