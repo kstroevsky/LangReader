@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import io
 import select
@@ -194,6 +195,75 @@ def test_first_pass_assignment_http() -> None:
             assert len(server.read_jsonl(state / "submissions.jsonl")) == 1
 
 
+def test_first_pass_http_journal_failure_blocks_acknowledgment() -> None:
+    frame = make_frame()
+    design = make_design(frame, seed="http-journal-failure", quotas={"en": 8, "de": 8},
+                         forecast_seconds_per_judgment=1, adjudication_reserve_seconds=0)
+    with tempfile.TemporaryDirectory() as temporary, patch.object(
+        server, "reviewer_is_qualified", return_value=True
+    ), patch.object(server.time, "time", return_value=1000):
+        state = Path(temporary)
+        handler = server.configured_review_handler(frame=frame, design=design, state_dir=state)
+        with running(handler) as base:
+            def post(path: str, **value):
+                status, _, raw = request(base, path, method="POST", body=json.dumps(value).encode())
+                return status, json.loads(raw)
+
+            assert post("/api/reviewer", reviewerID="r1", languages=["en", "de"],
+                        ontologyAcknowledged=True)[0] == 200
+            status, claim = post("/api/first-pass/claim", reviewerID="r1", resume=True)
+            assert status == 200
+            answer = dict(
+                reviewerID="r1", queue="probability", **{"pass": "first"},
+                itemID=claim["item"]["itemID"], action="approve", lemma="word", pos="noun",
+            )
+            with patch.object(server.os, "fsync", side_effect=OSError("simulated response fsync failure")):
+                status, failed = post("/api/submit", **answer, assignmentID=claim["assignmentID"])
+            assert status == 400 and not failed.get("accepted", False)
+            submissions = server.read_jsonl(state / "submissions.jsonl")
+            assert len(submissions) == 1
+            assert not any(
+                event["action"] == "complete" and event["assignmentID"] == claim["assignmentID"]
+                for event in server.read_jsonl(state / "first-pass-assignments.jsonl")
+            )
+
+        restarted = server.configured_review_handler(frame=frame, design=design, state_dir=state)
+        with running(restarted) as base:
+            status, _, raw = request(
+                base, "/api/submit", method="POST",
+                body=json.dumps({**answer, "assignmentID": claim["assignmentID"]}).encode(),
+            )
+            replay = json.loads(raw)
+            assert status == 200 and replay["accepted"] and replay["replayed"]
+            assert len(server.read_jsonl(state / "submissions.jsonl")) == 1
+            assert any(
+                event["action"] == "complete" and event["assignmentID"] == claim["assignmentID"]
+                for event in server.read_jsonl(state / "first-pass-assignments.jsonl")
+            )
+            submissions_path = state / "submissions.jsonl"
+            prefix = submissions_path.read_bytes()
+            damaged = prefix + b'{"partial"'
+            submissions_path.write_bytes(damaged)
+            status, _, raw = request(
+                base, "/api/submit", method="POST",
+                body=json.dumps({**answer, "assignmentID": claim["assignmentID"]}).encode(),
+            )
+            blocked = json.loads(raw)
+            assert status == 400 and blocked["journalRecovery"] == {
+                "status": "operatorRecoveryRequired",
+                "journalName": "submissions.jsonl",
+                "reason": "incompleteFinalRecord",
+                "validatedPrefix": {
+                    "byteCount": len(prefix),
+                    "recordCount": 1,
+                    "sha256": hashlib.sha256(prefix).hexdigest(),
+                },
+                "originalByteCount": len(damaged),
+                "originalSHA256": hashlib.sha256(damaged).hexdigest(),
+            }
+            assert submissions_path.read_bytes() == damaged
+
+
 def test_campaign_start_resume_and_identity_integrity() -> None:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve() / "development"
@@ -341,6 +411,7 @@ def main() -> None:
     test_preflight_read_only_and_integrity_errors()
     test_two_servers_and_legacy_isolation()
     test_first_pass_assignment_http()
+    test_first_pass_http_journal_failure_blocks_acknowledgment()
     test_campaign_start_resume_and_identity_integrity()
     test_campaign_lease_and_symlink_boundaries()
     test_campaign_cli_single_active_server()

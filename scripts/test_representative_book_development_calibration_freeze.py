@@ -2,6 +2,7 @@
 """Synthetic signed EN/DE qualification, operator budget freeze and recovery tests."""
 from __future__ import annotations
 
+import hashlib
 import json
 import io
 import os
@@ -368,15 +369,38 @@ def exercise_probability_admission(root, package, repo, frame, design, configura
     answer = {"assignmentID": replacement["assignmentID"], "itemID": item["itemID"],
               "action": "cannotJudge", "reason": "Synthetic uncertainty"}
     expect_invalid(lambda: mutate("submit", {**answer, "pass": "second"}), "request fields")
+    with patch.object(server.os, "fsync", side_effect=OSError("synthetic probability response fsync failure")):
+        status, failed = http("submit", body=answer)
+    assert status == 422 and not failed.get("accepted", False)
+    assert len(server.read_jsonl(server.development_campaign_dir(root) / "frozen-review-state" /
+                                 "submissions.jsonl")) == 1
     accepted = ok("submit", body=answer)
-    assert accepted["accepted"] and not accepted["replayed"]
+    assert accepted["accepted"] and accepted["replayed"]
     assert mutate("submit", answer) == {**accepted, "replayed": True}
     expect_invalid(lambda: mutate("submit", {**answer, "reason": "Changed"}), "immutable")
     state = server.development_campaign_dir(root) / "frozen-review-state"
+    submissions_path = state / "submissions.jsonl"
+    valid_submissions = submissions_path.read_bytes()
+    damaged_submissions = valid_submissions + b'{"partial"'
+    submissions_path.write_bytes(damaged_submissions)
+    status, blocked = http("submit", body=answer)
+    assert status == 422 and blocked["journalRecovery"] == {
+        "status": "operatorRecoveryRequired",
+        "journalName": "submissions.jsonl",
+        "reason": "incompleteFinalRecord",
+        "validatedPrefix": {
+            "byteCount": len(valid_submissions),
+            "recordCount": 1,
+            "sha256": hashlib.sha256(valid_submissions).hexdigest(),
+        },
+        "originalByteCount": len(damaged_submissions),
+        "originalSHA256": hashlib.sha256(damaged_submissions).hexdigest(),
+    }
+    assert submissions_path.read_bytes() == damaged_submissions
+    submissions_path.write_bytes(valid_submissions)
     assert not server._first_pass_assignments(state)[1]
     assert mutate("claim", {})["item"] is None
     expect_invalid(close, "queue can still accept")
-    submissions_path = state / "submissions.jsonl"
     original = submissions_path.read_bytes()
     submissions_path.write_bytes(original + original)
     expect_invalid(close, "invalid first-pass submission roster")
@@ -1290,6 +1314,33 @@ def test_independent_review_timer_custody() -> None:
         expect_invalid(lambda: validate(1100), "expired guided second-pass assignment renewal")
         journal_path.write_bytes(original_journal)
         validate(1100)
+
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        item_id = items["en"]
+        assignment_id = "synthetic-adjudicator"
+        reviewer_id = "adjudicator-en"
+        server.append_jsonl(server._assignment_journal(state, "adjudicator"), {
+            "assignmentID": assignment_id, "action": "claim", "reviewerID": reviewer_id,
+            "itemID": item_id, "frameSHA256": frame["frameSHA256"],
+            "auditDesignSHA256": design["auditDesignSHA256"], "epochSeconds": 1000,
+            "expiresEpochSeconds": 1060,
+        })
+        server.append_jsonl(state / "timer-events.jsonl", {
+            "assignmentID": assignment_id, "reviewerID": reviewer_id,
+            "action": "start", "epochSeconds": 1000,
+        })
+        server.append_jsonl(state / "adjudications.jsonl", {
+            "reviewerID": reviewer_id, "itemID": item_id,
+            "frameSHA256": frame["frameSHA256"], "auditDesignSHA256": design["auditDesignSHA256"],
+            "submittedAtUTC": "1970-01-01T00:16:45+00:00",
+        })
+        assert not server._settle_review_assignments(state, design, 1100, "adjudicator")
+        timer = server.review_timer_summary(server.read_jsonl(state / "timer-events.jsonl"), design, now=1100)
+        assert timer["byReviewer"] == {reviewer_id: 5}
+        assert any(row["action"] == "complete" for row in server.read_jsonl(
+            server._assignment_journal(state, "adjudicator")
+        ))
 
     # Genuine cap crossing charges concurrent effort exactly once and closes
     # both assignment timers, including when no browser sends a pause.

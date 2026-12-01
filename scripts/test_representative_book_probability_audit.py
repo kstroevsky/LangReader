@@ -98,7 +98,9 @@ from run_representative_book_checkpoint_exports import (
     validate_probability_audit_execution_certificate,
 )
 from serve_representative_book_probability_audit import (
+    JSONLJournalIntegrityError,
     _first_pass_assignments,
+    _settle_first_pass_assignments,
     _reserve_allows_optional_diagnostic,
     append_jsonl,
     blind_item,
@@ -2707,6 +2709,7 @@ def test_first_pass_assignment_reserve_and_recovery() -> None:
         from serve_representative_book_probability_audit import validate_submission as validate_assigned
         stored = validate_assigned(frame, short_design, state, response_value,
                                    assigned_item_id=lease["item"]["itemID"], now=1001)
+        stored["submittedAtUTC"] = "1970-01-01T00:16:41+00:00"
         append_jsonl(state / "submissions.jsonl", stored)
         expect_error(lambda: claim_first_pass_item(frame, short_design, state, "r1", epoch_seconds=1002),
                      "resume before claiming")
@@ -2766,6 +2769,230 @@ def test_first_pass_assignment_reserve_and_recovery() -> None:
         expect_error(lambda: submit_first_pass_assignment(
             frame, short_design, state, answer, abandoned["assignmentID"], epoch_seconds=1008, advance=True,
         ), "stale or expired")
+
+
+def test_first_pass_recovery_uses_durable_acceptance_time() -> None:
+    frame = make_frame()
+    diagnostic_id = next(
+        item["itemID"] for doc in frame["documents"] if doc["language"] == "en"
+        for item in doc["occurrences"]
+    )
+    design = make_design(
+        frame, seed="first-pass-acceptance-recovery", quotas={"en": 20, "de": 20},
+        diagnostic_ids=[diagnostic_id], forecast_seconds_per_judgment=1.0,
+        adjudication_reserve_seconds=0,
+    )
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+        record_timer_event(state, design, "r1", "start", epoch_seconds=1000)
+        lease = claim_first_pass_item(frame, design, state, "r1", epoch_seconds=1000)
+        value = {
+            "reviewerID": "r1", "queue": "probability", "pass": "first",
+            "itemID": lease["item"]["itemID"], "action": "approve",
+            "lemma": "word", "pos": "noun",
+        }
+
+        def fail_pause(path: Path, event: dict) -> None:
+            if path.name == "timer-events.jsonl" and event.get("action") == "pause":
+                raise ValueError("simulated interrupted timer pause")
+            append_jsonl(path, event)
+
+        with patch("serve_representative_book_probability_audit.append_jsonl", side_effect=fail_pause):
+            expect_error(lambda: submit_first_pass_assignment(
+                frame, design, state, value, lease["assignmentID"], epoch_seconds=1005,
+            ), "interrupted timer pause")
+
+        assert len(read_jsonl(state / "submissions.jsonl")) == 1
+        assert not any(event["action"] == "pause" for event in read_jsonl(state / "timer-events.jsonl"))
+        assert not _settle_first_pass_assignments(state, design, 1060)
+        events = read_jsonl(state / "timer-events.jsonl")
+        pauses = [event for event in events if event["action"] == "pause"]
+        assert len(pauses) == 1 and pauses[0]["epochSeconds"] == 1005
+        assert review_timer_summary(events, design, now=1060)["personSeconds"] == 5
+
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+        record_timer_event(state, design, "r1", "start", epoch_seconds=1000)
+        lease = claim_first_pass_item(frame, design, state, "r1", epoch_seconds=1000)
+        value = {
+            "reviewerID": "r1", "queue": "probability", "pass": "first",
+            "itemID": lease["item"]["itemID"], "action": "approve",
+            "lemma": "word", "pos": "noun",
+        }
+
+        def fail_pause(path: Path, event: dict) -> None:
+            if path.name == "timer-events.jsonl" and event.get("action") == "pause":
+                raise ValueError("simulated interrupted timer pause")
+            append_jsonl(path, event)
+
+        with patch("serve_representative_book_probability_audit.append_jsonl", side_effect=fail_pause):
+            expect_error(lambda: submit_first_pass_assignment(
+                frame, design, state, value, lease["assignmentID"], epoch_seconds=1005,
+            ), "interrupted timer pause")
+        response_path = state / "submissions.jsonl"
+        response = read_jsonl(response_path)[0]
+        journal_before = (state / "first-pass-assignments.jsonl").read_bytes()
+        timer_before = (state / "timer-events.jsonl").read_bytes()
+
+        response_path.write_text(json.dumps({**response, "submittedAtUTC": "1970-01-01T00:20:00+00:00"}) + "\n",
+                                 encoding="utf-8")
+        expect_error(lambda: _settle_first_pass_assignments(state, design, 1060),
+                     "acceptance time differs from assignment interval")
+        assert (state / "first-pass-assignments.jsonl").read_bytes() == journal_before
+        assert (state / "timer-events.jsonl").read_bytes() == timer_before
+
+        response_path.write_text(json.dumps({**response, "submittedAtUTC": "not-a-time"}) + "\n",
+                                 encoding="utf-8")
+        expect_error(lambda: _settle_first_pass_assignments(state, design, 1060),
+                     "invalid independent-review acceptance time")
+        assert (state / "first-pass-assignments.jsonl").read_bytes() == journal_before
+        assert (state / "timer-events.jsonl").read_bytes() == timer_before
+
+
+def test_jsonl_write_completion_and_corrupt_tail_fail_closed() -> None:
+    with tempfile.TemporaryDirectory() as raw:
+        directory = Path(raw)
+        journal = directory / "journal.jsonl"
+        real_write = os.write
+        real_close = os.close
+        write_calls = 0
+
+        def short_then_complete(fd: int, payload: bytes) -> int:
+            nonlocal write_calls
+            write_calls += 1
+            if write_calls == 1:
+                length = max(1, len(payload) // 2)
+                return real_write(fd, payload[:length])
+            return real_write(fd, payload)
+
+        with patch("serve_representative_book_probability_audit.os.write", side_effect=short_then_complete):
+            append_jsonl(journal, {"row": 1})
+        assert write_calls >= 2
+        assert read_jsonl(journal) == [{"row": 1}]
+
+        interrupted = directory / "interrupted.jsonl"
+        interrupted_once = False
+
+        def interrupt_then_complete(fd: int, payload: bytes) -> int:
+            nonlocal interrupted_once
+            if not interrupted_once:
+                interrupted_once = True
+                raise InterruptedError("simulated interrupted write")
+            return real_write(fd, payload)
+
+        with patch("serve_representative_book_probability_audit.os.write", side_effect=interrupt_then_complete):
+            append_jsonl(interrupted, {"row": 2})
+        assert read_jsonl(interrupted) == [{"row": 2}]
+
+        zero_progress = directory / "zero-progress.jsonl"
+        try:
+            with patch("serve_representative_book_probability_audit.os.write", return_value=0):
+                append_jsonl(zero_progress, {"row": 3})
+        except OSError:
+            pass
+        else:
+            raise AssertionError("zero-progress JSONL write must fail")
+
+        write_failure = directory / "write-failure.jsonl"
+        write_failure_calls = 0
+
+        def prefix_then_fail(fd: int, payload: bytes) -> int:
+            nonlocal write_failure_calls
+            write_failure_calls += 1
+            if write_failure_calls == 1:
+                length = max(1, len(payload) // 2)
+                return real_write(fd, payload[:length])
+            raise OSError("simulated JSONL write failure")
+
+        try:
+            with patch("serve_representative_book_probability_audit.os.write", side_effect=prefix_then_fail):
+                append_jsonl(write_failure, {"row": 4})
+        except OSError as error:
+            assert "simulated JSONL write failure" in str(error)
+        else:
+            raise AssertionError("JSONL write failure after a prefix must propagate")
+        incomplete = write_failure.read_bytes()
+        assert incomplete and not incomplete.endswith(b"\n")
+        expect_error(lambda: read_jsonl(write_failure), "incomplete final record")
+        expect_error(lambda: append_jsonl(write_failure, {"row": 5}), "incomplete final record")
+        assert write_failure.read_bytes() == incomplete
+
+        fsync_failure = directory / "fsync-failure.jsonl"
+        try:
+            with patch("serve_representative_book_probability_audit.os.fsync",
+                       side_effect=OSError("simulated JSONL fsync failure")):
+                append_jsonl(fsync_failure, {"row": 6})
+        except OSError as error:
+            assert "simulated JSONL fsync failure" in str(error)
+        else:
+            raise AssertionError("JSONL fsync failure must propagate")
+        assert read_jsonl(fsync_failure) == [{"row": 6}]
+
+        close_failure = directory / "close-failure.jsonl"
+
+        def close_then_fail(fd: int) -> None:
+            real_close(fd)
+            raise OSError("simulated JSONL close failure")
+
+        try:
+            with patch("serve_representative_book_probability_audit.os.close", side_effect=close_then_fail):
+                append_jsonl(close_failure, {"row": 7})
+        except OSError as error:
+            assert "simulated JSONL close failure" in str(error)
+        else:
+            raise AssertionError("JSONL close failure must propagate")
+        assert read_jsonl(close_failure) == [{"row": 7}]
+
+        damaged = directory / "damaged.jsonl"
+        damaged.write_bytes(b'{"row": 8}\n{"row"')
+        original = damaged.read_bytes()
+        try:
+            append_jsonl(damaged, {"row": 9})
+        except JSONLJournalIntegrityError as error:
+            recovery = error.recovery_state
+            prefix = b'{"row": 8}\n'
+            assert recovery == {
+                "status": "operatorRecoveryRequired",
+                "journalName": "damaged.jsonl",
+                "reason": "incompleteFinalRecord",
+                "validatedPrefix": {
+                    "byteCount": len(prefix),
+                    "recordCount": 1,
+                    "sha256": hashlib.sha256(prefix).hexdigest(),
+                },
+                "originalByteCount": len(original),
+                "originalSHA256": hashlib.sha256(original).hexdigest(),
+            }
+        else:
+            raise AssertionError("damaged JSONL journal must expose operator recovery state")
+        assert damaged.read_bytes() == original
+
+        prefix = b'{"row": 10}\n'
+        for name, suffix, reason in (
+            ("invalid-utf8.jsonl", b"\xff\n", "invalidUTF8"),
+            ("malformed.jsonl", b'{"row":}\n', "malformedJSON"),
+        ):
+            corrupt = directory / name
+            corrupt.write_bytes(prefix + suffix)
+            try:
+                read_jsonl(corrupt)
+            except JSONLJournalIntegrityError as error:
+                recovery = error.recovery_state
+                assert recovery["reason"] == reason
+                assert recovery["validatedPrefix"] == {
+                    "byteCount": len(prefix),
+                    "recordCount": 1,
+                    "sha256": hashlib.sha256(prefix).hexdigest(),
+                }
+                assert recovery["originalSHA256"] == hashlib.sha256(prefix + suffix).hexdigest()
+            else:
+                raise AssertionError(f"{name} must expose operator recovery state")
 
 
 def test_diagnostic_judgment_ceiling_and_cli() -> None:
@@ -3681,6 +3908,8 @@ def main() -> int:
     test_synthetic_binary_proxy_end_to_end()
     test_concurrent_review_state_transactions()
     test_first_pass_assignment_reserve_and_recovery()
+    test_first_pass_recovery_uses_durable_acceptance_time()
+    test_jsonl_write_completion_and_corrupt_tail_fail_closed()
     test_diagnostic_judgment_ceiling_and_cli()
     test_review_progress()
     test_calibration_transition_and_integrity()

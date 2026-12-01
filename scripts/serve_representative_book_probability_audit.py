@@ -1776,22 +1776,81 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+class JSONLJournalIntegrityError(ValueError):
+    def __init__(self, path: Path, payload: bytes, *, reason: str, message: str,
+                 validated_prefix_bytes: int, validated_record_count: int):
+        prefix = payload[:validated_prefix_bytes]
+        self.recovery_state = {
+            "status": "operatorRecoveryRequired",
+            "journalName": path.name,
+            "reason": reason,
+            "validatedPrefix": {
+                "byteCount": validated_prefix_bytes,
+                "recordCount": validated_record_count,
+                "sha256": hashlib.sha256(prefix).hexdigest(),
+            },
+            "originalByteCount": len(payload),
+            "originalSHA256": hashlib.sha256(payload).hexdigest(),
+        }
+        super().__init__(message)
+
+
 def read_jsonl(path: Path) -> list[dict]:
     if not path.is_file():
         return []
+    payload = path.read_bytes()
+    if not payload:
+        return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    validated_prefix_bytes = 0
+    validated_record_count = 0
+    for raw_line in payload.split(b"\n")[:-1]:
+        record_end = validated_prefix_bytes + len(raw_line) + 1
+        try:
+            line = raw_line.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise JSONLJournalIntegrityError(
+                path, payload, reason="invalidUTF8", message="JSONL journal is not valid UTF-8",
+                validated_prefix_bytes=validated_prefix_bytes,
+                validated_record_count=validated_record_count,
+            ) from error
         if line.strip():
-            rows.append(json.loads(line))
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError as error:
+                raise JSONLJournalIntegrityError(
+                    path, payload, reason="malformedJSON", message="JSONL journal contains malformed JSON",
+                    validated_prefix_bytes=validated_prefix_bytes,
+                    validated_record_count=validated_record_count,
+                ) from error
+            validated_record_count += 1
+        validated_prefix_bytes = record_end
+    if not payload.endswith(b"\n"):
+        raise JSONLJournalIntegrityError(
+            path, payload, reason="incompleteFinalRecord",
+            message="JSONL journal has incomplete final record",
+            validated_prefix_bytes=validated_prefix_bytes,
+            validated_record_count=validated_record_count,
+        )
     return rows
 
 
 def append_jsonl(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n"
+    if path.is_file():
+        read_jsonl(path)
+    payload = (json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
     try:
-        os.write(fd, payload.encode("utf-8"))
+        offset = 0
+        while offset < len(payload):
+            try:
+                written = os.write(fd, payload[offset:])
+            except InterruptedError:
+                continue
+            if written <= 0:
+                raise OSError("JSONL append made no progress")
+            offset += written
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -4283,9 +4342,10 @@ def _settle_review_assignments(state_dir: Path, design: dict, now: float, phase:
             if not any(other_id != assignment_id and other.get("predecessorAssignmentID") == assignment_id
                        for other_id, other in open_claims.items()):
                 cutoff = min(now, claim["expiresEpochSeconds"])
-                if phase != "first":
-                    accepted_at = _review_acceptance_epoch(submission)
-                    cutoff = max(claim["epochSeconds"], min(cutoff, accepted_at))
+                accepted_at = _review_acceptance_epoch(submission)
+                if not claim["epochSeconds"] - 1e-6 <= accepted_at <= cutoff + 1e-6:
+                    raise ValueError("independent-review acceptance time differs from assignment interval")
+                cutoff = max(claim["epochSeconds"], min(cutoff, accepted_at))
                 _pause_reviewer_locked(state_dir, design, claim["reviewerID"],
                                        cutoff, "assignmentCompletionRecovered",
                                        assignment_id=assignment_id if phase != "first" else None)
@@ -4818,10 +4878,9 @@ def _submit_review_assignment_locked(frame: dict, design: dict, state_dir: Path,
         raise ValueError(f"{phase}-pass assignment is stale or expired")
     validator = validate_adjudication if phase == "adjudicator" else validate_submission
     result = validator(frame, design, state_dir, value, assigned_item_id=claim["itemID"], now=now)
-    if phase != "first":
-        # Preserve the acceptance instant with the response so interrupting
-        # publication of its pause cannot charge the recovery delay.
-        result["submittedAtUTC"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
+    # Preserve the acceptance instant with the response so interrupting
+    # publication of its pause cannot charge the recovery delay.
+    result["submittedAtUTC"] = datetime.fromtimestamp(now, timezone.utc).isoformat()
     append_jsonl(_phase_response_path(state_dir, phase), result)
     acknowledgment = {"accepted": True, digest_field: digest(result), "replayed": False}
     # Keep the old lease recoverable until its successor or a timer pause
@@ -5345,9 +5404,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         except Exception as error:
             if self.development_private_root is not None:
-                self._json(422, {"error": "Selected development inputs failed validation. Check the private package with the operator inventory tool."})
+                payload = {"error": "Selected development inputs failed validation. Check the private package with the operator inventory tool."}
+                if isinstance(error, JSONLJournalIntegrityError):
+                    payload["journalRecovery"] = error.recovery_state
+                self._json(422, payload)
                 return
-            self._json(400, {"error": str(error)})
+            payload = {"error": str(error)}
+            if isinstance(error, JSONLJournalIntegrityError):
+                payload["journalRecovery"] = error.recovery_state
+            self._json(400, payload)
 
     def do_POST(self) -> None:  # noqa: N802
         try:
@@ -5472,9 +5537,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
         except Exception as error:
             if self.development_private_root is not None:
-                self._json(422, {"error": "Development campaign inputs or state failed validation. Check the private package with the operator inventory tool."})
+                payload = {"error": "Development campaign inputs or state failed validation. Check the private package with the operator inventory tool."}
+                if isinstance(error, JSONLJournalIntegrityError):
+                    payload["journalRecovery"] = error.recovery_state
+                self._json(422, payload)
                 return
-            self._json(400, {"error": str(error)})
+            payload = {"error": str(error)}
+            if isinstance(error, JSONLJournalIntegrityError):
+                payload["journalRecovery"] = error.recovery_state
+            self._json(400, payload)
 
     def log_message(self, format: str, *args) -> None:
         return
