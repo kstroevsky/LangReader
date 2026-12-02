@@ -11,7 +11,7 @@ import math
 import tempfile
 from pathlib import Path
 
-from validate_vocabulary_validation_study_v2 import validate_dataset_v2
+from validate_vocabulary_validation_study_v2 import item_key, validate_dataset_v2
 
 
 def lexical(language: str, lemma: str, pos: str) -> dict:
@@ -66,11 +66,27 @@ def build_package() -> dict:
 
 
 def analyze(package: dict) -> dict:
-    predictions = {row["lexicalItemID"]["lemma"]: row["finalKnownProbability"] for row in package["itemPredictions"] if row["assessmentID"] == "assessment-en-cold"}
-    truth = {"bank": 1.0, "current": 0.0, "quiet": 1.0}
-    brier = sum((predictions[key] - value) ** 2 for key, value in truth.items()) / len(truth)
-    expected_brier = ((0.85 - 1) ** 2 + (0.20 - 0) ** 2 + (0.75 - 1) ** 2) / 3
-    assert math.isclose(brier, expected_brier, abs_tol=1e-15)
+    # This descriptive calculation is scoped to the fabricated small-document
+    # cold assessment and its independently labeled pre-reading census items.
+    assessment_id = "assessment-en-cold"
+    predictions = {
+        item_key(assessment_id, row["lexicalItemID"]): row["finalKnownProbability"]
+        for row in package["itemPredictions"] if row["assessmentID"] == assessment_id
+    }
+    census_stages = {row["samplingStageID"] for row in package["samplingManifests"] if row["census"]}
+    labels = {"known": 1.0, "unknownOrPartial": 0.0}
+    squared_errors = []
+    for row in package["criterionRecords"]:
+        if row["assessmentID"] != assessment_id or row["phase"] != "preReading":
+            continue
+        if row["samplingStageID"] not in census_stages or row["inclusionProbability"] != 1.0:
+            raise ValueError("small-document rehearsal requires census criteria")
+        if row["status"] in labels:
+            key = item_key(assessment_id, row["lexicalItemID"])
+            squared_errors.append((predictions[key] - labels[row["status"]]) ** 2)
+    if not squared_errors:
+        raise ValueError("small-document rehearsal requires labeled census criteria")
+    brier = sum(squared_errors) / len(squared_errors)
     return {"schemaVersion": 1, "status": "developmental-provisional", "estimatorStatus": "provisional-not-approved", "inputMap": {"itemCalibration": ["itemPredictions", "criterionRecords", "samplingManifests"], "deckValidity": ["deckSnapshots", "criterionRecords", "itemPredictions"], "burden": ["assessments", "questionTraces"], "retention": ["criterionRecords", "retestManifests"]}, "executed": {"smallDocumentCensusBrier": brier, "assessmentCount": len(package["assessments"]), "abandonedCount": sum(row["abandoned"] for row in package["assessments"]), "ambiguousCriterionCount": sum(row["status"] == "ambiguous" for row in package["criterionRecords"]), "missingCriterionCount": sum(row["status"] == "missing" for row in package["criterionRecords"])}, "nonEstimable": {"largeDocumentWeightedCoverage": "No approved estimator or variance method; inputs and design diagnostics are present.", "warmNonInferiority": "Fabricated support is insufficient and no approved margin/variance method exists.", "DIF": "Insufficient independent learners per item.", "humanThetaIntervalCoverage": "No justified independent human latent reference."}, "interpretation": "Fabricated rehearsal only; no participant data, confirmatory inference, or release claim."}
 
 
@@ -81,6 +97,51 @@ def markdown(analysis: dict) -> str:
 def self_test() -> None:
     package = build_package(); validate_dataset_v2(package); analysis = analyze(package)
     assert analysis["executed"]["ambiguousCriterionCount"] == 2
+    expected_brier = ((0.85 - 1) ** 2 + (0.20 - 0) ** 2 + (0.75 - 1) ** 2) / 3
+    assert math.isclose(analysis["executed"]["smallDocumentCensusBrier"], expected_brier, abs_tol=1e-15)
+
+    # The ambiguous verb may share a lemma with the labeled noun without
+    # overwriting its prediction. Every relational reference moves together.
+    same_lemma = copy.deepcopy(package)
+    for table in ("itemPredictions", "criterionRecords", "questionTraces", "deckSnapshots"):
+        for row in same_lemma[table]:
+            identities = row["selectedLexicalItemIDs"] if table == "deckSnapshots" else [row["lexicalItemID"]]
+            for identity in identities:
+                if identity == lexical("en", "record", "verb"):
+                    identity["lemma"] = "bank"
+    validate_dataset_v2(same_lemma)
+    assert analyze(same_lemma) == analysis
+
+    changed_label = copy.deepcopy(package)
+    for row in changed_label["criterionRecords"]:
+        if (row["assessmentID"] == "assessment-en-cold" and row["phase"] == "preReading"
+                and row["lexicalItemID"] == lexical("en", "quiet", "adjective")):
+            row.update(status="unknownOrPartial", firstRaterStatus="unknownOrPartial", secondRaterStatus="unknownOrPartial")
+    validate_dataset_v2(changed_label)
+    changed_expected = ((0.85 - 1) ** 2 + (0.20 - 0) ** 2 + (0.75 - 0) ** 2) / 3
+    assert math.isclose(analyze(changed_label)["executed"]["smallDocumentCensusBrier"], changed_expected, abs_tol=1e-15)
+    noncensus = copy.deepcopy(package)
+    noncensus["samplingManifests"][0]["census"] = False
+    validate_dataset_v2(noncensus)
+    try:
+        analyze(noncensus)
+    except ValueError as error:
+        assert "requires census criteria" in str(error)
+    else:
+        raise AssertionError("noncensus analysis passed")
+
+    unlabeled = copy.deepcopy(package)
+    for row in unlabeled["criterionRecords"]:
+        if row["assessmentID"] == "assessment-en-cold" and row["phase"] == "preReading":
+            row.update(status="missing", missingnessReason="fabricated nonresponse")
+    validate_dataset_v2(unlabeled)
+    try:
+        analyze(unlabeled)
+    except ValueError as error:
+        assert "requires labeled census criteria" in str(error)
+    else:
+        raise AssertionError("unlabeled analysis passed")
+
     bad = copy.deepcopy(package); bad["realCollectionAuthorized"] = True
     try: validate_dataset_v2(bad); raise AssertionError("real collection passed")
     except ValueError: pass
