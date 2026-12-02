@@ -1,0 +1,36 @@
+# Step 10 — Accepted Prepare response durability (3 December 2026)
+
+## Scope and journey evidence
+
+This slice addresses 10-B, 10-C and the engineering portion of 10-G in the Read and optional Prepare plan. It preserves the existing assessment protocol and vocabulary preparation session schema.
+
+| Journey transition | Before | After and exercised evidence |
+| --- | --- | --- |
+| Answer unknown or unsure, then reveal | Learning content became visible before the detached scoring update had saved the answer. | The accepted response and question metadata are saved before reveal. Immediate reveal after successful save is retained. |
+| Close immediately after accepting unknown or unsure | Closing invalidated the pending request before its response was persisted. | Coordinator regressions exercise PDF unknown and EPUB unsure, followed by immediate close and reopen. Exactly one response is restored and the next question differs. |
+| Claim known, then close without verifying | The claim was provisional. | Closing still saves no score. Reopening offers the unverified word again. |
+| Verify known after revising typed meaning, then close | Persistence depended on the deferred scoring result; a mismatched in-flight precomputation could also be awaited. | The final self-verification and revised typed meaning are saved before advancing. PDF correct and EPUB partial/incorrect verification survive immediate close; precomputation is reused only for the matching score. |
+| Definition failure, retry or skip | Learning and pending verification use different transitions. | Existing definition-failure, immediate-reveal and skip regressions pass. The accepted learning response is retained; an unverified claim does not become an independently verified response. |
+| Explicit assessment reset | Reset clears saved progress. | The new close/reopen regression also exercises clearing persisted responses by explicit reset. |
+
+The coordinator retains responsibility for active Document identity, request lifetime and persistence through the existing session store. Core constructs the same `VocabularyAssessmentAnswer` for the acceptance write and posterior update. The coordinator installs the new session only after a successful store save; scoring and coverage work remain deferred. A store failure surfaces an error before learning content or advancement. The computed answered count can briefly lag persisted progress during calculation. No new store, schema, assessment thresholds or study collection path was introduced.
+
+This is coordinator-level evidence for the affected journey transitions. Fresh-install entry, results presentation, explicit import, keyboard/focus, VoiceOver and operator walkthroughs remain separate acceptance work.
+
+## Deterministic evidence
+
+Implementation `e6e7bf74bd660a07cd562ee515dd2218ef22c2e7`, Git tree `5936b84aae01b6c02a332e75323314b6bf44ff73`.
+
+| Check | Result | Local log SHA-256 |
+| --- | --- | --- |
+| Regression before repair (combined working tree) | One failed test, 16 failed assertions | `d0a9a503cf9101b3b8465c772bbe2936f22bc131fe8c9d30e06733dc51965e3c` |
+| Focused strict Swift coordinator tests (combined working tree) | 34 tests, zero failures | `f6858824b24c8a5e7afc4f2ad051db4751d4e2e1696dc5f3c3b1b8ab555524c6` |
+| Focused strict Swift coordinator tests (isolated implementation tree) | 30 tests, zero failures, including both new regressions | `14ce65cc441bb678e357fab4d1e5da1948ca30d6d6ef58c2762e8b74da8a44ed` |
+
+The isolated implementation also passed its development scenario registry and wiki checks. Its restarted full check passed the strict Swift build and all 300 XCTest cases with one expected skip and zero failures. The regression and combined-tree logs are `/tmp/leafreader-step10-answer-red.log` and `/tmp/leafreader-step10-answer-final.log`. The isolated focused log is `/tmp/leafreader-step10-staged.K2zMJf/focused.log`. The broader deterministic suite has a separate log at `/tmp/leafreader-step10-staged.K2zMJf/check-no-build-retry.log`.
+
+The first full-check attempt exposed inherited Git repository environment variables redirecting release-publication fixture commands into the caller repository. It failed while initializing its bare test remote. The caller branch tip, index and changed Git configuration were restored before continuing, with the original user-owned working-tree changes retained. The corrected verification uses a separate repository. Commit `dd4491fccdb29c5bec203222aed0580e11547424` additionally isolates every release-test subprocess from inherited Git variables and global/system Git configuration. The release-publication suite passed with deliberately poisoned repository, index and config variables pointing to a disposable caller sentinel. The sentinel's commit, config digest and clean worktree were unchanged. This test exercises the release fixture only; no real release was published.
+
+## Open acceptance
+
+The complete deterministic suite, app assembly, real-app GUI journey and performance capture require terminal evidence. The committed capture script copies fixture Documents and the app bundle, but it does not isolate the ordinary application's preferences and application-support data. A real-app capture requires independently verified state isolation before exercising preparation import. The accepted-response write uses the existing synchronous session serialization, so its effect on main-thread latency remains unmeasured. No real learner data, production calibration, confirmation reservation or new scientific claim is part of this slice.
