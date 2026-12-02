@@ -1246,6 +1246,93 @@ def test_first_pass_stop_boundaries() -> None:
         events, design, now=now + 241)) == "personTimeCapReached"
 
 
+def test_first_pass_acceptance_cutoff_recovery() -> None:
+    design = {
+        "auditDesignSHA256": "synthetic-design",
+        "sessionLimitSeconds": 600,
+        "timeLimitPersonSeconds": 5400,
+        "reviewBudget": {"status": "frozen", "forecastSecondsPerJudgment": 30,
+                         "adjudicationReserveSeconds": 60},
+    }
+
+    def claim(state: Path, assignment_id: str, item_id: str, epoch: float, expires: float,
+              *, predecessor: str | None = None) -> None:
+        value = {
+            "assignmentID": assignment_id, "action": "claim", "reviewerID": "synthetic-first",
+            "itemID": item_id, "frameSHA256": "synthetic-frame",
+            "auditDesignSHA256": design["auditDesignSHA256"],
+            "epochSeconds": epoch, "expiresEpochSeconds": expires,
+        }
+        if predecessor is not None:
+            value["predecessorAssignmentID"] = predecessor
+        server.append_jsonl(server._assignment_journal(state, "first"), value)
+
+    def response(state: Path, submitted_at: str) -> None:
+        server.append_jsonl(state / "submissions.jsonl", {
+            "reviewerID": "synthetic-first", "itemID": "item-1",
+            "queue": "probability", "pass": "first",
+            "frameSHA256": "synthetic-frame",
+            "auditDesignSHA256": design["auditDesignSHA256"],
+            "submittedAtUTC": submitted_at,
+        })
+
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        claim(state, "old", "item-1", 1000, 1060)
+        server.append_jsonl(state / "timer-events.jsonl", {
+            "reviewerID": "synthetic-first", "action": "start", "epochSeconds": 1000,
+        })
+        response(state, "1970-01-01T00:16:50+00:00")
+
+        assert not server._settle_first_pass_assignments(state, design, 1100)
+        timer = server.review_timer_summary(
+            server.read_jsonl(state / "timer-events.jsonl"), design, now=1100)
+        assert timer["byReviewer"] == {"synthetic-first": 10}
+        assert not timer["activeReviewers"]
+        assert any(
+            row["action"] == "pause"
+            and row["epochSeconds"] == 1010
+            and row.get("reason") == "assignmentCompletionRecovered"
+            for row in server.read_jsonl(state / "timer-events.jsonl")
+        )
+
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        claim(state, "old", "item-1", 1000, 1060)
+        claim(state, "next", "item-2", 1010, 1070, predecessor="old")
+        server.append_jsonl(state / "timer-events.jsonl", {
+            "reviewerID": "synthetic-first", "action": "start", "epochSeconds": 1000,
+        })
+        response(state, "1970-01-01T00:16:50+00:00")
+
+        active = server._settle_first_pass_assignments(state, design, 1020)
+        assert set(active) == {"next"}
+        timer = server.review_timer_summary(
+            server.read_jsonl(state / "timer-events.jsonl"), design, now=1020)
+        assert timer["byReviewer"] == {"synthetic-first": 20}
+        assert timer["activeReviewers"] == ["synthetic-first"]
+        assert not any(row["action"] == "pause"
+                       for row in server.read_jsonl(state / "timer-events.jsonl"))
+
+        assert not server._settle_first_pass_assignments(state, design, 1100)
+        timer = server.review_timer_summary(
+            server.read_jsonl(state / "timer-events.jsonl"), design, now=1100)
+        assert timer["byReviewer"] == {"synthetic-first": 70}
+        assert not timer["activeReviewers"]
+
+    with tempfile.TemporaryDirectory() as raw:
+        state = Path(raw)
+        claim(state, "old", "item-1", 1000, 1060)
+        server.append_jsonl(state / "timer-events.jsonl", {
+            "reviewerID": "synthetic-first", "action": "start", "epochSeconds": 1000,
+        })
+        response(state, "1970-01-01T00:17:50+00:00")
+        expect_invalid(
+            lambda: server._settle_first_pass_assignments(state, design, 1100),
+            "acceptance time differs from assignment interval",
+        )
+
+
 def test_independent_review_timer_custody() -> None:
     frame = make_frame()
     items = {language: next(item["itemID"] for doc in frame["documents"]
@@ -1366,5 +1453,6 @@ def test_independent_review_timer_custody() -> None:
 
 if __name__ == "__main__":
     test_first_pass_stop_boundaries()
+    test_first_pass_acceptance_cutoff_recovery()
     test_independent_review_timer_custody()
     test_operator_freeze_and_recover_interrupted_import()
