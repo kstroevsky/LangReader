@@ -316,7 +316,20 @@ def _correctness(prediction: dict, key: str) -> int:
 
 
 def _asserted(prediction: dict) -> int:
+    if prediction["status"] == "unavailable":
+        raise ValueError("asserted identity is undefined for unavailable output")
     return int(prediction["status"] in {"unique", "conflict"})
+
+
+def _unavailable_output_mass(population: list[dict], predictions: dict,
+                             modes: tuple[str, ...]) -> tuple[Fraction, Fraction]:
+    language_mass = Fraction()
+    pooled_mass = Fraction()
+    for row in population:
+        if any(predictions[row["itemID"]][mode]["status"] == "unavailable" for mode in modes):
+            language_mass += Fraction(row["q"])
+            pooled_mass += Fraction(row["w"])
+    return language_mass, pooled_mass
 
 
 def _deterministic_difference(lhs: dict, rhs: dict) -> int | None:
@@ -339,7 +352,14 @@ def _status(values: list[str]) -> str:
     return "measured"
 
 
-def _derive_burden(asserted_delta: float, yield_bounds: list[float], point: float | None) -> dict:
+def _derive_burden(asserted_delta: float | None, yield_bounds: list[float], point: float | None) -> dict:
+    if asserted_delta is None:
+        return {
+            "assertedIdentityDelta": None,
+            "unsafeBurdenDeltaBounds": None,
+            "unsafeBurdenDeltaPoint": None,
+            "unsafeBurdenReason": "asserted identity rate undefined for unavailable scheduled output",
+        }
     bounds = [
         max(-1.0, asserted_delta - yield_bounds[1]),
         min(1.0, asserted_delta - yield_bounds[0]),
@@ -468,7 +488,9 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
               "evidenceMaturity": "provisionalDevelopment" if frame["role"] == "development" else "unsealed",
               "frameSHA256": frame["frameSHA256"], "auditDesignSHA256": design["auditDesignSHA256"],
               "referenceOutputSHA256": references.get("referenceOutputSHA256"), "inferenceFamilyCellCount": number_cells,
-              "perCellAlpha": alpha, "humanReliability": human_log["reliability"], "contrasts": {}}
+              "perCellAlpha": alpha, "humanReliability": human_log["reliability"],
+              "sourceDispositions": dict(sorted(Counter(doc["disposition"] for doc in frame["documents"]).items())),
+              "contrasts": {}}
     docs = {d["documentID"]: d for d in frame["documents"]}
     for lhs, rhs in CONTRASTS:
         contrast = f"{lhs}->{rhs}"
@@ -498,6 +520,9 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
             pooled_machine = Fraction()
             language_asserted = Fraction()
             pooled_asserted = Fraction()
+            language_unavailable, pooled_unavailable = _unavailable_output_mass(
+                pops[lang], predictions, (lhs, rhs),
+            )
             for row in pops[lang]:
                 item = row["itemID"]
                 doc = docs[row["documentID"]]
@@ -524,9 +549,10 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
                     m = _correctness(pred[rhs], key) - _correctness(pred[lhs], key)
                 language_machine += Fraction(row["q"]) * lam * m
                 pooled_machine += Fraction(row["w"]) * lam * m
-                asserted_delta = _asserted(pred[rhs]) - _asserted(pred[lhs])
-                language_asserted += Fraction(row["q"]) * asserted_delta
-                pooled_asserted += Fraction(row["w"]) * asserted_delta
+                if not language_unavailable:
+                    asserted_delta = _asserted(pred[rhs]) - _asserted(pred[lhs])
+                    language_asserted += Fraction(row["q"]) * asserted_delta
+                    pooled_asserted += Fraction(row["w"]) * asserted_delta
                 residuals[item] = None if y is None else y-lam*m
             region = joint_region(
                 pops[lang],
@@ -553,10 +579,10 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
                     if point_set[0] == point_set[1]
                     else None
                 )
-                region["languagePointSet"] = _bounded_pair((
+                region["languagePointSet"] = [
                     language_proxy + point_set[0],
                     language_proxy + point_set[1],
-                ))
+                ]
             if region["censusPooledResidual"] is not None:
                 pooled_point = pooled_proxy + region["censusPooledResidual"]
                 pooled_bounds = [pooled_point, pooled_point]
@@ -571,19 +597,23 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
                     if pooled_point_set[0] == pooled_point_set[1]
                     else None
                 )
-                region["pooledPointSetContribution"] = _bounded_pair((
+                region["pooledPointSetContribution"] = [
                     pooled_proxy + pooled_point_set[0],
                     pooled_proxy + pooled_point_set[1],
-                ))
+                ]
             region["languageBounds"] = language_bounds
             region["languageIntervalWidth"] = language_bounds[1] - language_bounds[0]
             region["languagePoint"] = language_point
             region["pooledBoundsContribution"] = pooled_bounds
             region["pooledPointContribution"] = pooled_point
-            region.update(_derive_burden(float(language_asserted), language_bounds, language_point))
-            region["pooledAssertedIdentityDeltaContribution"] = float(pooled_asserted)
+            region.update(_derive_burden(
+                None if language_unavailable else float(language_asserted), language_bounds, language_point,
+            ))
+            region["pooledAssertedIdentityDeltaContribution"] = None if pooled_unavailable else float(pooled_asserted)
+            region["unavailableOutputMass"] = float(language_unavailable)
+            region["pooledUnavailableOutputMassContribution"] = float(pooled_unavailable)
             region["lambda"] = lam
-            region["status"] = "measured" if region["unknownDrawSlots"] == 0 else "inconclusive"
+            region["status"] = "inconclusive" if region["unknownDrawSlots"] or language_unavailable else "measured"
             lang_results[lang] = region
         measured = [value for value in lang_results.values() if value.get("status") != "notMeasured"]
         if measured:
@@ -596,12 +626,17 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
                 if all(value["pooledPointContribution"] is not None for value in measured)
                 else None
             )
-            pooled_asserted = sum(value["pooledAssertedIdentityDeltaContribution"] for value in measured)
+            pooled_unavailable = sum(value["pooledUnavailableOutputMassContribution"] for value in measured)
+            pooled_asserted = (
+                None if pooled_unavailable
+                else sum(value["pooledAssertedIdentityDeltaContribution"] for value in measured)
+            )
             pooled = {
                 "status": _status([value["status"] for value in measured]),
                 "bounds": pooled_bounds,
                 "intervalWidth": pooled_bounds[1] - pooled_bounds[0],
                 "point": pooled_point,
+                "unavailableOutputMass": pooled_unavailable,
                 **_derive_burden(pooled_asserted, pooled_bounds, pooled_point),
             }
         else:
@@ -611,6 +646,7 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
     first = report["contrasts"]["A-requested->B-requested"]
     second = report["contrasts"]["B-requested->C-automatic"]
     derived_languages = {}
+    derived_pooled_unavailable = Fraction()
     for lang in ("en", "de"):
         lhs = first["languages"][lang]
         rhs = second["languages"][lang]
@@ -621,7 +657,11 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
                                 lhs["languageBounds"][1] + rhs["languageBounds"][1]))
         point = (lhs["languagePoint"] + rhs["languagePoint"]
                  if lhs["languagePoint"] is not None and rhs["languagePoint"] is not None else None)
-        asserted = lhs["assertedIdentityDelta"] + rhs["assertedIdentityDelta"]
+        language_unavailable, pooled_unavailable = _unavailable_output_mass(
+            pops[lang], predictions, ("A-requested", "B-requested", "C-automatic"),
+        )
+        derived_pooled_unavailable += pooled_unavailable
+        asserted = None if language_unavailable else lhs["assertedIdentityDelta"] + rhs["assertedIdentityDelta"]
         derived_languages[lang] = {
             "status": _status([lhs["status"], rhs["status"]]),
             "languageBounds": bounds,
@@ -629,6 +669,7 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
             "realizedDrawResidualVariance": {"status": "notMeasured",
                                             "reason": "joint component covariance not estimated"},
             "languagePoint": point,
+            "unavailableOutputMass": float(language_unavailable),
             "derivedFrom": ["A-requested->B-requested", "B-requested->C-automatic"],
             **_derive_burden(asserted, bounds, point),
         }
@@ -636,12 +677,14 @@ def evaluate(frame: dict, design: dict, export_index: dict, references: dict, hu
         p1, p2 = first["pooled"], second["pooled"]
         bounds = _bounded_pair((p1["bounds"][0] + p2["bounds"][0], p1["bounds"][1] + p2["bounds"][1]))
         point = p1["point"] + p2["point"] if p1["point"] is not None and p2["point"] is not None else None
-        asserted = p1["assertedIdentityDelta"] + p2["assertedIdentityDelta"]
+        asserted = (None if derived_pooled_unavailable
+                    else p1["assertedIdentityDelta"] + p2["assertedIdentityDelta"])
         derived_pooled = {
             "status": _status([p1["status"], p2["status"]]),
             "bounds": bounds,
             "intervalWidth": bounds[1] - bounds[0],
             "point": point,
+            "unavailableOutputMass": float(derived_pooled_unavailable),
             "derivedFrom": ["A-requested->B-requested", "B-requested->C-automatic"],
             **_derive_burden(asserted, bounds, point),
         }

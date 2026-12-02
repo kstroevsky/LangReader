@@ -1988,7 +1988,12 @@ def test_synthetic_binary_proxy_end_to_end() -> None:
                     "path": str(path), "sha256": file_sha256(path),
                 }
 
+        review_logs = {}
+
         def synthetic_review_log(design: dict, unknown_id: str | None) -> dict:
+            cache_key = (design["auditDesignSHA256"], unknown_id)
+            if cache_key in review_logs:
+                return review_logs[cache_key]
             state = directory / f"state-{design['auditDesignSHA256']}-{unknown_id or 'complete'}"
             for reviewer in ("first", "second"):
                 register_reviewer(state, reviewer, ["en", "de"], True)
@@ -2036,6 +2041,7 @@ def test_synthetic_binary_proxy_end_to_end() -> None:
                     ))
             log = export_human_label_log(frame, design, state, state / "human.json")
             assert log["reliability"]["status"] == "measured"
+            review_logs[cache_key] = log
             return log
 
         def analyze_with_lambda(lam: int, unknown_id: str | None = None) -> tuple[dict, dict]:
@@ -2053,6 +2059,7 @@ def test_synthetic_binary_proxy_end_to_end() -> None:
             report = evaluate(frame, design, exports, reference, synthetic_review_log(design, unknown_id), lambdas)
             assert report["releaseDecision"] == "inconclusive"
             assert report["requiredLegacyReleaseGates"] == "notMeasured"
+            assert report["sourceDispositions"] == {"eligible": 4}
             return design, report
 
         zero_design, zero = analyze_with_lambda(0)
@@ -2086,6 +2093,127 @@ def test_synthetic_binary_proxy_end_to_end() -> None:
         assert missing["languagePoint"] is None
         assert missing["languageBounds"][0] <= 1 <= missing["languageBounds"][1]
         assert incomplete["contrasts"]["A-requested->B-requested"]["pooled"]["point"] is None
+        assert missing["assertedIdentityDelta"] == 0
+        assert missing["unsafeBurdenDeltaBounds"] is not None
+        assert missing["unsafeBurdenDeltaPoint"] is None
+
+        ab_key = "A-requested->B-requested"
+        bc_key = "B-requested->C-automatic"
+        ac_key = "A-requested->C-automatic"
+
+        def with_exports(design: dict, changed: dict) -> dict:
+            runs = []
+            for doc in frame["documents"]:
+                for mode in MODES:
+                    source = changed[doc["documentID"]][mode]
+                    status = source.get("runStatus", "validOutput")
+                    row = {"documentID": doc["documentID"], "mode": mode, "status": status,
+                           "sourceSHA256": doc["sourceSHA256"]}
+                    if status in {"validOutput", "undetermined"}:
+                        row.update(outputPath=source["path"], outputSHA256=source["sha256"])
+                    if status != "validOutput":
+                        row["reason"] = "synthetic scheduled disposition"
+                    runs.append(row)
+            manifest = {"schemaVersion": 1, "evidenceRoute": "probabilityAudit",
+                        "artifactKind": "scheduledRunManifest", "frameSHA256": frame["frameSHA256"],
+                        "role": frame["role"], "runs": runs}
+            manifest["scheduledRunManifestSHA256"] = digest(manifest)
+            return evaluate(frame, design, manifest, reference,
+                            synthetic_review_log(design, None), design["registeredLambdas"])["contrasts"]
+
+        failed = copy.deepcopy(exports)
+        failed["en-trans"]["B-requested"] = {"runStatus": "modelFailure"}
+        for design in (zero_design, one_design):
+            contrasts = with_exports(design, failed)
+            for key in (ab_key, bc_key, ac_key):
+                affected = contrasts[key]["languages"]["en"]
+                unaffected = contrasts[key]["languages"]["de"]
+                pooled = contrasts[key]["pooled"]
+                assert affected["status"] == pooled["status"] == "inconclusive"
+                assert affected["unavailableOutputMass"] == 0.5
+                assert math.isclose(pooled["unavailableOutputMass"], 1/6, abs_tol=1e-12)
+                for result in (affected, pooled):
+                    assert result["assertedIdentityDelta"] is None
+                    assert result["unsafeBurdenDeltaBounds"] is None
+                    assert result["unsafeBurdenDeltaPoint"] is None
+                assert unaffected["status"] == "measured"
+                assert unaffected["unavailableOutputMass"] == 0
+                assert unaffected["assertedIdentityDelta"] == 0
+
+        # When both sides fail, their unknown assertion counts must not cancel.
+        failed["en-trans"]["A-requested"] = {"runStatus": "infrastructureFailure"}
+        both = with_exports(zero_design, failed)[ab_key]["languages"]["en"]
+        assert both["unavailableOutputMass"] == 0.5
+        assert both["assertedIdentityDelta"] is None
+
+        # A-only failure leaves B→C known. Disjoint unavailable A and C
+        # documents contribute their union to the derived A→C comparison.
+        disjoint = copy.deepcopy(exports)
+        undetermined_path = directory / "en-trans-undetermined.json"
+        undetermined_value = json.loads(Path(exports["en-trans"]["A-requested"]["path"]).read_text())
+        undetermined_value["records"] = []
+        undetermined_path.write_text(json.dumps(undetermined_value), encoding="utf-8")
+        disjoint["en-trans"]["A-requested"] = {
+            "runStatus": "undetermined", "path": str(undetermined_path),
+            "sha256": file_sha256(undetermined_path),
+        }
+        contrast = with_exports(zero_design, disjoint)[bc_key]["languages"]["en"]
+        assert contrast["status"] == "measured"
+        assert contrast["unavailableOutputMass"] == 0
+        assert contrast["assertedIdentityDelta"] == 0
+        disjoint["en-only"]["C-automatic"] = {"runStatus": "modelFailure"}
+        derived = with_exports(zero_design, disjoint)[ac_key]
+        assert derived["languages"]["en"]["unavailableOutputMass"] == 1
+        assert derived["pooled"]["unavailableOutputMass"] == 0.5
+        assert derived["pooled"]["assertedIdentityDelta"] is None
+
+        # Valid empty output is an established abstention.
+        empty = copy.deepcopy(exports)
+        empty_path = directory / "en-trans-empty.json"
+        empty_value = json.loads(Path(exports["en-trans"]["B-requested"]["path"]).read_text())
+        empty_value["records"] = []
+        empty_path.write_text(json.dumps(empty_value), encoding="utf-8")
+        empty["en-trans"]["B-requested"] = {"path": str(empty_path), "sha256": file_sha256(empty_path)}
+        absent = with_exports(zero_design, empty)[ab_key]["languages"]["en"]
+        assert absent["status"] == "measured"
+        assert absent["unavailableOutputMass"] == 0
+        assert absent["assertedIdentityDelta"] == -0.5
+        assert absent["unsafeBurdenDeltaBounds"] is not None
+
+        # One draw per language leaves whole documents unsampled. Select a fixed
+        # seed by its known draw membership, never by any human outcome.
+        for seed in range(100):
+            sparse = make_design(
+                frame, seed=f"synthetic-sparse-{seed}", quotas={"en": 1, "de": 1},
+                diagnostic_ids=diagnostic_ids, forecast_seconds_per_judgment=5,
+                adjudication_reserve_seconds=10, lambdas=one_design["registeredLambdas"],
+            )
+            sampled = {row["itemID"] for row in sparse["draws"]}
+            if any(row["itemID"] in sampled and row["documentID"] == "en-trans"
+                   for row in sparse["population"]):
+                break
+        else:
+            raise AssertionError("could not construct sparse synthetic fixture")
+        sparse_complete = with_exports(sparse, exports)[ab_key]["languages"]["en"]
+        assert sparse_complete["languagePoint"] == 1.5
+        assert sparse_complete["languagePointSet"] == [1.5, 1.5]
+        assert sparse_complete["languageBounds"][0] <= sparse_complete["languageBounds"][1] <= 1
+        sparse_unknown = evaluate(
+            frame, sparse, exports, reference,
+            synthetic_review_log(sparse, next(row["itemID"] for row in sparse["draws"] if row["language"] == "en")),
+            sparse["registeredLambdas"],
+        )["contrasts"][ab_key]["languages"]["en"]
+        assert sparse_unknown["languagePoint"] is None
+        assert sparse_unknown["languagePointSet"] == [-2.5, 1.5]
+        assert sparse_unknown["assertedIdentityDelta"] == 0
+        unsampled = copy.deepcopy(exports)
+        unsampled["en-only"]["B-requested"] = {"runStatus": "modelFailure"}
+        sparse_missing = with_exports(sparse, unsampled)[ab_key]["languages"]["en"]
+        assert sparse_missing["unknownDrawSlots"] == 0
+        assert sparse_missing["status"] == "inconclusive"
+        assert sparse_missing["unavailableOutputMass"] == 0.5
+        assert sparse_missing["assertedIdentityDelta"] is None
+        assert sparse_missing["unsafeBurdenDeltaBounds"] is None
 
 
 def test_blind_review_and_seals() -> tuple[dict, dict, dict, dict]:
