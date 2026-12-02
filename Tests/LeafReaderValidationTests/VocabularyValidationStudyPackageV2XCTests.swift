@@ -263,6 +263,47 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         }
     }
 
+    func testLexicalLanguageUsesCoreResolvedIdentity() throws {
+        let original = validPackage()
+        let data = try JSONEncoder().encode(original)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        func changedLanguage(_ table: String, _ language: String) throws -> Data {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            var lexical = try XCTUnwrap(rows[0]["lexicalItemID"] as? [String: Any])
+            lexical["language"] = language
+            rows[0]["lexicalItemID"] = lexical
+            changed[table] = rows
+            return try JSONSerialization.data(withJSONObject: changed)
+        }
+
+        for alias in [" EN ", "\u{200b}EN\u{200b}"] {
+            let decoded = try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: changedLanguage("criterionRecords", alias)
+            )
+            XCTAssertEqual(decoded, original)
+            try decoded.validate()
+        }
+        for (raw, expected) in [
+            (" DE-lAtN-de-1901 ", "de-Latn-DE-1901"), ("ZH-cmn-hANS-cn", "zh-cmn-Hans-CN"),
+            ("en-001", "en-001"), ("abcd-1234", "abcd-1234")
+        ] {
+            XCTAssertEqual(VocabularyLanguageID(raw)?.bcp47, expected, raw)
+        }
+        for invalid in [
+            "und", "mul", "zxx", "en_US", "en--US", "en-u-ca-gregory",
+            "x-test", "e", "en-abcdefghi", "\u{001c}EN"
+        ] {
+            XCTAssertThrowsError(try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: changedLanguage("itemPredictions", invalid)
+            ), invalid) { error in
+                guard case DecodingError.dataCorrupted = error else {
+                    return XCTFail("unexpected language decoding error: \(error)")
+                }
+            }
+        }
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(

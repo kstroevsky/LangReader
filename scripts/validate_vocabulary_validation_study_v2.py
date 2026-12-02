@@ -52,9 +52,48 @@ def category(value, choices, name):
     req(isinstance(value, str) and value in choices, f"invalid {name}: unknown category")
 
 
+def canonical_lexical_language(value, name):
+    """Match the resolved VocabularyLanguageID v1 subtag grammar."""
+    string(value, name)
+    # Foundation whitespacesAndNewlines accepts Unicode whitespace, including
+    # the zero-width space. Python's default strip also accepts some control
+    # characters outside that set, so keep the boundary explicit.
+    whitespace = (
+        " \t\n\v\f\r\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+        "\u2006\u2007\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000"
+    )
+    parts = value.strip(whitespace).split("-")
+    valid = f"invalid {name}: unresolved or unsupported language"
+    req(all(part and part.isascii() and part.isalnum() for part in parts), valid)
+    primary = parts[0]
+    req(2 <= len(primary) <= 8 and primary.isalpha(), valid)
+    req(primary.lower() not in {"und", "mul", "zxx"}, valid)
+    canonical = [primary.lower()]
+    index = 1
+
+    if len(primary) <= 3:
+        for _ in range(3):
+            if index >= len(parts) or len(parts[index]) != 3 or not parts[index].isalpha():
+                break
+            canonical.append(parts[index].lower())
+            index += 1
+    if index < len(parts) and len(parts[index]) == 4 and parts[index].isalpha():
+        canonical.append(parts[index].title())
+        index += 1
+    if index < len(parts):
+        region = parts[index]
+        if (len(region) == 2 and region.isalpha()) or (len(region) == 3 and region.isdigit()):
+            canonical.append(region.upper())
+            index += 1
+    for part in parts[index:]:
+        req(5 <= len(part) <= 8 or (len(part) == 4 and part[0].isdigit()), valid)
+        canonical.append(part.lower())
+    return "-".join(canonical)
+
+
 def lexical_item(value, name):
     object_fields(value, name, ("language", "lemma", "partOfSpeech"), ("senseKey",))
-    string(value["language"], f"{name}.language")
+    canonical_lexical_language(value["language"], f"{name}.language")
     string(value["lemma"], f"{name}.lemma")
     category(value["partOfSpeech"], PARTS_OF_SPEECH, f"{name}.partOfSpeech")
     req(value.get("senseKey") is None or isinstance(value["senseKey"], str), f"invalid {name}.senseKey")
@@ -150,7 +189,8 @@ def probability(value, name):
 
 
 def item_key(assessment_id, item):
-    return (assessment_id, item["language"], item["lemma"], item["partOfSpeech"], item.get("senseKey") or "")
+    return (assessment_id, canonical_lexical_language(item["language"], "lexicalItemID.language"),
+            item["lemma"], item["partOfSpeech"], item.get("senseKey") or "")
 
 
 def validate_dataset_v2(payload):
@@ -367,6 +407,18 @@ def self_test_v2(payload):
         (changed("retestManifests", 0, windowVersion=" "), "windowVersion"),
     ]:
         reject(mutation, expected)
+
+    # A resolved language is normalized by Swift before the lexical join.
+    alias = copy.deepcopy(payload)
+    alias["criterionRecords"][0]["lexicalItemID"]["language"] = " EN "
+    validate_dataset_v2(alias)
+    for raw, expected in ((" DE-lAtN-de-1901 ", "de-Latn-DE-1901"),
+                          ("ZH-cmn-hANS-cn", "zh-cmn-Hans-CN"),
+                          ("en-001", "en-001"), ("abcd-1234", "abcd-1234"), ("\u200bEN\u200b", "en")):
+        req(canonical_lexical_language(raw, "language") == expected, "language canonicalization")
+    for raw in ("und", "mul", "zxx", "en_US", "en--US", "en-u-ca-gregory", "x-test", "e", "en-abcdefghi", "\x1cEN"):
+        invalid = dict(payload["itemPredictions"][0]["lexicalItemID"], language=raw)
+        reject(changed("itemPredictions", 0, lexicalItemID=invalid), "unresolved or unsupported language")
 
     # Codable supports absent and null optional values.
     optional = copy.deepcopy(payload)
