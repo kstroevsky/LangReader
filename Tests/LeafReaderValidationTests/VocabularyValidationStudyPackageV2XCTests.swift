@@ -221,6 +221,48 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         try nullSensePackage.validate()
     }
 
+    func testRequiredVersionStringsRejectWhitespace() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for (table, field) in [
+            ("assessments", "modelVersion"), ("assessments", "observationVersion"),
+            ("assessments", "resourceVersion"), ("criterionRecords", "rubricVersion")
+        ] {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            rows[0][field] = "   "
+            changed[table] = rows
+            let package = try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: JSONSerialization.data(withJSONObject: changed)
+            )
+            XCTAssertThrowsError(try package.validate(), "\(table).\(field)") {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .emptyIdentifier)
+            }
+        }
+    }
+
+    func testInventoryOccurrenceMassOverflowIsRejected() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        var fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var documents = try XCTUnwrap(fixture["documents"] as? [[String: Any]])
+        documents[0]["eligibleLexicalItemCount"] = 2
+        documents[0]["eligibleOccurrenceMass"] = Int.max
+        fixture["documents"] = documents
+        var predictions = try XCTUnwrap(fixture["itemPredictions"] as? [[String: Any]])
+        predictions[0]["occurrenceCount"] = Int.max
+        var additional = predictions[0]
+        additional["lexicalItemID"] = ["language": "en", "lemma": "another", "partOfSpeech": "noun"]
+        additional["occurrenceCount"] = 1
+        predictions.append(additional)
+        fixture["itemPredictions"] = predictions
+        let package = try JSONDecoder().decode(
+            ConsentedValidationStudyPackageV2.self, from: JSONSerialization.data(withJSONObject: fixture)
+        )
+        XCTAssertThrowsError(try package.validate()) {
+            XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .inventoryMismatch)
+        }
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(

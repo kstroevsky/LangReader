@@ -225,6 +225,7 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
             nearDuplicateSplits[document.nearDuplicateGroupID] = document.analysisSplit
         }
         for assessment in assessments {
+            try Self.nonempty([assessment.modelVersion, assessment.observationVersion, assessment.resourceVersion])
             guard let participant = participantByID[assessment.participantPseudonym],
                   let document = documentByID[assessment.opaqueStudyDocumentID] else {
                 throw VocabularyValidationStudyPackageV2Error.brokenReference
@@ -253,13 +254,23 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
         for assessment in assessments where !assessment.abandoned {
             guard let document = documentByID[assessment.opaqueStudyDocumentID] else { throw VocabularyValidationStudyPackageV2Error.brokenReference }
             let rows = itemPredictions.filter { $0.assessmentID == assessment.assessmentID && $0.status != .excluded }
-            guard rows.count == document.eligibleLexicalItemCount,
-                  rows.reduce(0, { $0 + $1.occurrenceCount }) == document.eligibleOccurrenceMass else {
+            guard rows.count == document.eligibleLexicalItemCount else {
+                throw VocabularyValidationStudyPackageV2Error.inventoryMismatch
+            }
+            var remainingMass = document.eligibleOccurrenceMass
+            for row in rows {
+                guard row.occurrenceCount <= remainingMass else {
+                    throw VocabularyValidationStudyPackageV2Error.inventoryMismatch
+                }
+                remainingMass -= row.occurrenceCount
+            }
+            guard remainingMass == 0 else {
                 throw VocabularyValidationStudyPackageV2Error.inventoryMismatch
             }
         }
         var criterionKeys = Set<String>()
         for record in criterionRecords {
+            try Self.nonempty([record.rubricVersion])
             guard let assessment = assessmentByID[record.assessmentID],
                   let sampling = samplingByID[record.samplingStageID],
                   sampling.opaqueStudyDocumentID == assessment.opaqueStudyDocumentID,
