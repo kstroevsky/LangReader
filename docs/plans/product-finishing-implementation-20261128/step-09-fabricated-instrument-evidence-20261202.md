@@ -1,0 +1,48 @@
+# Step 9 fabricated instrument verification — 2 December 2026
+
+The relational validator repair for `09-B` is committed at `6e67a7b`. The evidence below covers fabricated instrument mechanics and offline validation. Actual collection-time concealment, independent rater blinding, privacy enforcement and scientific acceptance remain open.
+
+## Relational repair and verification
+
+Swift validation and the offline Python validator now reject cross-Document sampling links, cross-assessment delayed-retest links, criterion/question items absent from the assessment predictions, and duplicate selected deck members. Python additionally checks consent and parent joins, inventory binding, duplicate record identifiers, criterion categories, unadjudicated disagreement and additional forbidden privacy aliases inherited from v1. The pre-repair negative test failed because an invalid package passed. The Python self-test now exercises 18 invalid-package mutations. Swift independently exercises five relationship/membership mutations against the committed fabricated fixture.
+
+The strict focused Swift run (`swift test -Xswiftc -warnings-as-errors --filter VocabularyValidationStudyPackageV2XCTests`) exited 0 with four tests and zero failures. Log SHA-256: `b606d2b7d252caaf9e9555829b539d513390ecb929f6049224b49d04eacb2e7d`. The following ten focused commands also exited successfully as a batch:
+
+```sh
+python3 scripts/validate_pretest_interference_protocol.py --self-test
+python3 scripts/build_pretest_interference_rehearsal.py --check --self-test
+python3 scripts/validate_repeat_response_dependence_protocol.py --self-test
+python3 scripts/build_repeat_response_dependence_rehearsal.py --check --self-test
+python3 scripts/validate_protocol_alignment_amendments.py --self-test
+python3 scripts/build_protocol_alignment_rehearsals.py --check --self-test
+python3 scripts/validate_independent_review_decision_packet.py --self-test
+python3 scripts/build_independent_review_rehearsal.py --check --self-test
+python3 scripts/validate_vocabulary_validation_study.py --self-test
+python3 scripts/run_vocabulary_validation_study_rehearsal.py --self-test
+```
+
+The regenerated package and analysis matched the committed fixture and analysis byte-for-byte. Package SHA-256 `60d4874b6b8fc8d2f64e0b2ce868c3b0c6000f274424df4c9cfbcc7418fcc493`; analysis SHA-256 `1922a525e83e2be8afc685bb34ad58b101c05ab1db968c9aa3a1b6868ab02b25`.
+
+## Independent fabricated schedule inspection
+
+The pretest v1/v2/v3 assignments preserve 32 unique records and lexical IDs across four participant–Document blocks, with 16 balanced strata and one item per arm per stratum. Assignment identities, language, frequency band, POS and arm are identical across versions. Future assignment disclosure and premature feedback flags remain false. The v3 first-stage knowledge category, missingness, exclusion and known-claim fields remain null. The three knowledge responses remain distinct from the separate non-word/name exclusion action.
+
+Repeat-response v1/v2 preserve 24 record identities across four participants/Documents in EN/DE. Optional E1 meaning is sealed before reveal, E1 evidence finalized before the distractor block, then E2 begins and its optional response is sealed before its reveal. The unaided-baseline flag is false and the baseline K acquisition protocol version is null. Unapproved operational parameters remain unset.
+
+Artifact SHA-256 values under `docs/plans/vocabulary-validation-evidence/`:
+
+| Artifact | SHA-256 |
+| --- | --- |
+| pretest-interference-fabricated-assignment-v1.json | `8871de2740a407ca29e60f8a5b68668e5cf0e6429a11b3daacc5668b9dab94bb` |
+| pretest-interference-fabricated-assignment-v2.json | `633c77a5d90c34a31162b0e75ca2ad4da71895eb20866708233fdb530b5f19c8` |
+| pretest-interference-fabricated-assignment-v3.json | `57dfc4110a13b7936a11035de49a442357a399bfa7ebfdcc43af3e79580e8059` |
+| repeat-response-dependence-fabricated-schedule-v1.json | `3c1ce29af18c799378b56e8cab8f98d45113f672c39a59f95422c7708b9c4527` |
+| repeat-response-dependence-fabricated-schedule-v2.json | `8cd2644b50c9e16a026354c1c062ac9e524db13ce3498571cbd7de14c95aff6b` |
+
+## Fabricated relational support and limitations
+
+The package contains 2 participants, 2 Documents, 5 assessments, 16 predictions, 11 criterion records, 12 question traces, 8 deck snapshots, 2 sampling and 2 retest manifests. It preserves one abandoned assessment, two ambiguous criteria and one missing criterion. An independent exact rational calculation from the criterion/prediction joins reproduced the small-Document labeled-census Brier score of 1/24. DIF, human theta interval coverage, large-Document weighted coverage and warm noninferiority remain non-estimable.
+
+The Python validator still does not establish complete Swift schema/canonicalization parity or a strict allowlist for every field. The recorded schedule flags do not demonstrate live concealment, scoring access restrictions, rater blindness or collection timing. The full deterministic check launched during Step 8 had already executed its study/Swift stages before the Step 9 repair, so it cannot establish final-tree full verification of this change. The focused strict result is terminal. No app assembly change was made.
+
+No real participants, live database, production calibration activation, approved scientific method or confirmation reservation was used. The independent approval and collection gates remain outstanding, and readiness classifications are unchanged.
