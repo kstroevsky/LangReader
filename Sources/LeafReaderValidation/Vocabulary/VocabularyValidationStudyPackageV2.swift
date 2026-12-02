@@ -326,9 +326,13 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
                   !manifest.designVersion.trimmedV2.isEmpty,
                   manifest.minimumInclusionProbability > 0,
                   manifest.minimumInclusionProbability <= 1,
+                  manifest.maximumDesignWeight.isFinite,
                   manifest.maximumDesignWeight >= 1,
+                  manifest.weightBasedEffectiveSampleSize.isFinite,
                   manifest.weightBasedEffectiveSampleSize > 0,
+                  manifest.expectedSelectedCardSupport.isFinite,
                   manifest.expectedSelectedCardSupport >= 0,
+                  manifest.expectedFinalTailSupport.isFinite,
                   manifest.expectedFinalTailSupport >= 0 else {
                 throw VocabularyValidationStudyPackageV2Error.invalidSamplingDesign
             }

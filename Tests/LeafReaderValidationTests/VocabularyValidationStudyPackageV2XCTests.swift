@@ -100,6 +100,29 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         try reject("deckSnapshots", 0, "selectedLexicalItemIDs", members + members, .invalidDeck)
     }
 
+    func testSamplingDiagnosticsRejectNonfiniteValues() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "+Infinity", negativeInfinity: "-Infinity", nan: "NaN"
+        )
+        for field in [
+            "maximumDesignWeight", "weightBasedEffectiveSampleSize",
+            "expectedSelectedCardSupport", "expectedFinalTailSupport"
+        ] {
+            var changed = fixture
+            var manifests = try XCTUnwrap(changed["samplingManifests"] as? [[String: Any]])
+            manifests[0][field] = "+Infinity"
+            changed["samplingManifests"] = manifests
+            let changedData = try JSONSerialization.data(withJSONObject: changed)
+            let package = try decoder.decode(ConsentedValidationStudyPackageV2.self, from: changedData)
+            XCTAssertThrowsError(try package.validate(), field) {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .invalidSamplingDesign)
+            }
+        }
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(
