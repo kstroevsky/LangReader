@@ -26,6 +26,18 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def isolated_environment(env: dict[str, str] | None = None) -> dict[str, str]:
+    # These fixtures own their repositories, remotes and configuration. Git
+    # variables inherited from a caller must never redirect fixture mutations.
+    isolated = {
+        key: value for key, value in (os.environ if env is None else env).items()
+        if not key.startswith("GIT_")
+    }
+    isolated["GIT_CONFIG_NOSYSTEM"] = "1"
+    isolated["GIT_CONFIG_GLOBAL"] = os.devnull
+    return isolated
+
+
 def run(
     args: list[str | os.PathLike[str]],
     *,
@@ -36,7 +48,7 @@ def run(
     completed = subprocess.run(
         [os.fspath(arg) for arg in args],
         cwd=cwd,
-        env=env,
+        env=isolated_environment(env),
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -599,9 +611,30 @@ def test_smoke_preserves_framework_symlinks(parent: Path) -> None:
     )
 
 
+def test_inherited_git_environment(parent: Path) -> None:
+    caller = parent / "caller-repository"
+    fixture = parent / "isolated-repository"
+    for repo in (caller, fixture):
+        run(["git", "init", "-b", "main", repo])
+    git(caller, "config", "user.name", "Caller Identity")
+    git(fixture, "config", "user.name", "Fixture Identity")
+    poisoned = dict(os.environ, GIT_DIR=str(caller / ".git"), GIT_WORK_TREE=str(caller),
+                    GIT_INDEX_FILE=str(caller / ".git/index"), GIT_CONFIG_COUNT="1",
+                    GIT_CONFIG_KEY_0="user.name", GIT_CONFIG_VALUE_0="Injected Identity")
+    top_level = run(["git", "rev-parse", "--show-toplevel"], cwd=fixture, env=poisoned)
+    if Path(top_level.stdout.strip()).resolve() != fixture.resolve():
+        raise AssertionError("inherited Git environment redirected the fixture repository")
+    run(["git", "config", "user.name", "Updated Fixture Identity"], cwd=fixture, env=poisoned)
+    if git(caller, "config", "user.name") != "Caller Identity":
+        raise AssertionError("fixture changed the caller repository configuration")
+    if git(fixture, "config", "user.name") != "Updated Fixture Identity":
+        raise AssertionError("fixture configuration did not change in its own repository")
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="leafreader-release-publication-test.") as temporary:
         parent = Path(temporary)
+        test_inherited_git_environment(parent)
         test_receipt_validation(parent)
         test_publish_preflight_and_exact_bytes(parent)
         test_partial_upload_retry(parent)
