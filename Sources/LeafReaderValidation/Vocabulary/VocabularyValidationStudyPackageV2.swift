@@ -364,6 +364,147 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
     }
 }
 
+
+// The research package has a closed field schema. Codable's default decoder
+// otherwise discards unknown data before the package can validate its contents.
+extension ConsentedValidationStudyPackageV2 {
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case schemaVersion
+        case dataRole
+        case realCollectionAuthorized
+        case studyProtocolVersion
+        case rubricVersion
+        case analysisConfigurationVersion
+        case estimatorStatus
+        case participants
+        case documents
+        case assessments
+        case itemPredictions
+        case criterionRecords
+        case questionTraces
+        case deckSnapshots
+        case samplingManifests
+        case retestManifests
+    }
+
+    private static let rowFields: [CodingKeys: Set<String>] = [
+        .participants: [
+            "participantPseudonym", "consentProtocolVersion", "consentRecorded", "languageCode",
+            "l1LanguageCode", "proficiencyBand", "analysisSplit", "cohort"
+        ],
+        .documents: [
+            "opaqueStudyDocumentID", "nearDuplicateGroupID", "languageCode", "genre", "format",
+            "analysisSplit", "inventorySnapshotID", "eligibleLexicalItemCount",
+            "eligibleOccurrenceMass"
+        ],
+        .assessments: [
+            "assessmentID", "participantPseudonym", "opaqueStudyDocumentID", "condition",
+            "algorithmVersion", "modelVersion", "observationVersion", "resourceVersion", "priorUsed",
+            "priorEligible", "questionCount", "stopReason", "abandoned", "lookupFailureCount",
+            "expectedCurrentCoverage", "projectedCoverage", "conservativeCoverage", "sessionOrder"
+        ],
+        .itemPredictions: [
+            "assessmentID", "inventorySnapshotID", "lexicalItemID", "finalKnownProbability",
+            "occurrenceCount", "classification", "status", "evidence"
+        ],
+        .criterionRecords: [
+            "assessmentID", "lexicalItemID", "phase", "collectedBeforeReveal", "status",
+            "firstRaterStatus", "secondRaterStatus", "adjudicatedStatus", "ambiguityReason",
+            "missingnessReason", "rubricVersion", "samplingStageID", "inclusionProbability",
+            "retestLinkageID"
+        ],
+        .questionTraces: [
+            "assessmentID", "questionOrdinal", "lexicalItemID", "evidence", "selectionType",
+            "predictedKnownBeforeAnswer", "revealedAfterResponse", "elapsedMilliseconds"
+        ],
+        .deckSnapshots: [
+            "assessmentID", "snapshotID", "role", "inventorySnapshotID", "selectedLexicalItemIDs",
+            "targetCoverage", "expectedCoverage", "conservativeCoverage"
+        ],
+        .samplingManifests: [
+            "samplingStageID", "opaqueStudyDocumentID", "frameHash", "designVersion", "seed", "census",
+            "minimumInclusionProbability", "maximumDesignWeight", "weightBasedEffectiveSampleSize",
+            "expectedSelectedCardSupport", "expectedFinalTailSupport"
+        ],
+        .retestManifests: [
+            "retestLinkageID", "assessmentID", "elapsedHours", "windowVersion", "missingnessStatus"
+        ],
+    ]
+    private static let lexicalFields: Set<String> = ["language", "lemma", "partOfSpeech", "senseKey"]
+
+    package init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: StudyPackageField.self)
+        try Self.rejectUnknownFields(fields, allowed: Set(CodingKeys.allCases.map(\.rawValue)))
+        for key in CodingKeys.allCases {
+            guard let allowed = Self.rowFields[key] else { continue }
+            var rows = try fields.nestedUnkeyedContainer(forKey: StudyPackageField(key.rawValue))
+            while !rows.isAtEnd {
+                let row = try rows.nestedContainer(keyedBy: StudyPackageField.self)
+                try Self.rejectUnknownFields(row, allowed: allowed)
+                let lexicalKey = StudyPackageField("lexicalItemID")
+                if row.contains(lexicalKey) {
+                    let lexical = try row.nestedContainer(keyedBy: StudyPackageField.self, forKey: lexicalKey)
+                    try Self.rejectUnknownFields(lexical, allowed: Self.lexicalFields)
+                }
+                let selectedKey = StudyPackageField("selectedLexicalItemIDs")
+                if row.contains(selectedKey) {
+                    var selected = try row.nestedUnkeyedContainer(forKey: selectedKey)
+                    while !selected.isAtEnd {
+                        let lexical = try selected.nestedContainer(keyedBy: StudyPackageField.self)
+                        try Self.rejectUnknownFields(lexical, allowed: Self.lexicalFields)
+                    }
+                }
+            }
+        }
+
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        dataRole = try values.decode(String.self, forKey: .dataRole)
+        realCollectionAuthorized = try values.decode(Bool.self, forKey: .realCollectionAuthorized)
+        studyProtocolVersion = try values.decode(String.self, forKey: .studyProtocolVersion)
+        rubricVersion = try values.decode(String.self, forKey: .rubricVersion)
+        analysisConfigurationVersion = try values.decode(String.self, forKey: .analysisConfigurationVersion)
+        estimatorStatus = try values.decode(String.self, forKey: .estimatorStatus)
+        participants = try values.decode([VocabularyStudyParticipantV2].self, forKey: .participants)
+        documents = try values.decode([VocabularyStudyDocumentV2].self, forKey: .documents)
+        assessments = try values.decode([VocabularyStudyAssessmentV2].self, forKey: .assessments)
+        itemPredictions = try values.decode([VocabularyStudyItemPredictionV2].self, forKey: .itemPredictions)
+        criterionRecords = try values.decode([VocabularyStudyCriterionRecordV2].self, forKey: .criterionRecords)
+        questionTraces = try values.decode([VocabularyStudyQuestionTraceV2].self, forKey: .questionTraces)
+        deckSnapshots = try values.decode([VocabularyStudyDeckSnapshotV2].self, forKey: .deckSnapshots)
+        samplingManifests = try values.decode([VocabularyStudySamplingManifestV2].self, forKey: .samplingManifests)
+        retestManifests = try values.decode([VocabularyStudyRetestManifestV2].self, forKey: .retestManifests)
+    }
+
+    private static func rejectUnknownFields(
+        _ container: KeyedDecodingContainer<StudyPackageField>,
+        allowed: Set<String>
+    ) throws {
+        if let key = container.allKeys.first(where: { !allowed.contains($0.stringValue) }) {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: container, debugDescription: "Unknown study package field: \(key.stringValue)"
+            )
+        }
+    }
+}
+
+private struct StudyPackageField: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(_ stringValue: String) {
+        self.stringValue = stringValue
+    }
+
+    init?(stringValue: String) {
+        self.init(stringValue)
+    }
+
+    init?(intValue: Int) {
+        return nil
+    }
+}
+
 private extension String {
     var trimmedV2: String { trimmingCharacters(in: .whitespacesAndNewlines) }
 }

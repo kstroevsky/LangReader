@@ -123,6 +123,104 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         }
     }
 
+    func testPackageDecoderRejectsUnknownFieldsAtEveryObjectBoundary() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoder = JSONDecoder()
+
+        func reject(_ changed: [String: Any], location: String) throws {
+            let changedData = try JSONSerialization.data(withJSONObject: changed)
+            XCTAssertThrowsError(
+                try decoder.decode(ConsentedValidationStudyPackageV2.self, from: changedData), location
+            ) { error in
+                guard case DecodingError.dataCorrupted(let context) = error else {
+                    return XCTFail("unexpected error at \(location): \(error)")
+                }
+                XCTAssertTrue(context.debugDescription.contains("privateAlias"), location)
+            }
+        }
+
+        var top = fixture
+        top["privateAlias"] = "fabricated private value"
+        try reject(top, location: "package")
+        for table in [
+            "participants", "documents", "assessments", "itemPredictions", "criterionRecords",
+            "questionTraces", "deckSnapshots", "samplingManifests", "retestManifests"
+        ] {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            rows[0]["privateAlias"] = NSNull()
+            changed[table] = rows
+            try reject(changed, location: table)
+        }
+        for table in ["itemPredictions", "criterionRecords", "questionTraces"] {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            var item = try XCTUnwrap(rows[0]["lexicalItemID"] as? [String: Any])
+            item["privateAlias"] = "fabricated private value"
+            rows[0]["lexicalItemID"] = item
+            changed[table] = rows
+            try reject(changed, location: table + ".lexicalItemID")
+        }
+        var changed = fixture
+        var decks = try XCTUnwrap(changed["deckSnapshots"] as? [[String: Any]])
+        var members = try XCTUnwrap(decks[0]["selectedLexicalItemIDs"] as? [[String: Any]])
+        members[0]["privateAlias"] = NSNull()
+        decks[0]["selectedLexicalItemIDs"] = members
+        changed["deckSnapshots"] = decks
+        try reject(changed, location: "deckSnapshots.selectedLexicalItemIDs")
+    }
+
+    func testPackageDecoderPreservesOmittedAndExplicitNullOptionalFields() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoder = JSONDecoder()
+        let optionalFields = [
+            "participants": ["l1LanguageCode"],
+            "assessments": ["stopReason"],
+            "itemPredictions": ["evidence"],
+            "criterionRecords": [
+                "firstRaterStatus", "secondRaterStatus", "adjudicatedStatus",
+                "ambiguityReason", "missingnessReason", "retestLinkageID"
+            ]
+        ]
+
+        for (table, fields) in optionalFields {
+            for field in fields {
+                var omitted = fixture
+                var rows = try XCTUnwrap(omitted[table] as? [[String: Any]])
+                rows[0].removeValue(forKey: field)
+                omitted[table] = rows
+                var explicitNull = omitted
+                rows[0][field] = NSNull()
+                explicitNull[table] = rows
+                let omittedPackage = try decoder.decode(
+                    ConsentedValidationStudyPackageV2.self,
+                    from: JSONSerialization.data(withJSONObject: omitted)
+                )
+                let nullPackage = try decoder.decode(
+                    ConsentedValidationStudyPackageV2.self,
+                    from: JSONSerialization.data(withJSONObject: explicitNull)
+                )
+                XCTAssertEqual(omittedPackage, nullPackage, "\(table).\(field)")
+            }
+        }
+
+        var explicitNullSense = fixture
+        var predictions = try XCTUnwrap(explicitNullSense["itemPredictions"] as? [[String: Any]])
+        var lexical = try XCTUnwrap(predictions[0]["lexicalItemID"] as? [String: Any])
+        XCTAssertNil(lexical["senseKey"])
+        lexical["senseKey"] = NSNull()
+        predictions[0]["lexicalItemID"] = lexical
+        explicitNullSense["itemPredictions"] = predictions
+        let nullSensePackage = try decoder.decode(
+            ConsentedValidationStudyPackageV2.self,
+            from: JSONSerialization.data(withJSONObject: explicitNullSense)
+        )
+        XCTAssertEqual(nullSensePackage, validPackage())
+        try nullSensePackage.validate()
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(
