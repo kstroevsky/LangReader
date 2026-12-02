@@ -62,6 +62,44 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         XCTAssertThrowsError(try copy(package, deckSnapshots: badDeck).validate())
     }
 
+    func testFabricatedFixtureRejectsCrossScopeLinksAndDuplicateDeckMembership() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let url = root.appendingPathComponent("scripts/fixtures/vocabulary-validation-study-v2-valid.json")
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        try decoder.decode(ConsentedValidationStudyPackageV2.self, from: data).validate()
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let criteria = try XCTUnwrap(fixture["criterionRecords"] as? [[String: Any]])
+        let delayedIndex = try XCTUnwrap(criteria.firstIndex { $0["phase"] as? String == "delayedRetest" })
+        let decks = try XCTUnwrap(fixture["deckSnapshots"] as? [[String: Any]])
+        let members = try XCTUnwrap(decks[0]["selectedLexicalItemIDs"] as? [[String: Any]])
+        let missingItem = ["language": "en", "lemma": "not-in-inventory", "partOfSpeech": "noun"]
+
+        func reject(
+            _ table: String, _ index: Int, _ field: String, _ value: Any,
+            _ expected: VocabularyValidationStudyPackageV2Error
+        ) throws {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            rows[index][field] = value
+            changed[table] = rows
+            let changedData = try JSONSerialization.data(withJSONObject: changed)
+            let package = try decoder.decode(ConsentedValidationStudyPackageV2.self, from: changedData)
+            XCTAssertThrowsError(try package.validate(), "\(table).\(field)") {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, expected)
+            }
+        }
+
+        try reject("criterionRecords", 0, "samplingStageID", "sample-de", .invalidCriterion)
+        try reject("criterionRecords", 0, "lexicalItemID", missingItem, .invalidCriterion)
+        try reject("criterionRecords", delayedIndex, "retestLinkageID", "retest-de", .invalidRetest)
+        try reject("questionTraces", 0, "lexicalItemID", missingItem, .invalidQuestionTrace)
+        try reject("deckSnapshots", 0, "selectedLexicalItemIDs", members + members, .invalidDeck)
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(

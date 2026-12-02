@@ -203,8 +203,8 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
         let participantByID = Dictionary(uniqueKeysWithValues: participants.map { ($0.participantPseudonym, $0) })
         let documentByID = Dictionary(uniqueKeysWithValues: documents.map { ($0.opaqueStudyDocumentID, $0) })
         let assessmentByID = Dictionary(uniqueKeysWithValues: assessments.map { ($0.assessmentID, $0) })
-        let samplingIDs = Set(samplingManifests.map(\.samplingStageID))
-        let retestIDs = Set(retestManifests.map(\.retestLinkageID))
+        let samplingByID = Dictionary(uniqueKeysWithValues: samplingManifests.map { ($0.samplingStageID, $0) })
+        let retestByID = Dictionary(uniqueKeysWithValues: retestManifests.map { ($0.retestLinkageID, $0) })
         var participantSplits: [String: VocabularyValidationStudySplit] = [:]
         var documentSplits: [String: VocabularyValidationStudySplit] = [:]
         var nearDuplicateSplits: [String: VocabularyValidationStudySplit] = [:]
@@ -260,7 +260,10 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
         }
         var criterionKeys = Set<String>()
         for record in criterionRecords {
-            guard assessmentByID[record.assessmentID] != nil, samplingIDs.contains(record.samplingStageID),
+            guard let assessment = assessmentByID[record.assessmentID],
+                  let sampling = samplingByID[record.samplingStageID],
+                  sampling.opaqueStudyDocumentID == assessment.opaqueStudyDocumentID,
+                  predictionKeys.contains(record.assessmentID + "|" + record.lexicalItemID.canonicalKey),
                   record.inclusionProbability > 0, record.inclusionProbability <= 1 else {
                 throw VocabularyValidationStudyPackageV2Error.invalidCriterion
             }
@@ -278,9 +281,11 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
                record.adjudicatedStatus == nil {
                 throw VocabularyValidationStudyPackageV2Error.invalidCriterion
             }
-            if record.phase == .delayedRetest,
-               record.retestLinkageID.map(retestIDs.contains) != true {
-                throw VocabularyValidationStudyPackageV2Error.invalidRetest
+            if record.phase == .delayedRetest {
+                guard let linkage = record.retestLinkageID,
+                      retestByID[linkage]?.assessmentID == record.assessmentID else {
+                    throw VocabularyValidationStudyPackageV2Error.invalidRetest
+                }
             }
             let key = [record.assessmentID, record.lexicalItemID.canonicalKey, record.phase.rawValue].joined(separator: "|")
             guard criterionKeys.insert(key).inserted else { throw VocabularyValidationStudyPackageV2Error.duplicateIdentifier }
@@ -288,6 +293,7 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
         var questionKeys = Set<String>()
         for trace in questionTraces {
             guard assessmentByID[trace.assessmentID] != nil,
+                  predictionKeys.contains(trace.assessmentID + "|" + trace.lexicalItemID.canonicalKey),
                   trace.questionOrdinal > 0,
                   trace.predictedKnownBeforeAnswer.isFinite,
                   (0...1).contains(trace.predictedKnownBeforeAnswer),
@@ -308,7 +314,9 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
             }
             try Self.probabilities([deck.targetCoverage, deck.expectedCoverage, deck.conservativeCoverage])
             let available = Set(itemPredictions.filter { $0.assessmentID == deck.assessmentID }.map { $0.lexicalItemID.canonicalKey })
-            guard deck.selectedLexicalItemIDs.allSatisfy({ available.contains($0.canonicalKey) }) else {
+            let selected = deck.selectedLexicalItemIDs.map(\.canonicalKey)
+            guard Set(selected).count == selected.count,
+                  selected.allSatisfy({ available.contains($0) }) else {
                 throw VocabularyValidationStudyPackageV2Error.invalidDeck
             }
         }

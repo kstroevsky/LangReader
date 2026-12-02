@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import math
 import copy
 
 TABLES = ("participants", "documents", "assessments", "itemPredictions", "criterionRecords", "questionTraces", "deckSnapshots", "samplingManifests", "retestManifests")
-FORBIDDEN = {"documentTitle", "filePath", "path", "context", "rawDocumentText", "definition", "typedMeaning", "accountID", "exactTimestamp"}
+FORBIDDEN = {"documentID", "documentTitle", "title", "filePath", "path", "context", "rawDocumentText", "documentText", "definition", "typedMeaning", "accountID", "account", "exactTimestamp", "timestamp"}
+CRITERION_STATUSES = {"known", "unknownOrPartial", "ambiguous", "missing"}
+PHASES = {"preReading", "immediatePostLearning", "delayedRetest"}
 
 
 def req(ok, message):
@@ -34,6 +35,10 @@ def probability(value, name):
     req(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and 0 <= value <= 1, f"invalid {name}")
 
 
+def item_key(assessment_id, item):
+    return (assessment_id, item["language"], item["lemma"], item["partOfSpeech"], item.get("senseKey") or "")
+
+
 def validate_dataset_v2(payload):
     walk(payload)
     req(payload.get("schemaVersion") == 2, "unsupported schema")
@@ -43,7 +48,15 @@ def validate_dataset_v2(payload):
     for table in TABLES: req(isinstance(payload.get(table), list), f"missing table {table}")
     participants, documents, assessments = payload["participants"], payload["documents"], payload["assessments"]
     pids = unique(participants, "participantPseudonym"); dids = unique(documents, "opaqueStudyDocumentID"); aids = unique(assessments, "assessmentID")
-    sampling = unique(payload["samplingManifests"], "samplingStageID"); retests = unique(payload["retestManifests"], "retestLinkageID")
+    unique(payload["samplingManifests"], "samplingStageID")
+    unique(payload["retestManifests"], "retestLinkageID")
+    unique(payload["deckSnapshots"], "snapshotID")
+    sampling = {row["samplingStageID"]: row for row in payload["samplingManifests"]}
+    retests = {row["retestLinkageID"]: row for row in payload["retestManifests"]}
+    req(all(row["consentRecorded"] is True for row in participants), "consent missing")
+    req(all(row["opaqueStudyDocumentID"] in dids for row in sampling.values()), "broken sampling document join")
+    req(all(row["assessmentID"] in aids for row in retests.values()), "broken retest assessment join")
+    doc_by_id = {row["opaqueStudyDocumentID"]: row for row in documents}
     psplit = {row["participantPseudonym"]: row["analysisSplit"] for row in participants}
     dsplit = {row["opaqueStudyDocumentID"]: row["analysisSplit"] for row in documents}
     groups = {}
@@ -62,26 +75,55 @@ def validate_dataset_v2(payload):
     for row in payload["itemPredictions"]:
         req(row["assessmentID"] in aids, "broken prediction join"); probability(row["finalKnownProbability"], "prediction")
         req(row["occurrenceCount"] > 0, "occurrence count")
-        key = (row["assessmentID"], json.dumps(row["lexicalItemID"], sort_keys=True)); req(key not in prediction_keys, "duplicate prediction"); prediction_keys.add(key)
-    doc_by_id = {row["opaqueStudyDocumentID"]: row for row in documents}
+        doc = doc_by_id[by_assessment[row["assessmentID"]]["opaqueStudyDocumentID"]]
+        req(row["inventorySnapshotID"] == doc["inventorySnapshotID"], "prediction inventory mismatch")
+        key = item_key(row["assessmentID"], row["lexicalItemID"])
+        req(key not in prediction_keys, "duplicate prediction")
+        prediction_keys.add(key)
     for aid, assessment in by_assessment.items():
         if assessment["abandoned"]: continue
         rows = [row for row in payload["itemPredictions"] if row["assessmentID"] == aid and row["status"] != "excluded"]
         doc = doc_by_id[assessment["opaqueStudyDocumentID"]]
         req(len(rows) == doc["eligibleLexicalItemCount"] and sum(row["occurrenceCount"] for row in rows) == doc["eligibleOccurrenceMass"], "inventory denominator mismatch")
+    criterion_keys = set()
     for row in payload["criterionRecords"]:
-        req(row["assessmentID"] in aids and row["samplingStageID"] in sampling, "broken criterion join"); probability(row["inclusionProbability"], "inclusion")
+        aid = row["assessmentID"]
+        req(aid in aids and row["samplingStageID"] in sampling, "broken criterion join")
+        key = item_key(aid, row["lexicalItemID"])
+        req(key in prediction_keys, "criterion item missing")
+        req(sampling[row["samplingStageID"]]["opaqueStudyDocumentID"] == by_assessment[aid]["opaqueStudyDocumentID"], "criterion sampling document mismatch")
+        req(row["phase"] in PHASES and row["status"] in CRITERION_STATUSES, "invalid criterion category")
+        for field in ("firstRaterStatus", "secondRaterStatus", "adjudicatedStatus"):
+            req(row.get(field) is None or row[field] in CRITERION_STATUSES, "invalid rater category")
+        req(row.get("firstRaterStatus") == row.get("secondRaterStatus") or row["status"] == "ambiguous" or row.get("adjudicatedStatus") is not None, "unadjudicated rater disagreement")
+        criterion_key = (*key, row["phase"])
+        req(criterion_key not in criterion_keys, "duplicate criterion")
+        criterion_keys.add(criterion_key)
+        probability(row["inclusionProbability"], "inclusion")
         req(row["inclusionProbability"] > 0, "zero inclusion")
         if row["status"] == "ambiguous": req(bool(row.get("ambiguityReason")), "ambiguous reason")
         if row["status"] == "missing": req(bool(row.get("missingnessReason")), "missing reason")
         if row["phase"] == "preReading": req(row.get("collectedBeforeReveal") is True, "post-reveal pre-reading criterion")
-        if row["phase"] == "delayedRetest": req(row.get("retestLinkageID") in retests, "retest join")
+        if row["phase"] == "delayedRetest":
+            req(row.get("retestLinkageID") in retests, "retest join")
+            req(retests[row["retestLinkageID"]]["assessmentID"] == aid, "retest assessment mismatch")
+    question_keys = set()
     for row in payload["questionTraces"]:
-        req(row["assessmentID"] in aids and row["questionOrdinal"] > 0 and row["revealedAfterResponse"] is True, "invalid question trace"); probability(row["predictedKnownBeforeAnswer"], "question prediction")
-    available = {(row["assessmentID"], json.dumps(row["lexicalItemID"], sort_keys=True)) for row in payload["itemPredictions"]}
+        aid = row["assessmentID"]
+        req(aid in aids and row["questionOrdinal"] > 0 and row["revealedAfterResponse"] is True, "invalid question trace")
+        probability(row["predictedKnownBeforeAnswer"], "question prediction")
+        req(item_key(aid, row["lexicalItemID"]) in prediction_keys, "question item missing")
+        key = (aid, row["questionOrdinal"])
+        req(key not in question_keys, "duplicate question")
+        question_keys.add(key)
     for row in payload["deckSnapshots"]:
-        req(row["assessmentID"] in aids, "broken deck join")
-        req(all((row["assessmentID"], json.dumps(item, sort_keys=True)) in available for item in row["selectedLexicalItemIDs"]), "deck item missing")
+        aid = row["assessmentID"]
+        req(aid in aids, "broken deck join")
+        doc = doc_by_id[by_assessment[aid]["opaqueStudyDocumentID"]]
+        req(row["inventorySnapshotID"] == doc["inventorySnapshotID"], "deck inventory mismatch")
+        members = [item_key(aid, item) for item in row["selectedLexicalItemIDs"]]
+        req(len(members) == len(set(members)), "duplicate deck item")
+        req(all(key in prediction_keys for key in members), "deck item missing")
     return {"schemaVersion": 2, **{table: len(payload[table]) for table in TABLES}}
 
 
@@ -101,6 +143,30 @@ def self_test_v2(payload):
     missing_retest = copy.deepcopy(payload)
     missing_retest["retestManifests"] = []
     mutations.append(missing_retest)
+    def changed(table, index, **fields):
+        mutation = copy.deepcopy(payload)
+        mutation[table][index].update(fields)
+        return mutation
+
+    missing_item = {"language": "en", "lemma": "not-in-inventory", "partOfSpeech": "noun"}
+    delayed_index = next(i for i, row in enumerate(payload["criterionRecords"]) if row["phase"] == "delayedRetest")
+    mutations.extend([
+        changed("participants", 0, consentRecorded=False),
+        changed("itemPredictions", 0, inventorySnapshotID="wrong-inventory"),
+        changed("criterionRecords", 0, lexicalItemID=missing_item),
+        changed("criterionRecords", 0, samplingStageID=payload["samplingManifests"][1]["samplingStageID"]),
+        changed("criterionRecords", delayed_index, retestLinkageID=payload["retestManifests"][1]["retestLinkageID"]),
+        changed("questionTraces", 0, lexicalItemID=missing_item),
+        changed("deckSnapshots", 0, inventorySnapshotID="wrong-inventory"),
+        changed("criterionRecords", 0, status="invalid"),
+        changed("criterionRecords", 0, secondRaterStatus="unknownOrPartial"),
+        changed("criterionRecords", 0, documentText="fabricated private text"),
+        changed("deckSnapshots", 0, selectedLexicalItemIDs=payload["deckSnapshots"][0]["selectedLexicalItemIDs"] * 2),
+    ])
+    for table in ("criterionRecords", "questionTraces", "deckSnapshots"):
+        duplicate = copy.deepcopy(payload)
+        duplicate[table].append(copy.deepcopy(duplicate[table][0]))
+        mutations.append(duplicate)
     for mutation in mutations:
         try:
             validate_dataset_v2(mutation)
