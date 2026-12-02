@@ -2807,11 +2807,16 @@ def test_first_pass_recovery_uses_durable_acceptance_time() -> None:
 
         assert len(read_jsonl(state / "submissions.jsonl")) == 1
         assert not any(event["action"] == "pause" for event in read_jsonl(state / "timer-events.jsonl"))
-        assert not _settle_first_pass_assignments(state, design, 1060)
+        assert not _settle_first_pass_assignments(state, design, 1100)
         events = read_jsonl(state / "timer-events.jsonl")
         pauses = [event for event in events if event["action"] == "pause"]
         assert len(pauses) == 1 and pauses[0]["epochSeconds"] == 1005
-        assert review_timer_summary(events, design, now=1060)["personSeconds"] == 5
+        assert review_timer_summary(events, design, now=1100)["personSeconds"] == 5
+        journal_after_recovery = (state / "first-pass-assignments.jsonl").read_bytes()
+        timer_after_recovery = (state / "timer-events.jsonl").read_bytes()
+        assert not _settle_first_pass_assignments(state, design, 1200)
+        assert (state / "first-pass-assignments.jsonl").read_bytes() == journal_after_recovery
+        assert (state / "timer-events.jsonl").read_bytes() == timer_after_recovery
 
     with tempfile.TemporaryDirectory() as raw, patch(
         "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
@@ -2840,6 +2845,14 @@ def test_first_pass_recovery_uses_durable_acceptance_time() -> None:
         journal_before = (state / "first-pass-assignments.jsonl").read_bytes()
         timer_before = (state / "timer-events.jsonl").read_bytes()
 
+        missing_acceptance_time = dict(response)
+        missing_acceptance_time.pop("submittedAtUTC")
+        response_path.write_text(json.dumps(missing_acceptance_time) + "\n", encoding="utf-8")
+        expect_error(lambda: _settle_first_pass_assignments(state, design, 1060),
+                     "invalid independent-review acceptance time")
+        assert (state / "first-pass-assignments.jsonl").read_bytes() == journal_before
+        assert (state / "timer-events.jsonl").read_bytes() == timer_before
+
         response_path.write_text(json.dumps({**response, "submittedAtUTC": "1970-01-01T00:20:00+00:00"}) + "\n",
                                  encoding="utf-8")
         expect_error(lambda: _settle_first_pass_assignments(state, design, 1060),
@@ -2853,6 +2866,40 @@ def test_first_pass_recovery_uses_durable_acceptance_time() -> None:
                      "invalid independent-review acceptance time")
         assert (state / "first-pass-assignments.jsonl").read_bytes() == journal_before
         assert (state / "timer-events.jsonl").read_bytes() == timer_before
+
+    with tempfile.TemporaryDirectory() as raw, patch(
+        "serve_representative_book_probability_audit.reviewer_is_qualified", return_value=True
+    ):
+        state = Path(raw)
+        register_reviewer(state, "r1", ["en", "de"], True)
+        record_timer_event(state, design, "r1", "start", epoch_seconds=1000)
+        lease = claim_first_pass_item(frame, design, state, "r1", epoch_seconds=1000)
+        value = {
+            "reviewerID": "r1", "queue": "probability", "pass": "first",
+            "itemID": lease["item"]["itemID"], "action": "approve",
+            "lemma": "word", "pos": "noun",
+        }
+
+        def fail_completion(path: Path, event: dict) -> None:
+            if path.name == "first-pass-assignments.jsonl" and event.get("action") == "complete":
+                raise ValueError("simulated interrupted assignment completion")
+            append_jsonl(path, event)
+
+        with patch("serve_representative_book_probability_audit.append_jsonl", side_effect=fail_completion):
+            expect_error(lambda: submit_first_pass_assignment(
+                frame, design, state, value, lease["assignmentID"], epoch_seconds=1005,
+            ), "interrupted assignment completion")
+
+        events_before = read_jsonl(state / "timer-events.jsonl")
+        pauses_before = [event for event in events_before if event["action"] == "pause"]
+        assert len(pauses_before) == 1 and pauses_before[0]["epochSeconds"] == 1005
+        assert not _settle_first_pass_assignments(state, design, 1100)
+        events_after = read_jsonl(state / "timer-events.jsonl")
+        pauses_after = [event for event in events_after if event["action"] == "pause"]
+        assert pauses_after == pauses_before
+        assert review_timer_summary(events_after, design, now=1100)["personSeconds"] == 5
+        assert any(row["action"] == "complete" and row["assignmentID"] == lease["assignmentID"]
+                   for row in read_jsonl(state / "first-pass-assignments.jsonl"))
 
 
 def test_jsonl_write_completion_and_corrupt_tail_fail_closed() -> None:
