@@ -246,6 +246,7 @@ package struct ConsentedValidationStudyPackageV2: Codable, Equatable, Sendable {
                   prediction.inventorySnapshotID == document.inventorySnapshotID else {
                 throw VocabularyValidationStudyPackageV2Error.brokenReference
             }
+            try Self.nonempty([prediction.lexicalItemID.lemma])
             try Self.probabilities([prediction.finalKnownProbability])
             guard prediction.occurrenceCount > 0 else { throw VocabularyValidationStudyPackageV2Error.invalidCount }
             let key = prediction.assessmentID + "|" + prediction.lexicalItemID.canonicalKey

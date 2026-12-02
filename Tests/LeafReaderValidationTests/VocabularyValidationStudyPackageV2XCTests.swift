@@ -304,6 +304,41 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         }
     }
 
+    func testLexicalIdentityRequiresNonemptyLemmaAndPreservesCanonicalEquivalence() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        func changedIdentity(_ predictionLemma: String, _ referenceLemma: String) throws -> ConsentedValidationStudyPackageV2 {
+            var changed = fixture
+            for table in ["itemPredictions", "criterionRecords", "questionTraces", "deckSnapshots"] {
+                var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+                for index in rows.indices {
+                    if table == "deckSnapshots" {
+                        var identities = try XCTUnwrap(rows[index]["selectedLexicalItemIDs"] as? [[String: Any]])
+                        for itemIndex in identities.indices {
+                            identities[itemIndex]["lemma"] = referenceLemma
+                        }
+                        rows[index]["selectedLexicalItemIDs"] = identities
+                    } else {
+                        var identity = try XCTUnwrap(rows[index]["lexicalItemID"] as? [String: Any])
+                        identity["lemma"] = table == "itemPredictions" ? predictionLemma : referenceLemma
+                        rows[index]["lexicalItemID"] = identity
+                    }
+                }
+                changed[table] = rows
+            }
+            return try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: JSONSerialization.data(withJSONObject: changed)
+            )
+        }
+        for blank in ["", "  ", "\u{200b}"] {
+            let package = try changedIdentity(blank, blank)
+            XCTAssertThrowsError(try package.validate(), "blank lemma: \(blank.debugDescription)") {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .emptyIdentifier)
+            }
+        }
+        try changedIdentity("café", "cafe\u{0301}").validate()
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(

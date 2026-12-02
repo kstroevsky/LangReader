@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import copy
+import unicodedata
 
 TABLES = ("participants", "documents", "assessments", "itemPredictions", "criterionRecords", "questionTraces", "deckSnapshots", "samplingManifests", "retestManifests")
 CRITERION_STATUSES = {"known", "unknownOrPartial", "ambiguous", "missing"}
@@ -15,13 +16,21 @@ SELECTION_TYPES = {"initialCalibration", "adaptiveLoss", "tailValidation", "cali
 PARTS_OF_SPEECH = {"noun", "verb", "adjective", "adverb", "pronoun", "determiner", "preposition", "conjunction", "interjection", "particle", "other", "unknown"}
 
 
+# Foundation CharacterSet.whitespacesAndNewlines differs from Python strip(),
+# including U+200B and excluding U+001C through U+001F.
+FOUNDATION_WHITESPACE = (
+    " \t\n\v\f\r\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000"
+)
+
+
 def req(ok, message):
     if not ok:
         raise ValueError(f"dataset v2: {message}")
 
 
 def string(value, name):
-    req(isinstance(value, str) and bool(value.strip()), f"invalid {name}: expected nonempty string")
+    req(isinstance(value, str) and bool(value.strip(FOUNDATION_WHITESPACE)), f"invalid {name}: expected nonempty string")
 
 
 def integer(value, name, minimum=-(2**63), maximum=2**63 - 1):
@@ -55,14 +64,7 @@ def category(value, choices, name):
 def canonical_lexical_language(value, name):
     """Match the resolved VocabularyLanguageID v1 subtag grammar."""
     string(value, name)
-    # Foundation whitespacesAndNewlines accepts Unicode whitespace, including
-    # the zero-width space. Python's default strip also accepts some control
-    # characters outside that set, so keep the boundary explicit.
-    whitespace = (
-        " \t\n\v\f\r\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
-        "\u2006\u2007\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000"
-    )
-    parts = value.strip(whitespace).split("-")
+    parts = value.strip(FOUNDATION_WHITESPACE).split("-")
     valid = f"invalid {name}: unresolved or unsupported language"
     req(all(part and part.isascii() and part.isalnum() for part in parts), valid)
     primary = parts[0]
@@ -178,7 +180,7 @@ def validate_row(row, name, *, strings="", booleans="", integers="", numbers="",
 
 def unique(rows, key):
     values = [row[key] for row in rows]
-    req(all(isinstance(value, str) and value.strip() for value in values), f"empty {key}")
+    req(all(isinstance(value, str) and value.strip(FOUNDATION_WHITESPACE) for value in values), f"empty {key}")
     req(len(values) == len(set(values)), f"duplicate {key}")
     return set(values)
 
@@ -189,8 +191,11 @@ def probability(value, name):
 
 
 def item_key(assessment_id, item):
+    # Swift String equality and hashing recognize canonical Unicode equivalence.
+    # The decoded lemma/sense otherwise retain their original content.
     return (assessment_id, canonical_lexical_language(item["language"], "lexicalItemID.language"),
-            item["lemma"], item["partOfSpeech"], item.get("senseKey") or "")
+            unicodedata.normalize("NFC", item["lemma"]), item["partOfSpeech"],
+            unicodedata.normalize("NFC", item.get("senseKey") or ""))
 
 
 def validate_dataset_v2(payload):
@@ -419,6 +424,33 @@ def self_test_v2(payload):
     for raw in ("und", "mul", "zxx", "en_US", "en--US", "en-u-ca-gregory", "x-test", "e", "en-abcdefghi", "\x1cEN"):
         invalid = dict(payload["itemPredictions"][0]["lexicalItemID"], language=raw)
         reject(changed("itemPredictions", 0, lexicalItemID=invalid), "unresolved or unsupported language")
+
+    equivalent = copy.deepcopy(payload)
+    original_item = equivalent["itemPredictions"][0]["lexicalItemID"].copy()
+    for table in ("itemPredictions", "criterionRecords", "questionTraces", "deckSnapshots"):
+        for row in equivalent[table]:
+            identities = row["selectedLexicalItemIDs"] if table == "deckSnapshots" else [row["lexicalItemID"]]
+            for identity in identities:
+                if identity == original_item:
+                    if table == "itemPredictions":
+                        identity.update(lemma="café", senseKey="résumé")
+                    else:
+                        identity.update(lemma="cafe\u0301", senseKey="re\u0301sume\u0301")
+    validate_dataset_v2(equivalent)
+    duplicate = copy.deepcopy(equivalent)
+    duplicate_row = copy.deepcopy(duplicate["itemPredictions"][0])
+    duplicate_row["lexicalItemID"].update(language=" EN ", lemma="cafe\u0301", senseKey="re\u0301sume\u0301")
+    duplicate["itemPredictions"].append(duplicate_row)
+    reject(duplicate, "duplicate prediction")
+    for blank in ("", "  ", "\u200b"):
+        invalid = dict(original_item, lemma=blank)
+        reject(changed("itemPredictions", 0, lexicalItemID=invalid), "expected nonempty string")
+        blank_version = copy.deepcopy(payload)
+        blank_version["studyProtocolVersion"] = blank
+        reject(blank_version, "expected nonempty string")
+    control_version = copy.deepcopy(payload)
+    control_version["studyProtocolVersion"] = "\x1c"
+    validate_dataset_v2(control_version)
 
     # Codable supports absent and null optional values.
     optional = copy.deepcopy(payload)
