@@ -450,6 +450,106 @@ final class VocabularyPreparationCoordinatorXCTests: XCTestCase {
         XCTAssertFalse(coordinator.isPreparingNextQuestion)
     }
 
+    func testAcceptedLearningAnswerSurvivesImmediateCloseAndReopen() async throws {
+        for kind in [ReaderDocumentKind.pdf, .epub] {
+            let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: kind)
+            let store = VocabularyPreparationSessionStore(documentID: source.identity.documentID)
+            defer { store.clear() }
+            let coordinator = VocabularyPreparationCoordinator(
+                documentSource: source,
+                library: FakeVocabularyPreparationLibrary(),
+                languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+                readerPriorStore: readerPriorStore,
+                researchEvidenceStore: researchEvidenceStore
+            )
+            coordinator.resetForCurrentDocument()
+            coordinator.startAnalysis()
+            try await waitUntil { coordinator.phase == .inventory }
+            coordinator.beginAssessment()
+            try await waitUntil { coordinator.phase == .assessment }
+            let key = try XCTUnwrap(coordinator.currentCandidate?.canonicalKey)
+            let evidence: VocabularyKnowledgeEvidence = kind == .pdf ? .reportedUnknown : .unsure
+            if kind == .pdf { coordinator.chooseReportedUnknown() } else { coordinator.chooseUnsure() }
+            coordinator.cancel()
+            let saved = store.load()?.answers ?? []
+            XCTAssertEqual(saved.count, 1)
+            XCTAssertEqual(saved.first?.canonicalKey, key)
+            XCTAssertEqual(saved.first?.evidence, evidence)
+            XCTAssertEqual(saved.first?.questionOrdinal, 1)
+            XCTAssertNotNil(saved.first?.selectionType)
+            XCTAssertNotNil(saved.first?.predictedKnownBeforeAnswer)
+
+            coordinator.resetForCurrentDocument()
+            coordinator.startAnalysis()
+            try await waitUntil { coordinator.phase == .inventory }
+            coordinator.beginAssessment()
+            try await waitUntil { coordinator.phase == .assessment }
+            XCTAssertEqual(coordinator.answeredCount, 1)
+            XCTAssertNotEqual(coordinator.currentCandidate?.canonicalKey, key)
+            XCTAssertEqual(store.load()?.answers, saved)
+            coordinator.resetAssessment()
+            XCTAssertEqual(store.load()?.answers, [])
+            coordinator.cancel()
+        }
+    }
+
+    func testKnownVerificationPersistsOnlyAcceptedEvidenceAcrossReopen() async throws {
+        for kind in [ReaderDocumentKind.pdf, .epub] {
+            let source = try FakeVocabularyPreparationSource(text: fixtureText, kind: kind)
+            let store = VocabularyPreparationSessionStore(documentID: source.identity.documentID)
+            defer { store.clear() }
+            let coordinator = VocabularyPreparationCoordinator(
+                documentSource: source,
+                library: FakeVocabularyPreparationLibrary(),
+                languageCatalog: VocabularyLanguageCatalogFactory.live(definitionProviderOverride: FakeVocabularyPreparationDefinitionProvider()),
+                readerPriorStore: readerPriorStore,
+                researchEvidenceStore: researchEvidenceStore
+            )
+            func reopenAssessment() async throws {
+                coordinator.resetForCurrentDocument()
+                coordinator.startAnalysis()
+                try await waitUntil { coordinator.phase == .inventory }
+                coordinator.beginAssessment()
+                try await waitUntil { coordinator.phase == .assessment }
+            }
+            try await reopenAssessment()
+            let key = try XCTUnwrap(coordinator.currentCandidate?.canonicalKey)
+            coordinator.chooseKnown()
+            coordinator.cancel()
+            XCTAssertEqual(store.load()?.answers, [])
+
+            try await reopenAssessment()
+            XCTAssertEqual(coordinator.currentCandidate?.canonicalKey, key)
+            coordinator.typedModeEnabled = true
+            coordinator.typedMeaningDraft = "first meaning"
+            coordinator.chooseKnown()
+            try await waitUntil {
+                if case .available = coordinator.definitionState { return true }
+                return false
+            }
+            XCTAssertEqual(store.load()?.answers, [])
+            coordinator.typedMeaningDraft = "revised meaning"
+            let correct = kind == .pdf
+            coordinator.verifyKnown(correct: correct)
+            coordinator.cancel()
+
+            let saved = try XCTUnwrap(store.load()?.answers)
+            XCTAssertEqual(saved.count, 1)
+            XCTAssertEqual(saved.first?.canonicalKey, key)
+            XCTAssertEqual(saved.first?.evidence, correct ? .typedVerifiedKnown : .verifiedUnknownOrPartial)
+            XCTAssertEqual(saved.first?.typedMeaning, "revised meaning")
+            XCTAssertEqual(saved.first?.questionOrdinal, 1)
+            XCTAssertNotNil(saved.first?.selectionType)
+            XCTAssertNotNil(saved.first?.predictedKnownBeforeAnswer)
+
+            try await reopenAssessment()
+            XCTAssertEqual(coordinator.answeredCount, 1)
+            XCTAssertNotEqual(coordinator.currentCandidate?.canonicalKey, key)
+            XCTAssertEqual(store.load()?.answers, saved)
+            coordinator.cancel()
+        }
+    }
+
     func testAlreadySavedLemmaIsProtectedAndSuccessfulImportOpensReview() async throws {
         let source = try FakeVocabularyPreparationSource(
             text: fixtureText,

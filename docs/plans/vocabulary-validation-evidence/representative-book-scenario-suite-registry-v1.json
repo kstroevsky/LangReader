@@ -394,7 +394,7 @@
         },
         {
           "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
-          "sha256": "5fb6edaba727408eb3b3de28bab4e2f3b4043bc70bcd7467473e013e278c21b9",
+          "sha256": "796780cfcf2fff728792617831db599efc21e8e50e27db500c26b58252293471",
           "checkID": "stale-snapshot-never-publishes-after-reopen",
           "command": [
             "python3",
@@ -408,7 +408,7 @@
         },
         {
           "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
-          "sha256": "5fb6edaba727408eb3b3de28bab4e2f3b4043bc70bcd7467473e013e278c21b9",
+          "sha256": "796780cfcf2fff728792617831db599efc21e8e50e27db500c26b58252293471",
           "checkID": "delayed-definition-rejected-after-language-revision",
           "command": [
             "python3",
@@ -422,7 +422,7 @@
         },
         {
           "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
-          "sha256": "5fb6edaba727408eb3b3de28bab4e2f3b4043bc70bcd7467473e013e278c21b9",
+          "sha256": "796780cfcf2fff728792617831db599efc21e8e50e27db500c26b58252293471",
           "checkID": "delayed-definition-rejected-after-document-reopen",
           "command": [
             "python3",

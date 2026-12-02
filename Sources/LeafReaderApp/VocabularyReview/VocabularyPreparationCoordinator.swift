@@ -394,7 +394,7 @@ final class VocabularyPreparationCoordinator {
                     ProcessInfo.processInfo.systemUptime - initializationStartedAt
                 ) * 1_000
             )
-            await self?.apply(advance: advance, requestID: activeRequestID, persistAnswers: false)
+            await self?.apply(advance: advance, requestID: activeRequestID)
         }
     }
 
@@ -537,14 +537,15 @@ final class VocabularyPreparationCoordinator {
                 : .verifiedUnknownOrPartial,
             typedMeaning: typedMeaning.isEmpty ? nil : typedMeaning
         )
+        guard persistAcceptedAnswer(score.evidence, for: key, typedMeaning: score.typedMeaning) else { return }
         if correct,
            precomputedKnownScore == score,
            let advance = precomputedKnownAdvance {
             clearKnownAdvancePrecomputation()
-            apply(advance: advance, requestID: requestID, persistAnswers: true)
+            apply(advance: advance, requestID: requestID)
             return
         }
-        if correct, knownAdvanceTask != nil {
+        if correct, knownAdvanceTask != nil, precomputedKnownScore == score {
             pendingKnownScore = score
             isPreparingNextQuestion = true
             return
@@ -552,7 +553,7 @@ final class VocabularyPreparationCoordinator {
         clearKnownAdvancePrecomputation()
         advanceAssessment(
             .score(score.evidence, key, typedMeaning: score.typedMeaning),
-            persistAnswers: true
+            persistAnswers: false
         )
     }
 
@@ -989,6 +990,16 @@ final class VocabularyPreparationCoordinator {
         revealWhileUpdating: Bool = false
     ) {
         guard let assessment else { return }
+        if persistAnswers {
+            switch mutation {
+            case let .score(evidence, key, typedMeaning):
+                guard persistAcceptedAnswer(evidence, for: key, typedMeaning: typedMeaning) else { return }
+            case let .exclude(key):
+                guard persistAcceptedAnswer(.excluded, for: key) else { return }
+            case .none, .skipQuestion:
+                break
+            }
+        }
         let heldCandidate = holdCurrent ? currentCandidate : nil
         if revealWhileUpdating, heldCandidate != nil {
             assessmentUpdatePending = true
@@ -1015,8 +1026,7 @@ final class VocabularyPreparationCoordinator {
             )
             await self?.apply(
                 advance: advance,
-                requestID: activeRequestID,
-                persistAnswers: persistAnswers
+                requestID: activeRequestID
             )
         }
     }
@@ -1100,8 +1110,7 @@ final class VocabularyPreparationCoordinator {
 
     private func apply(
         advance: VocabularyAssessmentAdvance,
-        requestID: UUID,
-        persistAnswers: Bool
+        requestID: UUID
     ) {
         guard self.requestID == requestID,
               let identity = activeIdentity,
@@ -1155,7 +1164,6 @@ final class VocabularyPreparationCoordinator {
                 requestID: requestID
             )
         }
-        if persistAnswers { persistAssessment() }
         if advance.holdsAnsweredCandidate, assessmentUpdatePending {
             assessmentUpdatePending = false
             let shouldContinue = continueAfterPendingAssessmentUpdate
@@ -1266,6 +1274,7 @@ final class VocabularyPreparationCoordinator {
             typedMeaning: typedMeaning.isEmpty ? nil : typedMeaning
         )
         let activeRequestID = requestID
+        precomputedKnownScore = score
         knownAdvanceTask = Task.detached(priority: .userInitiated) { [weak self] in
             let advance = Self.advance(
                 assessment,
@@ -1312,7 +1321,7 @@ final class VocabularyPreparationCoordinator {
         if pendingKnownScore == score {
             pendingKnownScore = nil
             isPreparingNextQuestion = false
-            apply(advance: advance, requestID: activeRequestID, persistAnswers: true)
+            apply(advance: advance, requestID: activeRequestID)
         } else {
             precomputedKnownAdvance = advance
             precomputedKnownScore = score
@@ -1459,11 +1468,29 @@ final class VocabularyPreparationCoordinator {
         }
     }
 
-    private func persistAssessment() {
-        guard let assessment else { return }
-        session.mode = mode
-        session.answers = assessment.answers
-        sessionStore?.save(session)
+    private func persistAcceptedAnswer(
+        _ evidence: VocabularyKnowledgeEvidence,
+        for key: String,
+        typedMeaning: String? = nil
+    ) -> Bool {
+        guard phase == .assessment,
+              !cancellationToken.isCancelled,
+              let identity = activeIdentity,
+              documentSource?.acceptsVocabularyPreparationIdentity(identity) == true,
+              currentCandidate?.canonicalKey == key,
+              !session.answers.contains(where: { $0.canonicalKey == key }),
+              let assessment,
+              let answer = assessment.answerForRecording(evidence, for: key, typedMeaning: typedMeaning),
+              let sessionStore else { return false }
+        var updated = session
+        updated.mode = mode
+        updated.answers = assessment.answers + [answer]
+        guard sessionStore.save(updated) else {
+            phase = .error(AppText.localized("无法保存回答。", "The answer could not be saved."))
+            return false
+        }
+        session = updated
+        return true
     }
 
     private func existingVocabularyKeys() -> Set<String> {

@@ -1021,19 +1021,10 @@ package struct AdaptiveVocabularyAssessment: Sendable {
         typedMeaning: String?,
         deferCoverageStoppingWhenSafe: Bool
     ) -> Bool {
-        guard candidateIndexByKey[canonicalKey] != nil, answerByKey[canonicalKey] == nil else { return false }
+        guard let answer = answerForRecording(evidence, for: canonicalKey, typedMeaning: typedMeaning) else {
+            return false
+        }
         cachedBestQuestion = nil
-        let pending = pendingQuestion?.key == canonicalKey ? pendingQuestion : nil
-        let answer = VocabularyAssessmentAnswer(
-            canonicalKey: canonicalKey,
-            evidence: evidence,
-            wasValidation: pending?.validationPrediction != nil,
-            predictedKnown: pending?.validationPrediction,
-            typedMeaning: typedMeaning,
-            questionOrdinal: pending?.questionOrdinal,
-            selectionType: pending?.selectionType,
-            predictedKnownBeforeAnswer: pending?.predictedKnownBeforeAnswer
-        )
         apply(answer)
         pendingQuestion = nil
         if deferCoverageStoppingWhenSafe,
@@ -1044,6 +1035,27 @@ package struct AdaptiveVocabularyAssessment: Sendable {
         }
         refreshStoppingState(afterAnsweredKey: evidence == .excluded ? nil : canonicalKey)
         return false
+    }
+
+    /// Captures the same evidence and question metadata that recording will
+    /// use, without updating the posterior or stopping state.
+    package func answerForRecording(
+        _ evidence: VocabularyKnowledgeEvidence,
+        for canonicalKey: String,
+        typedMeaning: String? = nil
+    ) -> VocabularyAssessmentAnswer? {
+        guard candidateIndexByKey[canonicalKey] != nil, answerByKey[canonicalKey] == nil else { return nil }
+        let pending = pendingQuestion?.key == canonicalKey ? pendingQuestion : nil
+        return VocabularyAssessmentAnswer(
+            canonicalKey: canonicalKey,
+            evidence: evidence,
+            wasValidation: pending?.validationPrediction != nil,
+            predictedKnown: pending?.validationPrediction,
+            typedMeaning: typedMeaning,
+            questionOrdinal: pending?.questionOrdinal,
+            selectionType: pending?.selectionType,
+            predictedKnownBeforeAnswer: pending?.predictedKnownBeforeAnswer
+        )
     }
 
     package var hasDeferredCoverageStoppingUpdate: Bool {
