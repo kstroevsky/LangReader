@@ -8,6 +8,11 @@ struct VocabularyPreparationArchivedSession: Equatable {
 }
 
 struct VocabularyPreparationSessionStore {
+    struct PreparedSave: Sendable {
+        fileprivate let key: String
+        fileprivate let data: Data
+    }
+
     private struct ArchivedPayload: Codable, Equatable {
         let archivedAt: Date
         let reason: String
@@ -41,7 +46,12 @@ struct VocabularyPreparationSessionStore {
 
     @discardableResult
     func save(_ session: VocabularyPreparationSession) -> Bool {
-        guard let activePayload = try? JSONEncoder().encode(session) else { return false }
+        guard let prepared = prepareSave(session) else { return false }
+        return commit(prepared)
+    }
+
+    func prepareSave(_ session: VocabularyPreparationSession) -> PreparedSave? {
+        guard let activePayload = try? JSONEncoder().encode(session) else { return nil }
         let previous = loadEnvelope()
         let envelope = Envelope(
             schemaVersion: Envelope.currentSchemaVersion,
@@ -49,8 +59,14 @@ struct VocabularyPreparationSessionStore {
             legacySourcePayload: previous?.legacySourcePayload,
             archives: previous?.archives ?? []
         )
-        guard let data = try? JSONEncoder().encode(envelope) else { return false }
-        defaults.set(data, forKey: key)
+        guard let data = try? JSONEncoder().encode(envelope) else { return nil }
+        return PreparedSave(key: key, data: data)
+    }
+
+    @discardableResult
+    func commit(_ prepared: PreparedSave) -> Bool {
+        guard prepared.key == key else { return false }
+        defaults.set(prepared.data, forKey: key)
         return true
     }
 

@@ -121,6 +121,29 @@ final class VocabularyPreparationPersistenceXCTests: XCTestCase {
         XCTAssertNil(store.load())
     }
 
+    func testPreparedSessionSaveCommitsOnlyAtExplicitBoundary() throws {
+        let suite = "VocabularyPreparationPreparedSaveXCTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = VocabularyPreparationSessionStore(documentID: "document-a", defaults: defaults)
+        let otherStore = VocabularyPreparationSessionStore(documentID: "document-b", defaults: defaults)
+        var initial = VocabularyPreparationSession()
+        initial.finalSelection = ["initial"]
+        XCTAssertTrue(store.save(initial))
+
+        var replacement = VocabularyPreparationSession()
+        replacement.finalSelection = ["replacement"]
+        let prepared = try XCTUnwrap(store.prepareSave(replacement))
+
+        XCTAssertEqual(store.load()?.finalSelection, ["initial"])
+        XCTAssertFalse(otherStore.commit(prepared))
+        XCTAssertNil(otherStore.load())
+        XCTAssertTrue(store.commit(prepared))
+
+        let reopened = VocabularyPreparationSessionStore(documentID: "document-a", defaults: defaults)
+        XCTAssertEqual(reopened.load()?.finalSelection, ["replacement"])
+    }
+
     func testLegacySessionPayloadIsArchivedBeforeIncompatibleReplacementAndSurvivesReopen() throws {
         let suite = "VocabularyPreparationLegacyArchiveXCTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
