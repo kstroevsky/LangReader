@@ -1468,6 +1468,10 @@ def test_offline_reference_rejects_model_drift_before_reusing_cache() -> None:
             expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
                          "Stanza resources changed")
             resources.write_bytes(b"synthetic resources")
+            resources.unlink()
+            expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
+                         "Stanza resources changed")
+            resources.write_bytes(b"synthetic resources")
             with patch("build_representative_book_reference.importlib.metadata.version", return_value="drift"):
                 expect_error(lambda: run_reference(frame, index, {"en": config}, cache),
                              "installed Stanza version differs")
