@@ -23,6 +23,18 @@ FOUNDATION_WHITESPACE = (
     "\u2006\u2007\u2008\u2009\u200a\u200b\u2028\u2029\u202f\u205f\u3000"
 )
 
+# These fields form relational identities in the Swift package. Normalize
+# only their comparison keys, leaving the original package untouched.
+RELATIONAL_IDENTIFIER_FIELDS = {
+    "participantPseudonym", "opaqueStudyDocumentID", "nearDuplicateGroupID",
+    "inventorySnapshotID", "assessmentID", "samplingStageID", "retestLinkageID",
+    "snapshotID",
+}
+
+
+def identifier_key(value):
+    return unicodedata.normalize("NFC", value)
+
 
 def req(ok, message):
     if not ok:
@@ -193,7 +205,7 @@ def probability(value, name):
 def item_key(assessment_id, item):
     # Swift String equality and hashing recognize canonical Unicode equivalence.
     # The decoded lemma/sense otherwise retain their original content.
-    return (assessment_id, canonical_lexical_language(item["language"], "lexicalItemID.language"),
+    return (identifier_key(assessment_id), canonical_lexical_language(item["language"], "lexicalItemID.language"),
             unicodedata.normalize("NFC", item["lemma"]), item["partOfSpeech"],
             unicodedata.normalize("NFC", item.get("senseKey") or ""))
 
@@ -210,6 +222,16 @@ def validate_dataset_v2(payload):
         array(payload[table], table)
         for index, row in enumerate(payload[table]):
             validate_row(row, f"{table}[{index}]", **ROW_FIELDS[table])
+    # Swift String equality and hashing recognize canonical equivalence for
+    # opaque IDs too. Project the validated tables for relational comparisons.
+    payload = payload.copy()
+    for table in TABLES:
+        rows = [row.copy() for row in payload[table]]
+        for row in rows:
+            for field in RELATIONAL_IDENTIFIER_FIELDS & row.keys():
+                if row[field] is not None:
+                    row[field] = identifier_key(row[field])
+        payload[table] = rows
     participants, documents, assessments = payload["participants"], payload["documents"], payload["assessments"]
     pids = unique(participants, "participantPseudonym"); dids = unique(documents, "opaqueStudyDocumentID"); aids = unique(assessments, "assessmentID")
     unique(payload["samplingManifests"], "samplingStageID")
@@ -451,6 +473,36 @@ def self_test_v2(payload):
     control_version = copy.deepcopy(payload)
     control_version["studyProtocolVersion"] = "\x1c"
     validate_dataset_v2(control_version)
+
+    # Exercise each opaque identifier domain using different equivalent
+    # spellings on owning rows and references, including the optional retest.
+    equivalent_ids = copy.deepcopy(payload)
+    owners = {
+        "participantPseudonym": "participants", "opaqueStudyDocumentID": "documents",
+        "nearDuplicateGroupID": "documents", "inventorySnapshotID": "documents",
+        "assessmentID": "assessments", "samplingStageID": "samplingManifests",
+        "retestLinkageID": "retestManifests", "snapshotID": "deckSnapshots",
+    }
+    for field, owner in owners.items():
+        original = equivalent_ids[owner][0][field]
+        for table in TABLES:
+            for row in equivalent_ids[table]:
+                if row.get(field) == original:
+                    row[field] = field + ("-café" if table == owner else "-cafe\u0301")
+    before_validation = copy.deepcopy(equivalent_ids)
+    validate_dataset_v2(equivalent_ids)
+    req(equivalent_ids == before_validation, "identifier comparisons mutated the package")
+    for field in ("participantPseudonym", "opaqueStudyDocumentID", "assessmentID",
+                  "samplingStageID", "retestLinkageID", "snapshotID"):
+        duplicate = copy.deepcopy(equivalent_ids)
+        owner = owners[field]
+        row = dict(duplicate[owner][0], **{field: field + "-cafe\u0301"})
+        duplicate[owner].append(row)
+        reject(duplicate, f"duplicate {field}")
+    leakage = copy.deepcopy(payload)
+    leakage["documents"][0]["nearDuplicateGroupID"] = "group-café"
+    leakage["documents"][1]["nearDuplicateGroupID"] = "group-cafe\u0301"
+    reject(leakage, "near-duplicate split leakage")
 
     # Codable supports absent and null optional values.
     optional = copy.deepcopy(payload)

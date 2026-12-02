@@ -11,7 +11,7 @@ import math
 import tempfile
 from pathlib import Path
 
-from validate_vocabulary_validation_study_v2 import item_key, validate_dataset_v2
+from validate_vocabulary_validation_study_v2 import identifier_key, item_key, validate_dataset_v2
 
 
 def lexical(language: str, lemma: str, pos: str) -> dict:
@@ -73,13 +73,13 @@ def analyze(package: dict) -> dict:
         item_key(assessment_id, row["lexicalItemID"]): row["finalKnownProbability"]
         for row in package["itemPredictions"] if row["assessmentID"] == assessment_id
     }
-    census_stages = {row["samplingStageID"] for row in package["samplingManifests"] if row["census"]}
+    census_stages = {identifier_key(row["samplingStageID"]) for row in package["samplingManifests"] if row["census"]}
     labels = {"known": 1.0, "unknownOrPartial": 0.0}
     squared_errors = []
     for row in package["criterionRecords"]:
         if row["assessmentID"] != assessment_id or row["phase"] != "preReading":
             continue
-        if row["samplingStageID"] not in census_stages or row["inclusionProbability"] != 1.0:
+        if identifier_key(row["samplingStageID"]) not in census_stages or row["inclusionProbability"] != 1.0:
             raise ValueError("small-document rehearsal requires census criteria")
         if row["status"] in labels:
             key = item_key(assessment_id, row["lexicalItemID"])
@@ -111,6 +111,15 @@ def self_test() -> None:
                     identity["lemma"] = "bank"
     validate_dataset_v2(same_lemma)
     assert analyze(same_lemma) == analysis
+
+    equivalent_stage = copy.deepcopy(package)
+    original_stage = equivalent_stage["samplingManifests"][0]["samplingStageID"]
+    equivalent_stage["samplingManifests"][0]["samplingStageID"] = "stage-café"
+    for row in equivalent_stage["criterionRecords"]:
+        if row["samplingStageID"] == original_stage:
+            row["samplingStageID"] = "stage-cafe\u0301"
+    validate_dataset_v2(equivalent_stage)
+    assert analyze(equivalent_stage) == analysis
 
     changed_label = copy.deepcopy(package)
     for row in changed_label["criterionRecords"]:
