@@ -381,7 +381,8 @@ func validateVocabularyPreparationCompletion(
     }
 
     var attemptsByID: [String: AttemptState] = [:]
-    var attemptIDBySlotAndIndex: [String: String] = [:]
+    var nextAttemptIndexBySlot: [Int: Int] = [:]
+    var requestIDs: Set<String> = []
     let decoder = JSONDecoder()
     for (offset, line) in lines.enumerated() {
         let record: VocabularyPreparationCompletionRecord
@@ -417,8 +418,6 @@ func validateVocabularyPreparationCompletion(
             attemptID: record.attemptID.lowercased(),
             requestID: record.requestID.lowercased()
         )
-        let slotAttemptKey = "\(record.fixtureSlot):\(record.attemptIndex)"
-
         switch record.state {
         case .started:
             guard record.outcome == nil else {
@@ -430,11 +429,13 @@ func validateVocabularyPreparationCompletion(
                 }
                 continue
             }
-            if let existingAttemptID = attemptIDBySlotAndIndex[slotAttemptKey],
-               existingAttemptID != identity.attemptID {
-                throw ValidationError.invalid("vocabulary preparation retry reused a fixture attempt_index")
+            guard identity.attemptIndex == nextAttemptIndexBySlot[identity.fixtureSlot, default: 0] else {
+                throw ValidationError.invalid("vocabulary preparation fixture \(identity.fixtureSlot) has non-sequential retry starts")
             }
-            attemptIDBySlotAndIndex[slotAttemptKey] = identity.attemptID
+            guard requestIDs.insert(identity.requestID).inserted else {
+                throw ValidationError.invalid("vocabulary preparation request_id was reused by a different attempt")
+            }
+            nextAttemptIndexBySlot[identity.fixtureSlot] = identity.attemptIndex + 1
             attemptsByID[identity.attemptID] = AttemptState(identity: identity, terminalOutcome: nil)
         case .terminal:
             guard let outcome = record.outcome else {
@@ -466,10 +467,6 @@ func validateVocabularyPreparationCompletion(
         let attempts = attemptsByID.values
             .filter { $0.identity.fixtureSlot == slot }
             .sorted { $0.identity.attemptIndex < $1.identity.attemptIndex }
-        let indices = attempts.map(\.identity.attemptIndex)
-        guard indices == Array(0..<attempts.count) else {
-            throw ValidationError.invalid("vocabulary preparation fixture \(slot) has non-contiguous retry indices")
-        }
         guard let latest = attempts.last,
               latest.terminalOutcome == .success else {
             throw ValidationError.invalid("vocabulary preparation fixture \(slot) lacks terminal success for its latest attempt")

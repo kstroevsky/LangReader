@@ -292,6 +292,10 @@ for slot in range(1, 6):
     retry_success.extend(completion_attempt(slot, 0, slot + 1))
 write_case("retry-success", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=retry_success)
 
+delayed_retry_terminal = [retry_success[0], retry_success[2], retry_success[3], retry_success[1], *retry_success[4:]]
+delayed_retry_terminal.append(copy.deepcopy(delayed_retry_terminal[1]))
+write_case("delayed-retry-terminal", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=delayed_retry_terminal)
+
 old_request_success = [
     completion_attempt(0, 0, 1)[0],
     completion_attempt(0, 1, 101)[0],
@@ -304,6 +308,19 @@ write_case("old-request-success", copy.deepcopy(base_candidate), copy.deepcopy(b
 request_mismatch = valid_completion_records()
 request_mismatch[1]["request_id"] = uuid_text(9999)
 write_case("request-mismatch", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=request_mismatch)
+
+reused_request = valid_completion_records()
+reused_request[2]["request_id"] = reused_request[0]["request_id"]
+reused_request[3]["request_id"] = reused_request[0]["request_id"]
+write_case("reused-request", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=reused_request)
+
+reused_retry_request = copy.deepcopy(retry_success)
+reused_retry_request[2]["request_id"] = reused_retry_request[0]["request_id"]
+reused_retry_request[3]["request_id"] = reused_retry_request[0]["request_id"]
+write_case("reused-retry-request", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=reused_retry_request)
+
+out_of_order_retry = retry_success[2:4] + retry_success[:2] + retry_success[4:]
+write_case("out-of-order-retry", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=out_of_order_retry)
 
 terminal_without_start = valid_completion_records()[1:]
 write_case("terminal-without-start", copy.deepcopy(base_candidate), copy.deepcopy(base_control), completion_records=terminal_without_start)
@@ -337,6 +354,11 @@ comparison_args=(
   --control "$temp_dir/retry-success.control.json" \
   --comparison-receipt "$temp_dir/retry-success.receipt.json" \
   --completion "$temp_dir/retry-success.completion.jsonl"
+"$validator" vocabulary-preparation \
+  "$temp_dir/delayed-retry-terminal.candidate.json" \
+  --control "$temp_dir/delayed-retry-terminal.control.json" \
+  --comparison-receipt "$temp_dir/delayed-retry-terminal.receipt.json" \
+  --completion "$temp_dir/delayed-retry-terminal.completion.jsonl"
 expect_rejected missing-receipt vocabulary-preparation \
   "$temp_dir/valid.candidate.json" \
   --control "$temp_dir/valid.control.json" \
@@ -373,6 +395,9 @@ for case_name in \
   conflicting-terminal \
   old-request-success \
   request-mismatch \
+  reused-request \
+  reused-retry-request \
+  out-of-order-retry \
   terminal-without-start \
   completion-substitution; do
   expect_rejected "$case_name" vocabulary-preparation \
