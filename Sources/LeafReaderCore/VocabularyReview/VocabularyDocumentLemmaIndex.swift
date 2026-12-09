@@ -552,7 +552,14 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
     /// production projection while the ADR is in shadow rollout and activation
     /// is gated by validation.
     package func lexicalSummaries(
-        reconciler: VocabularyLexicalReconciler = VocabularyLexicalReconciler()
+        reconciler: VocabularyLexicalReconciler = VocabularyLexicalReconciler(),
+        onPreparedOccurrences: (([VocabularyOccurrenceAnalysis]) -> Void)? = nil,
+        onSummaryMember: ((
+            VocabularyOccurrenceAnalysisID,
+            String,
+            VocabularyLexicalResolutionState,
+            VocabularyAssessmentIdentityPolicy
+        ) -> Void)? = nil
     ) -> [VocabularyDocumentLemmaSummary] {
         struct OccurrenceRecord {
             let analysis: VocabularyOccurrenceAnalysis
@@ -579,17 +586,20 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
         // contains a trustworthy resolved lemma, an exact case-sensitive base
         // spelling may join that anchor. This preserves established base-form
         // coverage without merging capitalized German homographs.
-        let resolvedAnchors = Set(records.compactMap { record -> VocabularyLexicalAnchorID? in
-            record.analysis.anchor.resolvedLemma == nil ? nil : record.analysis.anchor
-        })
+        var resolvedAnchorsByExactLemma: [String: Set<VocabularyLexicalAnchorID>] = [:]
+        for record in records {
+            guard let lemma = record.analysis.anchor.resolvedLemma else { continue }
+            let exactLemma = VocabularyTextPolicy.normalizedVocabularyText(lemma)
+                .precomposedStringWithCanonicalMapping
+            resolvedAnchorsByExactLemma[exactLemma, default: []].insert(record.analysis.anchor)
+        }
         records = records.map { record in
             guard case let .exactSurface(surface) = record.analysis.anchor.basis else {
                 return record
             }
-            let compatible = resolvedAnchors.filter { anchor in
-                guard let lemma = anchor.resolvedLemma else { return false }
-                return VocabularyTextPolicy.surfaceMatchesLemmaExactly(surface, lemma)
-            }
+            let exactSurface = VocabularyTextPolicy.normalizedVocabularyText(surface)
+                .precomposedStringWithCanonicalMapping
+            let compatible = resolvedAnchorsByExactLemma[exactSurface] ?? []
             guard compatible.count == 1, let anchor = compatible.first else { return record }
             return OccurrenceRecord(
                 analysis: VocabularyOccurrenceAnalysis(
@@ -604,6 +614,8 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
                 isConfidentName: record.isConfidentName
             )
         }
+
+        onPreparedOccurrences?(records.map(\.analysis))
 
         let recordsByID = Dictionary(uniqueKeysWithValues: records.map {
             ($0.analysis.occurrenceID, $0)
@@ -688,6 +700,16 @@ package final class VocabularyDocumentLemmaIndex: @unchecked Sendable {
                 representativeRange: first.analysis.sourceRange,
                 isConfidentName: selected.allSatisfy(\.isConfidentName)
             ))
+            if let onSummaryMember {
+                for record in selected {
+                    onSummaryMember(
+                        record.analysis.occurrenceID,
+                        canonicalKey,
+                        resolutionState,
+                        assessmentPolicy
+                    )
+                }
+            }
         }
 
         func appendDirectEvidenceSummaries(

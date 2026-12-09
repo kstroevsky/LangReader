@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "status": "development-not-frozen",
+  "protocolVersion": "representative-book-validation-v1",
+  "panelModeInventory": {
+    "ordinaryOccurrence": [
+      "A-requested",
+      "B-requested",
+      "C-requested",
+      "C-automatic"
+    ],
+    "representative": [
+      "A-requested",
+      "B-requested",
+      "C-requested",
+      "C-automatic"
+    ]
+  },
+  "dependencyGrouping": {
+    "manifestField": "dependencyGroupID",
+    "metadataReviewCompleted": false
+  },
+  "runtime": {
+    "macOSVersion": null,
+    "buildNumber": null,
+    "machineArchitecture": null,
+    "xcodeVersion": null,
+    "swiftVersion": null,
+    "locale": null,
+    "buildConfiguration": null,
+    "networkPolicy": null
+  },
+  "resources": {
+    "resourceSnapshots": [],
+    "extractionImplementations": []
+  },
+  "scenarioSuiteRegistry": {
+    "path": "docs/plans/vocabulary-validation-evidence/representative-book-scenario-suite-registry-v1.json",
+    "sha256": "87d8e5f6f3f1250ca369b1ffdbc903dd8db9e90f446b5777b11c8594b7748832"
+  },
+  "performance": {
+    "repetitions": null,
+    "runOrder": [],
+    "coldWarmPolicy": null,
+    "budgets": {}
+  },
+  "releaseDecision": {
+    "owner": null,
+    "independentReviewer": null,
+    "decisionRecordLocation": null
+  },
+  "privateEvidenceArchive": {
+    "location": null,
+    "retentionPolicy": null,
+    "accessVerified": false
+  },
+  "reservationBoundaries": [
+    {
+      "reservationID": "development-confirmation-reservation-v17",
+      "consumedByRepresentativeBookExperiment": false
+    },
+    {
+      "reservationID": "development-confirmation-reservation-v18",
+      "consumedByRepresentativeBookExperiment": false
+    }
+  ]
+}

@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/recheck/base-protocol.md",
+    "sha256": "720a68dc05578480e9a47ebab8ea79d446e33b54923abe9ea28456c5892e0ff9"
+  },
+  "candidate": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/vocabulary-validation-evidence/representative-book-experiment-plan-v1.md",
+    "sha256": "bf5e07c7f534f053a953b4e2588890d43697afd5d3b372b91d0e41728f666931"
+  },
+  "delta": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/recheck/protocol/delta.json",
+    "feedback_ids": [
+      "RECHECK-protocol-01",
+      "RECHECK-protocol-02",
+      "RECHECK-protocol-03",
+      "RECHECK-protocol-04",
+      "RECHECK-protocol-05"
+    ]
+  },
+  "changed_sections": [
+    "Representative-Book Validation Experiment v1",
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+    "Representative-Book Validation Experiment v1 / Human annotation protocol",
+    "Representative-Book Validation Experiment v1 / Next scientific steps",
+    "Representative-Book Validation Experiment v1 / Relationship to existing reservations"
+  ],
+  "added_sections": [],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Representative-Book Validation Experiment v1",
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+    "Representative-Book Validation Experiment v1 / Human annotation protocol",
+    "Representative-Book Validation Experiment v1 / Next scientific steps",
+    "Representative-Book Validation Experiment v1 / Relationship to existing reservations"
+  ],
+  "contract_signal_deltas": {
+    "Representative-Book Validation Experiment v1": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "4171"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Human annotation protocol": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Next scientific steps": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Relationship to existing reservations": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 11,
+    "deferred": 0,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/recheck/protocol/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

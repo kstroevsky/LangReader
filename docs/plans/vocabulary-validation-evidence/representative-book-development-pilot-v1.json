@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 1,
+  "status": "candidate-generation-only",
+  "protocolVersion": "representative-book-validation-v1",
+  "checkpoints": {
+    "A": "d74a198551f437814b6f305342c235523ecf8df3",
+    "B": "ac321721cdd52d966cc859040106feb544a67735",
+    "C": "970b049d7aa3a0770c6b9dfa84e6b40e6e327da9"
+  },
+  "containsExtractedProse": false,
+  "annotationCompleted": false,
+  "checkpointPredictionsRun": false,
+  "holdoutPredictionsRun": false,
+  "pilotPurpose": "Exercise prediction-independent ordinary-window generation and estimate annotation volume across English, German, PDF, and EPUB before freezing any budget.",
+  "measurementContract": {
+    "builder": "scripts/build_representative_book_development_pilot_evidence.py",
+    "timingLogSchemaVersion": 1,
+    "timingLogTemplate": "docs/plans/vocabulary-validation-evidence/representative-book-development-pilot-timing-template-v1.json",
+    "requiredMeasurementPanels": ["ordinaryOccurrence", "representative"],
+    "eventYieldPanel": "representative",
+    "analysisIdentity": {
+      "reportSchemaVersion": 3,
+      "analysisCode": {
+        "path": "scripts/analyze_representative_book_checkpoints.py",
+        "sha256": "e72ad70ca2eba353802ebc7b2286ab15717041359d3b676a197c7b61f7732ab9"
+      },
+      "analysisRules": {
+        "path": "docs/plans/vocabulary-validation-evidence/representative-book-analysis-rules-v1.json",
+        "sha256": "88d1c74f4c30859faa2e7f1900825fc3c4613faecc41f7c02fc3bd0e909768a7"
+      },
+      "checkpointExportHarnessSHA256": {
+        "A": "561bb13522d2f8aba8ba7bdbd0652c185acef38f22a8ad189e94d7121c5de2f7",
+        "B": "db835af3a35b776f130d38316ee5d911b443e9ba11b40504336dd20fa63872ac",
+        "C": "db835af3a35b776f130d38316ee5d911b443e9ba11b40504336dd20fa63872ac"
+      }
+    },
+    "analysisIdentityAmendment": {
+      "date": "2026-11-14",
+      "sourceCommit": "0aa7360138cf9c270fb681a38e15ffd1894858b3",
+      "reason": "The checkpoint-export parity repair changed exporter source and harness dependencies. Future pilot measurements use the repaired identity. Historical machine-only outputs retain their original harness hashes and require reexecution to be compared under the repaired harness.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "bd5c8536256c75c589f7a125b70258c54e51e42849d068413dfff4ddc3f120dd",
+        "B": "1c48d82f589d78befaf4366ff3d6e64be24a1de1d6003486439dfa519aa96242",
+        "C": "1c48d82f589d78befaf4366ff3d6e64be24a1de1d6003486439dfa519aa96242"
+      }
+    },
+    "occurrenceFidelityAmendment": {
+      "date": "2026-11-14",
+      "reason": "The historical B/C exporter now compares final production summary members and direct-evidence identities occurrence by occurrence. The synthetic regression fixtures exercise actual production split grouping and negative assignment swaps. Future pilot measurements must bind this updated harness; historical outputs keep their own earlier identities.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "d7ca338de17412cac6c974073a0bac7edad9d612f6804f0b79439b08891e6579",
+        "B": "38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f",
+        "C": "38ae2d50a5f41e56e5f96255dae03f2c0c2c3c1ecc03f7d79adeaa588f945a2f"
+      }
+    },
+    "producerBindingAmendment": {
+      "date": "2026-11-18",
+      "reason": "Development producer binding and explicit empty-source dispositions changed the checkpoint-export harness. Future pilot measurement must use this identity. Historical outputs retain their actual harness identities and require reexecution for comparison under the amended harness. This prospective amendment does not authorize pilot execution.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "13a9772f8aebe5b21ae69cec4d558504b11e7174b2ffdcd199e1fffb46f5dfb3",
+        "B": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d",
+        "C": "8b201c647d4425654d2617a636ae0fea3b5e6ab26b944cbb1d8c15ab37c8f61d"
+      }
+    },
+    "regenerationSelectionAmendment": {
+      "date": "2026-11-18",
+      "reason": "Regeneration selection enforcement and captured-byte checkpoint validation changed the prospective exporter identity. Historical outputs retain their original harness identities. This amendment authorizes no execution.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "537ef313cdc91b254bd49264a0c7337d9d251caf3c9cb08be03a60d0bed4c7a4",
+        "B": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713",
+        "C": "197ff4759c59cd55ec3fec5276d40b7940d5370467ad658b52a259406abe3713"
+      }
+    },
+    "fidelityReviewHarnessAmendment": {
+      "date": "2026-11-23",
+      "sourceCommit": "6ca510611385a51e3d45dd4900b24f517b5b428b",
+      "reason": "Exact fidelity-review resource evidence changed the prospective checkpoint-export harness identity. Future pilot measurement must use the current identity. Historical outputs retain their actual harness identities. This prospective amendment does not authorize pilot execution.",
+      "supersededCheckpointExportHarnessSHA256": {
+        "A": "a7f2b858c90deafacf21b49867cf4c9d8e633d4e192d00b553fced0c1483102a",
+        "B": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d",
+        "C": "0fa6c67c9cb227e14d7e82e3fbfed4d440857dd9ca17294b8fb5d4f81a2e505d"
+      }
+    },
+    "requiredMeasurements": [
+      "active annotation seconds per reviewed occurrence",
+      "reviewed and rejected occurrence counts",
+      "rejection rate among reviewed occurrences",
+      "actual and evaluable reconciler split-event yield",
+      "between-document variance of annotation time and split-event yield"
+    ],
+    "completionRule": "All four EN/DE PDF/EPUB pilot documents must have fully reviewed ordinary-occurrence and representative annotations, one prose-free timing session per document/panel, and one-document representative-panel development analyses for event-yield variance. Analysis reports must share the pinned analyzer/rules/checkpoint-harness identity and one runtime identity. Missing human annotation or analysis remains incomplete rather than being imputed.",
+    "decisionBoundary": "Pilot measurements may justify later sample budgets and support minima. They do not freeze confirmatory thresholds or authorize holdout execution."
+  },
+  "supersededUnboundedPilot": {
+    "policyVersion": "representative-book-ordinary-occurrence-v1",
+    "disposition": "rejected-before-annotation",
+    "reason": "The source-unit population was not bounded: four selected EPUB units yielded 4050 English and 4503 German scoring occurrences. One selected English PDF had no PDFKit-readable text and remains an extraction outcome rather than being silently replaced.",
+    "observedScoringOccurrenceCounts": {
+      "de-epub": 4503,
+      "de-pdf": 768,
+      "en-epub": 4050,
+      "en-pdf": null
+    }
+  },
+  "boundedPilot": {
+    "policyVersion": "representative-book-ordinary-occurrence-v2",
+    "parameters": {
+      "ordinaryWindowMaximumUTF16Length": 800,
+      "sampledSourceUnitsPerDocument": 4,
+      "reconciliationMaximumAnchors": 12,
+      "maximumOccurrencesPerReconciliationAnchor": 6
+    },
+    "budgetStatus": "development-observation-not-frozen",
+    "documents": [
+      {
+        "alias": "pilot-v2-en-pdf",
+        "documentID": "8204b437568091ae",
+        "documentFormat": "pdf",
+        "language": "en",
+        "sourceSHA256": "03887b2ef47a051c5335228129e87eb92cdea7640bbbe892d6b5f419acd377ec",
+        "sampledTextSHA256": "f5db7e2b6c551e563d78e40d7068b8ce279ce8ea4283437252ce7ef2f9cc88d7",
+        "sampledUnitNumbers": [28, 37, 109, 120],
+        "ordinaryOccurrenceCount": 621,
+        "reconciliationOccurrenceCount": 50,
+        "challengeOccurrenceCount": 60,
+        "sampledWindows": [
+          {"sourceUnitNumber": 28, "sourceUnitUTF16Length": 2659, "utf16Location": 718, "utf16Length": 791},
+          {"sourceUnitNumber": 37, "sourceUnitUTF16Length": 3740, "utf16Location": 930, "utf16Length": 795},
+          {"sourceUnitNumber": 109, "sourceUnitUTF16Length": 2347, "utf16Location": 883, "utf16Length": 793},
+          {"sourceUnitNumber": 120, "sourceUnitUTF16Length": 1599, "utf16Location": 296, "utf16Length": 792}
+        ]
+      },
+      {
+        "alias": "pilot-v2-en-epub",
+        "documentID": "9836952acaddea20",
+        "documentFormat": "epub",
+        "language": "en",
+        "sourceSHA256": "17f31e13af2e7d4112ed4499838f0b4480913bce0474a8c10203d44a4aaf38f4",
+        "sampledTextSHA256": "f5b1a8924b38d73861fc7ce83c2ec9f38922825df74eedeefc8a268f2e1e243c",
+        "sampledUnitNumbers": [6, 9, 33, 40],
+        "ordinaryOccurrenceCount": 564,
+        "reconciliationOccurrenceCount": 50,
+        "challengeOccurrenceCount": 59,
+        "sampledWindows": [
+          {"sourceUnitNumber": 6, "sourceUnitUTF16Length": 8000, "utf16Location": 4001, "utf16Length": 789},
+          {"sourceUnitNumber": 9, "sourceUnitUTF16Length": 8000, "utf16Location": 3401, "utf16Length": 794},
+          {"sourceUnitNumber": 33, "sourceUnitUTF16Length": 6036, "utf16Location": 2825, "utf16Length": 791},
+          {"sourceUnitNumber": 40, "sourceUnitUTF16Length": 8000, "utf16Location": 1349, "utf16Length": 789}
+        ]
+      },
+      {
+        "alias": "pilot-v2-de-pdf",
+        "documentID": "e1cb18f0db4d78f4",
+        "documentFormat": "pdf",
+        "language": "de",
+        "sourceSHA256": "030a28bc2e3ff8cbb3f242def0db11ecfb4328e0104c36f96aa8522809421d50",
+        "sampledTextSHA256": "acb2199fb459c475dc9f04de788b9753bb43581401357b55ae4f55bbbc80134f",
+        "sampledUnitNumbers": [87, 131, 151, 225],
+        "ordinaryOccurrenceCount": 483,
+        "reconciliationOccurrenceCount": 35,
+        "challengeOccurrenceCount": 44,
+        "sampledWindows": [
+          {"sourceUnitNumber": 87, "sourceUnitUTF16Length": 1292, "utf16Location": 106, "utf16Length": 790},
+          {"sourceUnitNumber": 131, "sourceUnitUTF16Length": 1265, "utf16Location": 99, "utf16Length": 790},
+          {"sourceUnitNumber": 151, "sourceUnitUTF16Length": 1507, "utf16Location": 182, "utf16Length": 798},
+          {"sourceUnitNumber": 225, "sourceUnitUTF16Length": 1659, "utf16Location": 345, "utf16Length": 794}
+        ]
+      },
+      {
+        "alias": "pilot-v2-de-epub",
+        "documentID": "c2866686aa29c16b",
+        "documentFormat": "epub",
+        "language": "de",
+        "sourceSHA256": "79beef36313e1dd8b8a098e3ecc072cb34e9bf0733d1740a6b046027c7f7ad0f",
+        "sampledTextSHA256": "2d114aee00b062240cc028f17b2d5943efcd21ea96e627c788b3f2548abd4b1b",
+        "sampledUnitNumbers": [4, 14, 45, 54],
+        "ordinaryOccurrenceCount": 530,
+        "reconciliationOccurrenceCount": 52,
+        "challengeOccurrenceCount": 60,
+        "sampledWindows": [
+          {"sourceUnitNumber": 4, "sourceUnitUTF16Length": 8000, "utf16Location": 6048, "utf16Length": 789},
+          {"sourceUnitNumber": 14, "sourceUnitUTF16Length": 8000, "utf16Location": 1582, "utf16Length": 796},
+          {"sourceUnitNumber": 45, "sourceUnitUTF16Length": 8000, "utf16Location": 1066, "utf16Length": 784},
+          {"sourceUnitNumber": 54, "sourceUnitUTF16Length": 1481, "utf16Location": 655, "utf16Length": 788}
+        ]
+      }
+    ]
+  },
+  "interpretation": "Bounded v2 removes the order-of-magnitude EPUB annotation explosion and exercises all four language/format cells. The observed 483-621 ordinary occurrences per four-window document still requires human timing and rejection-rate measurement before any full-corpus annotation budget, support minimum, or confirmatory policy can be frozen."
+}

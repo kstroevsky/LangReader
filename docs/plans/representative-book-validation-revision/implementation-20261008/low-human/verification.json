@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/base-low-human-plan.md",
+    "sha256": "21de955b5c9737776266b2692b5ccce84f19d7c19ff565460150cea437dbcfb3"
+  },
+  "candidate": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/low-human/low-human-plan.md",
+    "sha256": "ff2fcff825beab58d309103975228ea26656af21dbc4bef1b5e136669cd70434"
+  },
+  "delta": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/low-human/delta.json",
+    "feedback_ids": [
+      "IMPLEMENTATION-low-human-01",
+      "IMPLEMENTATION-low-human-02",
+      "IMPLEMENTATION-low-human-03",
+      "IMPLEMENTATION-low-human-04",
+      "IMPLEMENTATION-low-human-05"
+    ]
+  },
+  "changed_sections": [
+    "Representative-Book Validation Experiment v1",
+    "Representative-Book Validation Experiment v1 / Effort and release interpretation",
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+    "Representative-Book Validation Experiment v1 / Human annotation protocol",
+    "Representative-Book Validation Experiment v1 / Implementation specification and current protocol"
+  ],
+  "added_sections": [
+    "Representative-Book Validation Experiment v1 / Implementation specification and current protocol"
+  ],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Representative-Book Validation Experiment v1",
+    "Representative-Book Validation Experiment v1 / Effort and release interpretation",
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+    "Representative-Book Validation Experiment v1 / Human annotation protocol",
+    "Representative-Book Validation Experiment v1 / Implementation specification and current protocol"
+  ],
+  "contract_signal_deltas": {
+    "Representative-Book Validation Experiment v1": {
+      "numeric_removed": [
+        "07"
+      ],
+      "numeric_added": [
+        "08"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Effort and release interpretation": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "0"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Human annotation protocol": {
+      "numeric_removed": [
+        "4",
+        "5"
+      ],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 15,
+    "deferred": 0,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/implementation-20261008/low-human/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

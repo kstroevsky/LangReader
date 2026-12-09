@@ -52,6 +52,8 @@ spctl --assess --type install release/<version>/LeafReader-<version>.pkg
 ./scripts/release_size_report.sh <version>
 ```
 
+- Complete clean-install, reinstall, upgrade, recovery, package-smoke, and candidate acceptance against this exact package. Preserve the evidence files used for the reviewed release receipt.
+
 ## Appcast
 
 - Confirm `docs/appcast.xml` uses the intended version.
@@ -66,13 +68,20 @@ curl -I -L https://leafreader.space/appcast.xml
 
 ## Publish
 
-- Publish the release:
+- Finalize a reviewed acceptance receipt that binds the exact source commit, fetch/push remote URLs, target branch, package path/SHA-256/size, installed app identity, installer/notary evidence, appcast SHA-256/signature/size/URL, required acceptance evidence, GitHub destination/tag, and publication authority.
+- Rehearse the publication preflight without external mutation:
 
 ```sh
-./scripts/publish_release.sh <version>
+./scripts/publish_release.sh <version> --receipt release/<version>/accepted-release-receipt.json --dry-run
 ```
 
-Use `--push-wiki` when the release should sync GitHub Wiki as part of the publish flow. Use `--cleanup-releases` to remove old ignored local release artifacts after a successful publish.
+- Publish the accepted package:
+
+```sh
+./scripts/publish_release.sh <version> --receipt release/<version>/accepted-release-receipt.json
+```
+
+Use `--push-wiki` when the release should sync GitHub Wiki after the accepted package is verified remotely. Use `--cleanup-releases` to remove old ignored local release artifacts after a successful publish.
 
 - Confirm the Git tag exists:
 
@@ -83,7 +92,7 @@ git tag --list "v<version>"
 - Confirm the GitHub Release asset downloads:
 
 ```sh
-curl -I -L https://github.com/dowellhz/LeafReader/releases/download/v<version>/LeafReader-<version>.pkg
+curl -I -L <receipt-appcast-download-url>
 ```
 
 ## After Publishing
@@ -99,6 +108,6 @@ curl -I -L https://github.com/dowellhz/LeafReader/releases/download/v<version>/L
 
 ## Rollback Notes
 
-- If GitHub Release upload fails, keep the tag and local package until the failure is understood.
+- If GitHub Release upload fails, keep the accepted receipt, tag, and local package. Retry the same publish command only after confirming the receipt still validates. The publish flow reuses an existing exact tag/release and verifies the uploaded bytes before advancing the source branch.
 - If appcast metadata is wrong, fix `docs/appcast.xml`, commit, push, and re-check the update dialog.
 - If notarization fails, do not publish the appcast entry until the package is signed and accepted.

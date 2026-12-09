@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "status": "development-not-frozen",
+  "policyVersion": "representative-book-assessment-reported-unknown-v1",
+  "assessmentMode": {
+    "kind": "targetCoverage",
+    "target": 0.98
+  },
+  "responseSequence": {
+    "evidence": "reportedUnknown",
+    "maximumQuestions": 5
+  },
+  "algorithmVersion": 7,
+  "difficultyPolicy": "fixed-zero-controlled-diagnostic",
+  "seedPolicy": {
+    "kind": "productionInventoryDerived",
+    "sharedNumericSeedAcrossGoldAndPredicted": false,
+    "confirmatoryStatus": "unresolved"
+  }
+}

@@ -1,0 +1,745 @@
+{
+  "schemaVersion": 1,
+  "status": "development-not-frozen",
+  "protocolVersion": "representative-book-validation-v1",
+  "suites": [
+    {
+      "evidenceKind": "assessmentConsequences",
+      "gateID": "adr0001-assessment-instability",
+      "opportunityDefinition": null,
+      "minimumExercisedOpportunities": null,
+      "producer": {
+        "path": "scripts/build_representative_book_assessment_evidence.py",
+        "sha256": "06344629e46131952069e46e1f960cfd5d58f00ff1006d115e1da5994aeac008"
+      },
+      "dependencies": [
+        {
+          "path": "scripts/analyze_representative_book_checkpoints.py",
+          "sha256": "e72ad70ca2eba353802ebc7b2286ab15717041359d3b676a197c7b61f7732ab9"
+        },
+        {
+          "path": "scripts/evaluate_representative_book_assessment.sh",
+          "sha256": "b2f03dbe5648c56a844eb7e8cf9e8d2c8faf2c8a8842f74eea2b121e80da60a0"
+        },
+        {
+          "path": "scripts/evaluate_representative_book_assessment.swift",
+          "sha256": "0375c89a26347a2bb19536cbc5985cc67c50928ec806ee448cf5fd7b6f205da2"
+        },
+        {
+          "path": "Sources/LeafReaderValidation/Vocabulary/VocabularyAssessmentConsequenceEvaluator.swift",
+          "sha256": "5c32393d207c07ff7dba60396e28765b26aa84d2e0f05ed9ebcff6c5d9e0b9e6"
+        },
+        {
+          "path": "docs/plans/vocabulary-validation-evidence/representative-book-assessment-response-policy-v1.json",
+          "sha256": "75dc78bb5e5db7ba028ac2c20cd3a974faef93207456f6d6024ea01c4e3b44b0"
+        }
+      ],
+      "checks": [],
+      "assessmentContract": {
+        "primaryEndpointID": "selectedDeckSymmetricDifferenceNormalizedByUnion",
+        "responsePolicy": {
+          "path": "docs/plans/vocabulary-validation-evidence/representative-book-assessment-response-policy-v1.json",
+          "sha256": "75dc78bb5e5db7ba028ac2c20cd3a974faef93207456f6d6024ea01c4e3b44b0"
+        },
+        "swiftEvaluatorWrapper": {
+          "path": "scripts/evaluate_representative_book_assessment.sh",
+          "sha256": "b2f03dbe5648c56a844eb7e8cf9e8d2c8faf2c8a8842f74eea2b121e80da60a0"
+        },
+        "swiftEvaluator": {
+          "path": "scripts/evaluate_representative_book_assessment.swift",
+          "sha256": "0375c89a26347a2bb19536cbc5985cc67c50928ec806ee448cf5fd7b6f205da2"
+        },
+        "validationImplementation": {
+          "path": "Sources/LeafReaderValidation/Vocabulary/VocabularyAssessmentConsequenceEvaluator.swift",
+          "sha256": "5c32393d207c07ff7dba60396e28765b26aa84d2e0f05ed9ebcff6c5d9e0b9e6"
+        }
+      },
+      "developmentStatus": "metric-specific-producer-ready-blocked-on-frozen-seed-threshold-and-opportunity-contract"
+    },
+    {
+      "evidenceKind": "languageRoutingInvariants",
+      "gateID": "routing-invariant-violations",
+      "opportunityDefinition": "One frozen named routing/state-isolation scenario; the standalone library aggregation check contributes its three explicit no-merge scenarios.",
+      "minimumExercisedOpportunities": 30,
+      "producer": {
+        "path": "scripts/run_representative_book_invariant_suite.py",
+        "sha256": "5ba9a5ce3d2812a8c09bc7f3e35690806a551a56a9ece39bd684084c822edb6f"
+      },
+      "dependencies": [
+        {
+          "path": "Package.swift",
+          "sha256": "83e69cb638e6bf3f91cf9a51cae314cb8105535d23a3e48a62166e4b5fca9fec"
+        },
+        {
+          "path": "scripts/build_core_module.sh",
+          "sha256": "da4ba9500f32f65b51b006d262b40d30f77133549187442362371ef9332de894"
+        },
+        {
+          "path": "scripts/run_swift_xctest_filter.py",
+          "sha256": "aa5f444431cc83853437f892ce7c32987992f206a532670e3f840550b135f2b3"
+        },
+        {
+          "path": "scripts/test_vocabulary_library_record_provider.sh",
+          "sha256": "04986634824cb0b34d685da87ce8fb4607636323cd831108665cc79fdaf9287f"
+        }
+      ],
+      "checks": [
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLanguageXCTests.swift",
+          "sha256": "e21337718d068fa9e89479d0ebe9671dc99e7dd53910d745f0ace4f7f0b0b2fc",
+          "checkID": "provider-range-fail-closed",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageXCTests.testProviderMatchingIsFailClosedAndRangeSpecific",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLanguageXCTests.swift",
+          "sha256": "e21337718d068fa9e89479d0ebe9671dc99e7dd53910d745f0ace4f7f0b0b2fc",
+          "checkID": "provider-equal-specificity-fail-closed",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageXCTests.testAmbiguousEqualSpecificityRegistrationFailsClosed",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLanguageXCTests.swift",
+          "sha256": "e21337718d068fa9e89479d0ebe9671dc99e7dd53910d745f0ace4f7f0b0b2fc",
+          "checkID": "provider-script-boundary",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageXCTests.testScriptSpecificProviderRangeNeverCrossesScript",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLanguageXCTests.swift",
+          "sha256": "e21337718d068fa9e89479d0ebe9671dc99e7dd53910d745f0ace4f7f0b0b2fc",
+          "checkID": "detection-short-or-inconclusive-abstains",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageXCTests.testDetectionAbstainsForShortAndInconclusiveSamples",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLanguageXCTests.swift",
+          "sha256": "e21337718d068fa9e89479d0ebe9671dc99e7dd53910d745f0ace4f7f0b0b2fc",
+          "checkID": "detection-retains-unsupported-language",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageXCTests.testDetectionRetainsRecognizedUnsupportedLanguage",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLanguageXCTests.swift",
+          "sha256": "e21337718d068fa9e89479d0ebe9671dc99e7dd53910d745f0ace4f7f0b0b2fc",
+          "checkID": "manual-and-automatic-language-provenance-distinct",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageXCTests.testManualResolutionIsDistinctFromAutomaticDetection",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "partial-profile-no-english-provider-inheritance",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testPartialProfilesDoNotInheritEnglishProviders",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "missing-apple-schemes-preserve-language",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testMissingAppleSchemesDegradeLinguisticsWithoutChangingLanguage",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "italian-policy-no-apple-lemma-invention",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testItalianPolicyDoesNotEnableAppleLemmaEvenWhenSchemeExists",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "ecdict-abstains-outside-english",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testECDICTMetadataAbstainsOutsideEnglish",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "definition-provider-language-compatibility",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testDefinitionProvidersAreSelectedOnlyForCompatibleLanguages",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "regional-english-identity-preserved",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testRegionalEnglishKeepsRequestedIdentityAndComposesCapabilitiesIndependently",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "regional-german-identity-preserved",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testRegionalGermanUsesDeclaredProfileWithoutBorrowingGermanDifficulty",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "regional-partial-profile-no-provider-invention",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testRegionalPartialProfileKeepsIdentityWithoutInventingProviders",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "difficulty-provider-does-not-inherit-dictionary-range",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testDifficultyCompatibilityDoesNotInheritDictionaryRange",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "definition-routing-rejects-stale-language-revision",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testDefinitionRoutingIdentityRejectsLanguageRevisionChanges",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLanguageCatalogXCTests.swift",
+          "sha256": "cb388b19800a62d64196f0507182f92f9d14c15b56be767694f25dfb04d56149",
+          "checkID": "english-definition-provider-rejects-german",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLanguageCatalogXCTests.testEnglishDefinitionProviderRejectsGermanRequest",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyFormLabelCacheXCTests.swift",
+          "sha256": "02961db5f0f9fc13b710d38611acd0ba20de54e761d765f858ca7f104861e242",
+          "checkID": "form-label-cache-language-evidence-ruleset-namespace",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyFormLabelCacheXCTests.testCacheIsNamespacedByLanguageEvidenceAndRuleset",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyFrequencyBackfillXCTests.swift",
+          "sha256": "dad259c0806ddb0f421c63676483f23f60ceca81d845be078b077c2b1f399423",
+          "checkID": "frequency-backfill-excludes-other-language",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyFrequencyBackfillXCTests.testPlanRederivesUnverifiedFrequencyAndSkipsCompatibleDerivedValue",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyFrequencyBackfillXCTests.swift",
+          "sha256": "dad259c0806ddb0f421c63676483f23f60ceca81d845be078b077c2b1f399423",
+          "checkID": "frequency-backfill-invalidates-provider-or-coverage-change",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyFrequencyBackfillXCTests.testCompletionInvalidatesForProviderVersionAndRecordCoverageChanges",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLibraryBuildCacheXCTests.swift",
+          "sha256": "b27071abfbb2c12eec0ab1e4680c0a0f3e9be7bc689a3c9d92458d1cf5cc9dd4",
+          "checkID": "library-build-cache-language-profile-fingerprint",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLibraryBuildCacheXCTests.testFingerprintChangesWithLanguageIdentityAndProfileSemantics",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyLibraryBuildCacheXCTests.swift",
+          "sha256": "b27071abfbb2c12eec0ab1e4680c0a0f3e9be7bc689a3c9d92458d1cf5cc9dd4",
+          "checkID": "library-build-cache-runtime-fingerprint",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLibraryBuildCacheXCTests.testFingerprintChangesWithLinguisticRuntimeSemantics",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
+          "sha256": "796780cfcf2fff728792617831db599efc21e8e50e27db500c26b58252293471",
+          "checkID": "stale-snapshot-never-publishes-after-reopen",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationCoordinatorXCTests.testStaleSnapshotNeverPublishesInventoryAcrossPDFAndWebReopen",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
+          "sha256": "796780cfcf2fff728792617831db599efc21e8e50e27db500c26b58252293471",
+          "checkID": "delayed-definition-rejected-after-language-revision",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationCoordinatorXCTests.testDelayedDefinitionNeverPublishesAfterLanguageRevisionAcrossPDFAndWeb",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationCoordinatorXCTests.swift",
+          "sha256": "796780cfcf2fff728792617831db599efc21e8e50e27db500c26b58252293471",
+          "checkID": "delayed-definition-rejected-after-document-reopen",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationCoordinatorXCTests.testDelayedDefinitionNeverPublishesAfterSameDocumentReopenAcrossPDFAndWeb",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/AdaptiveVocabularyAssessmentXCTests.swift",
+          "sha256": "0f27683f02a0cb7dd44f87f4f988a284f8bf99c19a699b883cb1f751440966d4",
+          "checkID": "direct-evidence-only-does-not-cross-theta-boundary",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "AdaptiveVocabularyAssessmentXCTests.testDirectEvidenceOnlyCandidateNeitherInheritsNorUpdatesTheta",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/AdaptiveVocabularyAssessmentXCTests.swift",
+          "sha256": "0f27683f02a0cb7dd44f87f4f988a284f8bf99c19a699b883cb1f751440966d4",
+          "checkID": "reader-prior-does-not-cross-language-boundary",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "AdaptiveVocabularyAssessmentXCTests.testReaderPriorFromAnotherLanguageIsNeverUsed",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderTests/VocabularyReview/VocabularyLibraryRecordProviderTests.swift",
+          "sha256": "473364b3aa98a535350e345639c331ce502f862e1d6419818ae943b194ff1b10",
+          "checkID": "library-aggregation-language-and-unresolved-scope",
+          "command": [
+            "bash",
+            "scripts/test_vocabulary_library_record_provider.sh"
+          ],
+          "opportunityCount": 3
+        }
+      ],
+      "developmentStatus": "executable-development-inventory"
+    },
+    {
+      "evidenceKind": "lexicalReconcilerNLPDegradation",
+      "gateID": "nlp-degradation-forbidden-splits",
+      "opportunityDefinition": "One frozen named degraded-or-insufficient-evidence scenario in which the reconciler must not manufacture an unsafe resolved identity or child assignment.",
+      "minimumExercisedOpportunities": 8,
+      "producer": {
+        "path": "scripts/run_representative_book_invariant_suite.py",
+        "sha256": "5ba9a5ce3d2812a8c09bc7f3e35690806a551a56a9ece39bd684084c822edb6f"
+      },
+      "dependencies": [
+        {
+          "path": "Package.swift",
+          "sha256": "83e69cb638e6bf3f91cf9a51cae314cb8105535d23a3e48a62166e4b5fca9fec"
+        },
+        {
+          "path": "scripts/run_swift_xctest_filter.py",
+          "sha256": "aa5f444431cc83853437f892ce7c32987992f206a532670e3f840550b135f2b3"
+        }
+      ],
+      "checks": [
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "spurious-conflict-does-not-create-child",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testOneSpuriousConflictingClassificationDoesNotCreateAChild",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "strong-conflict-blocks-dominant-single-resolution",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testStrongConflictingClassificationBlocksDominantSingleResolution",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "single-usable-occurrence-no-resolved-identity",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testSingleUsableOccurrenceCannotCreateResolvedIdentity",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "single-usable-occurrence-no-unavailable-assignment",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testSingleUsableOccurrenceCannotAssignUnavailableOccurrences",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "duplicate-context-no-corroboration",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testDuplicateContextCannotCorroborateSinglePopulation",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "deterministic-single-requires-language-validation",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testDeterministicSingleRuleRequiresExplicitLanguageValidation",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "unavailable-evidence-no-resolved-identity",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testUnavailableEvidenceCannotCreateResolvedIdentity",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        },
+        {
+          "path": "Tests/LeafReaderCoreTests/VocabularyLexicalReconcilerXCTests.swift",
+          "sha256": "11d148d7f454908ebbea132e7db0f0f67222d973550a05224a850ceb411ee03a",
+          "checkID": "exact-surface-fallback-remains-unresolved",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyLexicalReconcilerXCTests.testExactSurfaceFallbackRemainsCaseSensitiveAndUnresolved",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 1
+        }
+      ],
+      "developmentStatus": "executable-development-inventory"
+    },
+    {
+      "evidenceKind": "controlledCrossFormatParity",
+      "gateID": "cross-format-parity",
+      "opportunityDefinition": "Six language-format extraction inventory matches plus four pairwise PDF-baseline comparisons per language across each of the three pipeline parity checks.",
+      "minimumExercisedOpportunities": 18,
+      "producer": {
+        "path": "scripts/run_representative_book_invariant_suite.py",
+        "sha256": "5ba9a5ce3d2812a8c09bc7f3e35690806a551a56a9ece39bd684084c822edb6f"
+      },
+      "dependencies": [
+        {
+          "path": "Package.swift",
+          "sha256": "83e69cb638e6bf3f91cf9a51cae314cb8105535d23a3e48a62166e4b5fca9fec"
+        },
+        {
+          "path": "Tests/Fixtures/VocabularyPreparation/manifest.json",
+          "sha256": "7959348b00ab9d037936070c8d1ad9e7c038b690cc4dbc48602cd9d1afa74976"
+        },
+        {
+          "path": "scripts/run_swift_xctest_filter.py",
+          "sha256": "aa5f444431cc83853437f892ce7c32987992f206a532670e3f840550b135f2b3"
+        }
+      ],
+      "checks": [
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationFixtureXCTests.swift",
+          "sha256": "f8c0ab71e74e02346a6d94bc2eedc33ca59fb8ef1410ee11acefc15abb620b98",
+          "checkID": "pdf-epub-docx-extraction-inventory",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationFixtureXCTests.testPDFEPUBAndDOCXExtractTheCompleteExpectedSurfaceInventory",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 6
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationFixtureXCTests.swift",
+          "sha256": "f8c0ab71e74e02346a6d94bc2eedc33ca59fb8ef1410ee11acefc15abb620b98",
+          "checkID": "pdf-epub-docx-final-pipeline-parity",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationFixtureXCTests.testPDFEPUBAndDOCXProduceEquivalentFinalVocabularyPipelinesOnThisHost",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 4
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationFixtureXCTests.swift",
+          "sha256": "f8c0ab71e74e02346a6d94bc2eedc33ca59fb8ef1410ee11acefc15abb620b98",
+          "checkID": "pdf-epub-docx-reconciled-pipeline-parity",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationFixtureXCTests.testPDFEPUBAndDOCXProduceEquivalentReconciledLexicalPipelinesOnThisHost",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 4
+        },
+        {
+          "path": "Tests/LeafReaderAppTests/VocabularyPreparationFixtureXCTests.swift",
+          "sha256": "f8c0ab71e74e02346a6d94bc2eedc33ca59fb8ef1410ee11acefc15abb620b98",
+          "checkID": "pdf-epub-docx-deterministic-reconciled-parity",
+          "command": [
+            "python3",
+            "scripts/run_swift_xctest_filter.py",
+            "--filter",
+            "VocabularyPreparationFixtureXCTests.testPDFEPUBAndDOCXProduceEquivalentReconciledLexicalPipelinesWithDeterministicEvidence",
+            "--expected-tests",
+            "1"
+          ],
+          "opportunityCount": 4
+        }
+      ],
+      "developmentStatus": "executable-development-inventory"
+    },
+    {
+      "evidenceKind": "performance",
+      "gateID": "performance-budget",
+      "opportunityDefinition": null,
+      "minimumExercisedOpportunities": null,
+      "producer": {
+        "path": "scripts/build_representative_book_performance_evidence.py",
+        "sha256": "2ea3d71a6e77fc091e0299ae6cd6aa0d7d3bf13892edd873157103b17d5b2440"
+      },
+      "dependencies": [
+        {
+          "path": "scripts/capture_perf_baseline.sh",
+          "sha256": "812db9ecfca6bfa8bcea05776e2486584769689924c32137ecd2bf43abd39984"
+        },
+        {
+          "path": "scripts/validate_perf_capture.swift",
+          "sha256": "073b0651571c989852e53787673675fa9c16d2223c78bb5fe4d5f1f6d64fa750"
+        },
+        {
+          "path": "scripts/benchmark_vocabulary_assessment.sh",
+          "sha256": "af478ebf830c30668ee6d1cd91b0e70057bd239466aa1f1f528a2c733a19e00a"
+        },
+        {
+          "path": "scripts/benchmark_vocabulary_assessment.swift",
+          "sha256": "001ee4f297f8a84834747d6d58a0fade94efef3176f495a6340e2a8be03c309c"
+        }
+      ],
+      "checks": [],
+      "performanceContract": {
+        "captureRunner": {
+          "path": "scripts/capture_perf_baseline.sh",
+          "sha256": "812db9ecfca6bfa8bcea05776e2486584769689924c32137ecd2bf43abd39984"
+        },
+        "validator": {
+          "path": "scripts/validate_perf_capture.swift",
+          "sha256": "073b0651571c989852e53787673675fa9c16d2223c78bb5fe4d5f1f6d64fa750"
+        },
+        "benchmarkRunner": {
+          "path": "scripts/benchmark_vocabulary_assessment.sh",
+          "sha256": "af478ebf830c30668ee6d1cd91b0e70057bd239466aa1f1f528a2c733a19e00a"
+        },
+        "benchmarkSource": {
+          "path": "scripts/benchmark_vocabulary_assessment.swift",
+          "sha256": "001ee4f297f8a84834747d6d58a0fade94efef3176f495a6340e2a8be03c309c"
+        }
+      },
+      "developmentStatus": "metric-specific-producer-ready-blocked-on-frozen-repetitions-run-order-budgets-and-capture"
+    }
+  ]
+}

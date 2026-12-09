@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "status": "PASS",
+  "base": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/low-human/base-plan.md",
+    "sha256": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490"
+  },
+  "candidate": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/low-human/low-human-plan.md",
+    "sha256": "21de955b5c9737776266b2692b5ccce84f19d7c19ff565460150cea437dbcfb3"
+  },
+  "delta": {
+    "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/low-human/delta.json",
+    "feedback_ids": [
+      "HUMAN-EFFORT-01",
+      "HUMAN-EFFORT-02",
+      "HUMAN-EFFORT-03",
+      "HUMAN-EFFORT-04",
+      "HUMAN-EFFORT-05",
+      "HUMAN-EFFORT-06",
+      "HUMAN-EFFORT-07",
+      "HUMAN-EFFORT-08",
+      "HUMAN-EFFORT-09",
+      "HUMAN-EFFORT-10"
+    ]
+  },
+  "changed_sections": [
+    "Representative-Book Validation Experiment v1",
+    "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening",
+    "Representative-Book Validation Experiment v1 / Automation and linguistic reference",
+    "Representative-Book Validation Experiment v1 / Common checkpoint export",
+    "Representative-Book Validation Experiment v1 / Effort and release interpretation",
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+    "Representative-Book Validation Experiment v1 / Human annotation protocol",
+    "Representative-Book Validation Experiment v1 / Next scientific steps",
+    "Representative-Book Validation Experiment v1 / Research basis and deliberately deferred methods",
+    "Representative-Book Validation Experiment v1 / Sampling and local artifacts"
+  ],
+  "added_sections": [
+    "Representative-Book Validation Experiment v1 / Automation and linguistic reference",
+    "Representative-Book Validation Experiment v1 / Effort and release interpretation",
+    "Representative-Book Validation Experiment v1 / Research basis and deliberately deferred methods"
+  ],
+  "removed_sections": [],
+  "allowed_sections": [
+    "Representative-Book Validation Experiment v1",
+    "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening",
+    "Representative-Book Validation Experiment v1 / Automation and linguistic reference",
+    "Representative-Book Validation Experiment v1 / Common checkpoint export",
+    "Representative-Book Validation Experiment v1 / Effort and release interpretation",
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+    "Representative-Book Validation Experiment v1 / Human annotation protocol",
+    "Representative-Book Validation Experiment v1 / Next scientific steps",
+    "Representative-Book Validation Experiment v1 / Research basis and deliberately deferred methods",
+    "Representative-Book Validation Experiment v1 / Sampling and local artifacts"
+  ],
+  "contract_signal_deltas": {
+    "Representative-Book Validation Experiment v1": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "07",
+        "10",
+        "187",
+        "198",
+        "2",
+        "20",
+        "2026",
+        "50",
+        "70"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Common checkpoint export": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries": {
+      "numeric_removed": [
+        "16",
+        "50"
+      ],
+      "numeric_added": [
+        "1",
+        "2"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 2,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Human annotation protocol": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "10",
+        "100",
+        "20%",
+        "200",
+        "250",
+        "4",
+        "5",
+        "50",
+        "90",
+        "98%"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Next scientific steps": {
+      "numeric_removed": [],
+      "numeric_added": [
+        "100",
+        "70"
+      ],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    },
+    "Representative-Book Validation Experiment v1 / Sampling and local artifacts": {
+      "numeric_removed": [],
+      "numeric_added": [],
+      "versioned_removed": [],
+      "versioned_added": [],
+      "code_fence_delta": 0,
+      "display_math_delta": 0
+    }
+  },
+  "ledger_counts": {
+    "active": 14,
+    "deferred": 0,
+    "superseded": 0,
+    "other": 0
+  },
+  "base_ledger": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/low-human/base-ledger.json",
+  "errors": [],
+  "warnings": []
+}

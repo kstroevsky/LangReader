@@ -29,6 +29,9 @@ echo "==> Testing wiki Han-script scanner"
 echo "==> Checking wiki"
 ./scripts/check_wiki.sh
 
+echo "==> Testing accepted-artifact release publication"
+python3 ./scripts/test_release_publication.py
+
 echo "==> Checking UI theme coverage"
 ./scripts/check_ui_theme.sh
 
@@ -73,6 +76,31 @@ python3 ./scripts/check_vocabulary_sap_template.py --self-test
 bash ./scripts/test_vocabulary_lexical_partitions.sh
 bash ./scripts/test_vocabulary_representative_book_candidates.sh
 bash ./scripts/test_vocabulary_representative_book_materializer.sh
+bash ./scripts/test_vocabulary_representative_book_sample_bundle.sh
+python3 ./scripts/analyze_representative_book_checkpoints.py --self-test
+python3 ./scripts/build_representative_book_assessment_evidence.py --self-test
+python3 ./scripts/build_representative_book_performance_evidence.py --self-test
+python3 ./scripts/build_representative_book_development_pilot_evidence.py --self-test
+python3 ./scripts/build_representative_book_development_pilot_evidence.py --check-contract --pilot-contract ./docs/plans/vocabulary-validation-evidence/representative-book-development-pilot-v1.json
+python3 ./scripts/run_representative_book_checkpoint_exports.py --self-test
+python3 ./scripts/test_representative_book_checkpoint_language_routing.py
+python3 ./scripts/test_representative_book_natural_language_routing.py
+python3 ./scripts/test_representative_book_source_bound_language_parity.py
+python3 ./scripts/test_representative_book_multi_unit_language_parity.py
+python3 ./scripts/run_swift_xctest_filter.py --self-test
+python3 ./scripts/run_representative_book_invariant_suite.py --self-test
+python3 ./scripts/validate_representative_book_scenario_registry.py
+python3 ./scripts/test_representative_book_experiment_contracts.py
+python3 ./scripts/test_representative_book_probability_audit.py
+python3 ./scripts/test_representative_book_development_audit_inventory.py
+python3 ./scripts/test_representative_book_development_audit_preflight.py
+python3 ./scripts/test_representative_book_development_calibration_preparation.py
+python3 ./scripts/test_representative_book_development_calibration_authorization.py
+python3 ./scripts/test_representative_book_development_actor_sessions.py
+python3 ./scripts/test_representative_book_development_calibration_journey.py
+python3 ./scripts/test_representative_book_development_calibration_freeze.py
+python3 ./scripts/test_representative_book_development_probability_admission.py
+python3 ./scripts/test_representative_book_release_evidence.py
 
 echo "==> Testing vocabulary cross-format fixtures"
 python3 ./scripts/generate_vocabulary_preparation_fixtures.py --check
@@ -136,6 +164,9 @@ python3 ./scripts/validate_vocabulary_development_confirmation_reservation_v17.p
 
 echo "==> Checking sealed validation-language-identity development-confirmation reservation"
 python3 ./scripts/validate_vocabulary_development_confirmation_reservation_v18.py --self-test
+
+echo "==> Checking sealed current lexical-reconciliation development-confirmation reservation"
+python3 ./scripts/validate_vocabulary_development_confirmation_reservation_v19.py --self-test
 
 echo "==> Checking frozen vocabulary warm-compatibility development reservation"
 python3 ./scripts/validate_vocabulary_longitudinal_compatibility_manifest.py \

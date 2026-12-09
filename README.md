@@ -160,13 +160,13 @@ Build the signed release package without publishing:
 ./scripts/release_pkg.sh 1.7.9
 ```
 
-Run the full publish flow from a clean working tree:
+After the exact package has passed the required release acceptance and a release owner has reviewed the acceptance receipt, publish those accepted bytes from a clean working tree:
 
 ```sh
-./scripts/publish_release.sh 1.7.9
+./scripts/publish_release.sh 1.7.9 --receipt release/1.7.9/accepted-release-receipt.json
 ```
 
-The publish script runs tests, builds/signs/notarizes the pkg, smoke-tests the package payload, reports speech runtime size, commits version/appcast changes, tags the release, pushes `main` and the tag, creates the GitHub Release, uploads the pkg, and verifies the download URL. Pass `--with-speech-models` only when publishing changed speech model archives in `docs/tts/`. Add `--push-wiki --cleanup-releases` to sync GitHub Wiki and clean old ignored local release artifacts after publishing.
+The packaging step builds, signs, notarizes, and writes the appcast. Acceptance then binds the source commit, package hash and size, installed app identity, signature/notary evidence, appcast metadata, required install/upgrade/recovery results, destinations, and publication authority in a reviewed receipt. The publish script validates that receipt, copies and re-hashes the exact accepted package into a private staging directory, re-runs package smoke checks, publishes idempotently, downloads the uploaded asset, verifies its hash and size, and only then advances the accepted source branch. It never rebuilds or re-signs the package. Use `--dry-run` to exercise all pre-publication checks without tags, pushes, releases, uploads, wiki updates, or cleanup. Pass `--with-speech-models` only when the reviewed receipt also binds the changed speech model archives in `docs/tts/`. Add `--push-wiki --cleanup-releases` for the post-publication maintenance actions.
 
 ## Notes
 

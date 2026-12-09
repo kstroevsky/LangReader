@@ -1,0 +1,181 @@
+{
+  "schema_version": 1,
+  "path": "/Users/a.stroevskaya/Desktop/dev/LangReader/docs/plans/representative-book-validation-revision/low-human/base-plan.md",
+  "sha256": "a51079c79ca8be4d59a3b24f86bd2541fe0f43b703c142c7c5e593712cafe490",
+  "bytes": 14057,
+  "lines": 107,
+  "sections": [
+    {
+      "path": "Representative-Book Validation Experiment v1",
+      "level": 1,
+      "heading": "Representative-Book Validation Experiment v1",
+      "start_line": 1,
+      "end_line": 6,
+      "sha256": "8446cc51045164376127bdfeedc596835665099e1ea4d97f033ef5801e51b1d4",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Checkpoints",
+      "level": 2,
+      "heading": "Checkpoints",
+      "start_line": 7,
+      "end_line": 18,
+      "sha256": "1f6169f742cbb81c9db1733df9fa5980b5b0d248e16cf6d8df9a27f3fcc368a8",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "0002",
+        "12",
+        "13",
+        "970"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Corpus and role freeze",
+      "level": 2,
+      "heading": "Corpus and role freeze",
+      "start_line": 19,
+      "end_line": 32,
+      "sha256": "5752660427f7fab98fbc6b1dcd1c8f7b4898d10086006feabaa6c9edb098227a",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "20",
+        "256",
+        "50",
+        "70"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Sampling and local artifacts",
+      "level": 2,
+      "heading": "Sampling and local artifacts",
+      "start_line": 33,
+      "end_line": 48,
+      "sha256": "5f4d8fac65b94fed6ae6ab6f93f8df21b427fd075012102b39bf63435159b56c",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "000",
+        "256",
+        "4",
+        "50"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Human annotation protocol",
+      "level": 2,
+      "heading": "Human annotation protocol",
+      "start_line": 49,
+      "end_line": 54,
+      "sha256": "82d667e1b39c13eccb97a3a0432931b7bedd059499a72179b3aa526dae850994",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Common checkpoint export",
+      "level": 2,
+      "heading": "Common checkpoint export",
+      "start_line": 55,
+      "end_line": 64,
+      "sha256": "0cd012412f021395802eb893f7e3e7114463346c7105760beac87fb592c83170",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0001",
+        "256"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Gold, analysis, and freeze boundaries",
+      "level": 2,
+      "heading": "Gold, analysis, and freeze boundaries",
+      "start_line": 65,
+      "end_line": 74,
+      "sha256": "3a99a0d8bcf1d824c7344e1fa17f97e4c3b82d1b614c583f0c942a98cb9a155c",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "16",
+        "50"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Analysis plan before holdout opening",
+      "level": 2,
+      "heading": "Analysis plan before holdout opening",
+      "start_line": 75,
+      "end_line": 90,
+      "sha256": "6695b70ffe17d6cf70123b0b13cd12cd9c233de721200596dd7cac0f73578b27",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "0",
+        "0001",
+        "0002",
+        "250",
+        "50",
+        "95%",
+        "98%"
+      ],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Format and degradation checks",
+      "level": 2,
+      "heading": "Format and degradation checks",
+      "start_line": 91,
+      "end_line": 94,
+      "sha256": "880363d35744e6a231bcb821719355b09c7210c3642d320c0ef0913f577cab97",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Relationship to existing reservations",
+      "level": 2,
+      "heading": "Relationship to existing reservations",
+      "start_line": 95,
+      "end_line": 98,
+      "sha256": "ab1a75049c6bfd075866c1aa808cf8dbd229354cc91296519e09369b7ab63eaa",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [],
+      "versioned_tokens": []
+    },
+    {
+      "path": "Representative-Book Validation Experiment v1 / Next scientific steps",
+      "level": 2,
+      "heading": "Next scientific steps",
+      "start_line": 99,
+      "end_line": 107,
+      "sha256": "bb8df4a29fb2908553f4675a874a947bae0a31beb2dfe56830f21d43c2856724",
+      "code_fences": 0,
+      "display_math_markers": 0,
+      "numeric_tokens": [
+        "1",
+        "2",
+        "20",
+        "3",
+        "4",
+        "5",
+        "50",
+        "6",
+        "7"
+      ],
+      "versioned_tokens": []
+    }
+  ]
+}

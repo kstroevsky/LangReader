@@ -62,6 +62,283 @@ final class VocabularyValidationStudyPackageV2XCTests: XCTestCase {
         XCTAssertThrowsError(try copy(package, deckSnapshots: badDeck).validate())
     }
 
+    func testFabricatedFixtureRejectsCrossScopeLinksAndDuplicateDeckMembership() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let url = root.appendingPathComponent("scripts/fixtures/vocabulary-validation-study-v2-valid.json")
+        let data = try Data(contentsOf: url)
+        let decoder = JSONDecoder()
+        try decoder.decode(ConsentedValidationStudyPackageV2.self, from: data).validate()
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let criteria = try XCTUnwrap(fixture["criterionRecords"] as? [[String: Any]])
+        let delayedIndex = try XCTUnwrap(criteria.firstIndex { $0["phase"] as? String == "delayedRetest" })
+        let decks = try XCTUnwrap(fixture["deckSnapshots"] as? [[String: Any]])
+        let members = try XCTUnwrap(decks[0]["selectedLexicalItemIDs"] as? [[String: Any]])
+        let missingItem = ["language": "en", "lemma": "not-in-inventory", "partOfSpeech": "noun"]
+
+        func reject(
+            _ table: String, _ index: Int, _ field: String, _ value: Any,
+            _ expected: VocabularyValidationStudyPackageV2Error
+        ) throws {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            rows[index][field] = value
+            changed[table] = rows
+            let changedData = try JSONSerialization.data(withJSONObject: changed)
+            let package = try decoder.decode(ConsentedValidationStudyPackageV2.self, from: changedData)
+            XCTAssertThrowsError(try package.validate(), "\(table).\(field)") {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, expected)
+            }
+        }
+
+        try reject("criterionRecords", 0, "samplingStageID", "sample-de", .invalidCriterion)
+        try reject("criterionRecords", 0, "lexicalItemID", missingItem, .invalidCriterion)
+        try reject("criterionRecords", delayedIndex, "retestLinkageID", "retest-de", .invalidRetest)
+        try reject("questionTraces", 0, "lexicalItemID", missingItem, .invalidQuestionTrace)
+        try reject("deckSnapshots", 0, "selectedLexicalItemIDs", members + members, .invalidDeck)
+    }
+
+    func testSamplingDiagnosticsRejectNonfiniteValues() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "+Infinity", negativeInfinity: "-Infinity", nan: "NaN"
+        )
+        for field in [
+            "maximumDesignWeight", "weightBasedEffectiveSampleSize",
+            "expectedSelectedCardSupport", "expectedFinalTailSupport"
+        ] {
+            var changed = fixture
+            var manifests = try XCTUnwrap(changed["samplingManifests"] as? [[String: Any]])
+            manifests[0][field] = "+Infinity"
+            changed["samplingManifests"] = manifests
+            let changedData = try JSONSerialization.data(withJSONObject: changed)
+            let package = try decoder.decode(ConsentedValidationStudyPackageV2.self, from: changedData)
+            XCTAssertThrowsError(try package.validate(), field) {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .invalidSamplingDesign)
+            }
+        }
+    }
+
+    func testPackageDecoderRejectsUnknownFieldsAtEveryObjectBoundary() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoder = JSONDecoder()
+
+        func reject(_ changed: [String: Any], location: String) throws {
+            let changedData = try JSONSerialization.data(withJSONObject: changed)
+            XCTAssertThrowsError(
+                try decoder.decode(ConsentedValidationStudyPackageV2.self, from: changedData), location
+            ) { error in
+                guard case DecodingError.dataCorrupted(let context) = error else {
+                    return XCTFail("unexpected error at \(location): \(error)")
+                }
+                XCTAssertTrue(context.debugDescription.contains("privateAlias"), location)
+            }
+        }
+
+        var top = fixture
+        top["privateAlias"] = "fabricated private value"
+        try reject(top, location: "package")
+        for table in [
+            "participants", "documents", "assessments", "itemPredictions", "criterionRecords",
+            "questionTraces", "deckSnapshots", "samplingManifests", "retestManifests"
+        ] {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            rows[0]["privateAlias"] = NSNull()
+            changed[table] = rows
+            try reject(changed, location: table)
+        }
+        for table in ["itemPredictions", "criterionRecords", "questionTraces"] {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            var item = try XCTUnwrap(rows[0]["lexicalItemID"] as? [String: Any])
+            item["privateAlias"] = "fabricated private value"
+            rows[0]["lexicalItemID"] = item
+            changed[table] = rows
+            try reject(changed, location: table + ".lexicalItemID")
+        }
+        var changed = fixture
+        var decks = try XCTUnwrap(changed["deckSnapshots"] as? [[String: Any]])
+        var members = try XCTUnwrap(decks[0]["selectedLexicalItemIDs"] as? [[String: Any]])
+        members[0]["privateAlias"] = NSNull()
+        decks[0]["selectedLexicalItemIDs"] = members
+        changed["deckSnapshots"] = decks
+        try reject(changed, location: "deckSnapshots.selectedLexicalItemIDs")
+    }
+
+    func testPackageDecoderPreservesOmittedAndExplicitNullOptionalFields() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let decoder = JSONDecoder()
+        let optionalFields = [
+            "participants": ["l1LanguageCode"],
+            "assessments": ["stopReason"],
+            "itemPredictions": ["evidence"],
+            "criterionRecords": [
+                "firstRaterStatus", "secondRaterStatus", "adjudicatedStatus",
+                "ambiguityReason", "missingnessReason", "retestLinkageID"
+            ]
+        ]
+
+        for (table, fields) in optionalFields {
+            for field in fields {
+                var omitted = fixture
+                var rows = try XCTUnwrap(omitted[table] as? [[String: Any]])
+                rows[0].removeValue(forKey: field)
+                omitted[table] = rows
+                var explicitNull = omitted
+                rows[0][field] = NSNull()
+                explicitNull[table] = rows
+                let omittedPackage = try decoder.decode(
+                    ConsentedValidationStudyPackageV2.self,
+                    from: JSONSerialization.data(withJSONObject: omitted)
+                )
+                let nullPackage = try decoder.decode(
+                    ConsentedValidationStudyPackageV2.self,
+                    from: JSONSerialization.data(withJSONObject: explicitNull)
+                )
+                XCTAssertEqual(omittedPackage, nullPackage, "\(table).\(field)")
+            }
+        }
+
+        var explicitNullSense = fixture
+        var predictions = try XCTUnwrap(explicitNullSense["itemPredictions"] as? [[String: Any]])
+        var lexical = try XCTUnwrap(predictions[0]["lexicalItemID"] as? [String: Any])
+        XCTAssertNil(lexical["senseKey"])
+        lexical["senseKey"] = NSNull()
+        predictions[0]["lexicalItemID"] = lexical
+        explicitNullSense["itemPredictions"] = predictions
+        let nullSensePackage = try decoder.decode(
+            ConsentedValidationStudyPackageV2.self,
+            from: JSONSerialization.data(withJSONObject: explicitNullSense)
+        )
+        XCTAssertEqual(nullSensePackage, validPackage())
+        try nullSensePackage.validate()
+    }
+
+    func testRequiredVersionStringsRejectWhitespace() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for (table, field) in [
+            ("assessments", "modelVersion"), ("assessments", "observationVersion"),
+            ("assessments", "resourceVersion"), ("criterionRecords", "rubricVersion")
+        ] {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            rows[0][field] = "   "
+            changed[table] = rows
+            let package = try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: JSONSerialization.data(withJSONObject: changed)
+            )
+            XCTAssertThrowsError(try package.validate(), "\(table).\(field)") {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .emptyIdentifier)
+            }
+        }
+    }
+
+    func testInventoryOccurrenceMassOverflowIsRejected() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        var fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var documents = try XCTUnwrap(fixture["documents"] as? [[String: Any]])
+        documents[0]["eligibleLexicalItemCount"] = 2
+        documents[0]["eligibleOccurrenceMass"] = Int.max
+        fixture["documents"] = documents
+        var predictions = try XCTUnwrap(fixture["itemPredictions"] as? [[String: Any]])
+        predictions[0]["occurrenceCount"] = Int.max
+        var additional = predictions[0]
+        additional["lexicalItemID"] = ["language": "en", "lemma": "another", "partOfSpeech": "noun"]
+        additional["occurrenceCount"] = 1
+        predictions.append(additional)
+        fixture["itemPredictions"] = predictions
+        let package = try JSONDecoder().decode(
+            ConsentedValidationStudyPackageV2.self, from: JSONSerialization.data(withJSONObject: fixture)
+        )
+        XCTAssertThrowsError(try package.validate()) {
+            XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .inventoryMismatch)
+        }
+    }
+
+    func testLexicalLanguageUsesCoreResolvedIdentity() throws {
+        let original = validPackage()
+        let data = try JSONEncoder().encode(original)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        func changedLanguage(_ table: String, _ language: String) throws -> Data {
+            var changed = fixture
+            var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+            var lexical = try XCTUnwrap(rows[0]["lexicalItemID"] as? [String: Any])
+            lexical["language"] = language
+            rows[0]["lexicalItemID"] = lexical
+            changed[table] = rows
+            return try JSONSerialization.data(withJSONObject: changed)
+        }
+
+        for alias in [" EN ", "\u{200b}EN\u{200b}"] {
+            let decoded = try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: changedLanguage("criterionRecords", alias)
+            )
+            XCTAssertEqual(decoded, original)
+            try decoded.validate()
+        }
+        for (raw, expected) in [
+            (" DE-lAtN-de-1901 ", "de-Latn-DE-1901"), ("ZH-cmn-hANS-cn", "zh-cmn-Hans-CN"),
+            ("en-001", "en-001"), ("abcd-1234", "abcd-1234")
+        ] {
+            XCTAssertEqual(VocabularyLanguageID(raw)?.bcp47, expected, raw)
+        }
+        for invalid in [
+            "und", "mul", "zxx", "en_US", "en--US", "en-u-ca-gregory",
+            "x-test", "e", "en-abcdefghi", "\u{001c}EN"
+        ] {
+            XCTAssertThrowsError(try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: changedLanguage("itemPredictions", invalid)
+            ), invalid) { error in
+                guard case DecodingError.dataCorrupted = error else {
+                    return XCTFail("unexpected language decoding error: \(error)")
+                }
+            }
+        }
+    }
+
+    func testLexicalIdentityRequiresNonemptyLemmaAndPreservesCanonicalEquivalence() throws {
+        let data = try JSONEncoder().encode(validPackage())
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        func changedIdentity(_ predictionLemma: String, _ referenceLemma: String) throws -> ConsentedValidationStudyPackageV2 {
+            var changed = fixture
+            for table in ["itemPredictions", "criterionRecords", "questionTraces", "deckSnapshots"] {
+                var rows = try XCTUnwrap(changed[table] as? [[String: Any]])
+                for index in rows.indices {
+                    if table == "deckSnapshots" {
+                        var identities = try XCTUnwrap(rows[index]["selectedLexicalItemIDs"] as? [[String: Any]])
+                        for itemIndex in identities.indices {
+                            identities[itemIndex]["lemma"] = referenceLemma
+                        }
+                        rows[index]["selectedLexicalItemIDs"] = identities
+                    } else {
+                        var identity = try XCTUnwrap(rows[index]["lexicalItemID"] as? [String: Any])
+                        identity["lemma"] = table == "itemPredictions" ? predictionLemma : referenceLemma
+                        rows[index]["lexicalItemID"] = identity
+                    }
+                }
+                changed[table] = rows
+            }
+            return try JSONDecoder().decode(
+                ConsentedValidationStudyPackageV2.self, from: JSONSerialization.data(withJSONObject: changed)
+            )
+        }
+        for blank in ["", "  ", "\u{200b}"] {
+            let package = try changedIdentity(blank, blank)
+            XCTAssertThrowsError(try package.validate(), "blank lemma: \(blank.debugDescription)") {
+                XCTAssertEqual($0 as? VocabularyValidationStudyPackageV2Error, .emptyIdentifier)
+            }
+        }
+        try changedIdentity("café", "cafe\u{0301}").validate()
+    }
+
     private func validPackage() -> ConsentedValidationStudyPackageV2 {
         let item = lexical("develop")
         return ConsentedValidationStudyPackageV2(

@@ -62,6 +62,47 @@ struct ReaderPerformanceSpan {
     fileprivate static let inactive = ReaderPerformanceSpan(core: nil, signpostState: nil, event: nil)
 }
 
+@MainActor
+struct ReaderMainThreadWorkTiming {
+    struct Span {
+        fileprivate let startedAt: TimeInterval?
+    }
+
+    private let isEnabled: @MainActor () -> Bool
+    private let clock: () -> TimeInterval
+    private let sink: @MainActor (Double) -> Void
+
+    init(
+        isEnabled: @escaping @MainActor () -> Bool,
+        clock: @escaping () -> TimeInterval,
+        sink: @escaping @MainActor (Double) -> Void
+    ) {
+        self.isEnabled = isEnabled
+        self.clock = clock
+        self.sink = sink
+    }
+
+    static var live: Self {
+        Self(
+            isEnabled: { ReaderPerformance.isEnabled },
+            clock: { ProcessInfo.processInfo.systemUptime },
+            sink: {
+                ReaderPerformance.record(.mainThreadUninterruptedWork, milliseconds: $0)
+            }
+        )
+    }
+
+    func begin() -> Span {
+        guard isEnabled() else { return Span(startedAt: nil) }
+        return Span(startedAt: clock())
+    }
+
+    func end(_ span: Span) {
+        guard let startedAt = span.startedAt else { return }
+        sink(max(0, clock() - startedAt) * 1_000)
+    }
+}
+
 /// The app's window onto the core `PerformanceRecorder`: it adds signpost
 /// emission, the on/off switch, and writing the baseline out.
 ///

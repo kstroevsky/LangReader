@@ -1,0 +1,116 @@
+{
+  "findings": [
+    {
+      "id": "R01",
+      "topic": "Language weighting",
+      "evidence": "Pooled-conditioned language weights do not equal within-language equal-work weights; translated/singleton counterexample 2/3 vs 1/2",
+      "repair": "Separate language q and pooled rational conversion coefficient",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R02",
+      "topic": "Panel budget",
+      "evidence": "Quota could be duplicated or pooled across scoring panels",
+      "repair": "Ordinary panel only initially; campaign-wide ceilings and explicit panel allocation",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R03",
+      "topic": "Telescoping",
+      "evidence": "A->C interval sum may cross populations/weights or use another B run",
+      "repair": "Exact target tuple and intermediate-run matching",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R04",
+      "topic": "Reference error",
+      "evidence": "Exact sampling bounds do not cover annotator bias",
+      "repair": "Conditional claim, reviewer competence/calibration and separately reported reliability",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R05",
+      "topic": "UI producer",
+      "evidence": "POS-only controls cannot supply independent lemma/POS truth",
+      "repair": "Lemma entry and explicit approved/invalid/unknown/unsubmitted mapping",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R06",
+      "topic": "Review budget",
+      "evidence": "First pass can exhaust the cap before second review",
+      "repair": "Frozen reserve rule; sum reviewer person-time; prioritize primary review",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R07",
+      "topic": "Execution authority",
+      "evidence": "Unexecuted full-release prerequisites could block limited development or be wrongly waived for release",
+      "repair": "Development-only purpose vs strict confirmation; no knowingly infeasible holdout use",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R08",
+      "topic": "Event pathway",
+      "evidence": "New partial-event certification has no producer-consumer contract",
+      "repair": "Explicitly deferred; legacy full-gold route only; no unvalidated mixed-route bridge",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R09",
+      "topic": "Early value",
+      "evidence": "Full integration unnecessarily precedes all-20 provisional diagnostics",
+      "repair": "Early milestone after minimal A/B; preflight and UI integrity before humans",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R10",
+      "topic": "Reservations",
+      "evidence": "Working active v19 absent from inventory",
+      "repair": "Reconcile hashes/IDs/statuses before certificates; preserve every no-consumption boundary",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R11",
+      "topic": "Normalization",
+      "evidence": "Existing casefold agreement differs from scorer/Core lexical identity",
+      "repair": "Canonical shared policy and regression; do not reinterpret sealed historical data",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "future implementation"
+    },
+    {
+      "id": "R12",
+      "topic": "Parameter domain",
+      "evidence": "0..1 wording could clip valid negative paired differences",
+      "repair": "Single outcomes [0,1], contrasts [-1,1]; preserve raw points",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R13",
+      "topic": "Exporter/probe scope",
+      "evidence": "Sampled-text harness behavior can be mistaken for product document behavior",
+      "repair": "Fidelity fixtures, separate processing/probe scope and validated language-truth provenance",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    },
+    {
+      "id": "R14",
+      "topic": "Stale sampling prose",
+      "evidence": "Active Testing table still said uniform within document",
+      "repair": "Use final language-specific weighted design consistently",
+      "status": "plan-repair-verified",
+      "softwareRemediation": "not applicable to this documentation revision"
+    }
+  ]
+}

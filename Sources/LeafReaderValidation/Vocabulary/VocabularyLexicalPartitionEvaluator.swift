@@ -181,14 +181,6 @@ private struct CandidateSeed {
     var occurrenceCount: Int
 }
 
-private struct AssessmentTrace {
-    let questionPath: [String]
-    let thetaPosterior: [Double]
-    let expectedCurrentCoverage: Double
-    let expectedCoverageAfterSelection: Double
-    let selectedKeys: Set<String>
-}
-
 package func evaluateVocabularyLexicalPartitionFixture(_ fixtureData: Data) throws -> Data {
     let fixture = try JSONDecoder().decode(LexicalPartitionFixture.self, from: fixtureData)
     guard fixture.schemaVersion == 1,
@@ -570,35 +562,28 @@ private func assessmentConsequences(
     return scopes.map { scope, language, anchors in
         let gold = candidates(for: anchors, predicted: false)
         let predicted = candidates(for: anchors, predicted: true)
-        let goldTrace = assessmentTrace(candidates: gold, languageCode: language)
-        let predictedTrace = assessmentTrace(candidates: predicted, languageCode: language)
+        let diagnostics = evaluateVocabularyAssessmentConsequence(
+            goldCandidates: gold,
+            predictedCandidates: predicted,
+            languageCode: language
+        )
         return VocabularyLexicalPartitionAssessmentConsequence(
             scope: scope,
             languageCode: language,
-            goldCandidateCount: gold.count,
-            predictedCandidateCount: predicted.count,
-            predictedDirectEvidenceCandidateCount: predicted.filter {
-                $0.identityPolicy == .directEvidenceOnly
-            }.count,
-            goldOccurrenceDenominator: gold.reduce(0) { $0 + $1.occurrenceCount },
-            predictedOccurrenceDenominator: predicted.reduce(0) { $0 + $1.occurrenceCount },
-            firstQuestionChanged: goldTrace.questionPath.first != predictedTrace.questionPath.first,
-            goldQuestionPath: goldTrace.questionPath,
-            predictedQuestionPath: predictedTrace.questionPath,
-            questionPathMismatchCount: questionPathMismatchCount(
-                goldTrace.questionPath,
-                predictedTrace.questionPath
-            ),
-            thetaPosteriorJensenShannonDivergence: jensenShannon(
-                goldTrace.thetaPosterior,
-                predictedTrace.thetaPosterior
-            ),
-            expectedCurrentCoverageDelta:
-                predictedTrace.expectedCurrentCoverage - goldTrace.expectedCurrentCoverage,
-            expectedCoverageAfterSelectionDelta:
-                predictedTrace.expectedCoverageAfterSelection - goldTrace.expectedCoverageAfterSelection,
-            selectedDeckSymmetricDifferenceCount:
-                goldTrace.selectedKeys.symmetricDifference(predictedTrace.selectedKeys).count
+            goldCandidateCount: diagnostics.goldCandidateCount,
+            predictedCandidateCount: diagnostics.predictedCandidateCount,
+            predictedDirectEvidenceCandidateCount: diagnostics.predictedDirectEvidenceCandidateCount,
+            goldOccurrenceDenominator: diagnostics.goldOccurrenceDenominator,
+            predictedOccurrenceDenominator: diagnostics.predictedOccurrenceDenominator,
+            firstQuestionChanged: diagnostics.firstQuestionChanged,
+            goldQuestionPath: diagnostics.goldQuestionPath,
+            predictedQuestionPath: diagnostics.predictedQuestionPath,
+            questionPathMismatchCount: diagnostics.questionPathMismatchCount,
+            thetaPosteriorJensenShannonDivergence:
+                diagnostics.thetaPosteriorJensenShannonDivergence,
+            expectedCurrentCoverageDelta: diagnostics.expectedCurrentCoverageDelta,
+            expectedCoverageAfterSelectionDelta: diagnostics.expectedCoverageAfterSelectionDelta,
+            selectedDeckSymmetricDifferenceCount: diagnostics.selectedDeckSymmetricDifferenceCount
         )
     }
 }
@@ -688,53 +673,6 @@ private func candidates(
             difficulty: 0
         )
     }
-}
-
-private func assessmentTrace(
-    candidates: [DocumentVocabularyCandidate],
-    languageCode: String
-) -> AssessmentTrace {
-    var assessment = AdaptiveVocabularyAssessment(
-        inventory: DocumentVocabularyInventory(
-            languageCode: languageCode,
-            candidates: candidates
-        ),
-        mode: .targetCoverage(0.98),
-        algorithmVersion: VocabularyPreparationSession.lexicalReconciliationAlgorithmVersion
-    )
-    var path: [String] = []
-    while path.count < 5, !assessment.isFinished, let question = assessment.nextQuestion() {
-        path.append(question.canonicalKey)
-        assessment.record(.reportedUnknown, for: question.canonicalKey)
-    }
-    let result = assessment.result()
-    return AssessmentTrace(
-        questionPath: path,
-        thetaPosterior: assessment.thetaPosteriorSnapshot,
-        expectedCurrentCoverage: result.expectedCurrentCoverage,
-        expectedCoverageAfterSelection: result.expectedCoverageAfterSelection,
-        selectedKeys: Set(result.items.filter(\.isSelected).map(\.id))
-    )
-}
-
-private func jensenShannon(_ lhs: [Double], _ rhs: [Double]) -> Double {
-    guard lhs.count == rhs.count, !lhs.isEmpty else { return 0 }
-    var divergence = 0.0
-    for index in lhs.indices {
-        let p = max(0, lhs[index])
-        let q = max(0, rhs[index])
-        let midpoint = (p + q) / 2
-        guard midpoint > 0 else { continue }
-        if p > 0 { divergence += 0.5 * p * log(p / midpoint) }
-        if q > 0 { divergence += 0.5 * q * log(q / midpoint) }
-    }
-    return divergence
-}
-
-private func questionPathMismatchCount(_ lhs: [String], _ rhs: [String]) -> Int {
-    let shared = min(lhs.count, rhs.count)
-    return zip(lhs.prefix(shared), rhs.prefix(shared)).filter(!=).count
-        + abs(lhs.count - rhs.count)
 }
 
 private func lexicalPartOfSpeech(from canonicalKey: String) -> String {

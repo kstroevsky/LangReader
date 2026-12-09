@@ -313,6 +313,78 @@ final class VocabularyDocumentLemmaIndexXCTests: XCTestCase {
         XCTAssertEqual(index.lexicalOccurrenceAnalyses(), index.lexicalOccurrenceAnalyses())
     }
 
+    func testExactSurfaceAnchorsDistinguishContextualAndIsolatedLemmaEvidence() throws {
+        let cases: [(name: String, contextual: String?, isolated: String?, anchor: String)] = [
+            ("contextual inflection", "walk", nil, "anchor|en|lemma|walk"),
+            ("contextual priority over isolated result", "walk", "waltz", "anchor|en|lemma|walk"),
+            ("isolated inflection", nil, "walk", "anchor|en|lemma|walk"),
+            ("contextual identity with isolated inflection", "walking", "walk", "anchor|en|lemma|walk"),
+            ("contextual identity", "walking", nil, "anchor|en|surface|walking"),
+            ("isolated identity", nil, "walking", "anchor|en|surface|walking"),
+            ("both unavailable", nil, nil, "anchor|en|surface|walking"),
+            ("invalid contextual lemma", "walk away", nil, "anchor|en|surface|walking"),
+            ("invalid contextual with isolated inflection", "walk away", "walk", "anchor|en|lemma|walk"),
+        ]
+
+        for testCase in cases {
+            let contextual = testCase.contextual.map { ["walking": $0] } ?? [:]
+            let isolated = testCase.isolated.map { ["walking": $0] } ?? [:]
+            let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
+                texts: ["walking"],
+                language: .english,
+                maximumWorkerCount: 1,
+                analyzerFactory: VocabularyLinguisticAnalyzerFactory {
+                    VocabularyDocumentLemmaFixtureAnalyzer(
+                        lemmas: contextual,
+                        isolatedLemmas: isolated
+                    )
+                },
+                analysisProvider: { request in
+                    [VocabularyMorphologicalAnalysis(
+                        lemma: request.lemma,
+                        partOfSpeech: .verb,
+                        source: .validationFixture,
+                        confidence: .usable
+                    )]
+                }
+            ), testCase.name)
+            let occurrence = try XCTUnwrap(index.lexicalOccurrenceAnalyses().first, testCase.name)
+            XCTAssertEqual(index.lexicalOccurrenceAnalyses().count, 1, testCase.name)
+            XCTAssertEqual(occurrence.anchor.canonicalKey, testCase.anchor, testCase.name)
+            XCTAssertEqual(occurrence.analyses.first?.partOfSpeech, .verb, testCase.name)
+            XCTAssertEqual(occurrence.analyses.first?.confidence, .usable, testCase.name)
+            XCTAssertEqual(
+                occurrence.analyses.first?.lemma,
+                testCase.anchor.contains("|lemma|") ? "walk" : "walking",
+                testCase.name
+            )
+        }
+    }
+
+    func testGermanAdjectiveFallbackRequiresAttestedBaseAndExcludesSchaft() {
+        func resolution(_ surface: String, known: String) -> VocabularyLemmaResolution {
+            VocabularyLemmaResolver.resolution(
+                for: surface,
+                taggedLemma: nil,
+                language: .german,
+                isKnownGermanWord: { $0 == known }
+            )
+        }
+
+        XCTAssertEqual(
+            resolution("märchenhaften", known: "märchenhaft"),
+            .resolved(lemma: "märchenhaft", source: .deterministicGermanAdjectiveMorphology)
+        )
+        XCTAssertEqual(
+            resolution("märchenhaften", known: "other"),
+            .unresolved(surface: "märchenhaften")
+        )
+        XCTAssertEqual(
+            resolution("wissenschaften", known: "wissenschaft"),
+            .unresolved(surface: "wissenschaften")
+        )
+    }
+
     func testReconciledSummariesKeepOneOffConflictAsDirectEvidenceResidual() throws {
         let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
             texts: [
@@ -349,6 +421,119 @@ final class VocabularyDocumentLemmaIndexXCTests: XCTestCase {
         XCTAssertEqual(residual.occurrenceCount, 1)
         XCTAssertEqual(residual.partOfSpeech, .unknown)
         XCTAssertTrue(residual.canonicalKey.contains("|residual|direct|"))
+    }
+
+    func testResolvedSingleProjectionInheritsMissingAndInsufficientEvidenceButRetainsKnownConflict() throws {
+        let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
+            texts: [
+                "noun-first record remains",
+                "noun-second record survives",
+                "bare record here",
+                "weak record appears",
+                "conflict record persists",
+                "mixed record continues"
+            ],
+            language: .english,
+            maximumWorkerCount: 1,
+            resolutionProvider: { surface, _, _ in
+                surface == "record"
+                    ? .resolved(lemma: "record", source: .naturalLanguage)
+                    : .unresolved(surface: surface)
+            },
+            analysisProvider: { request in
+                guard request.surface == "record" else { return [] }
+                let noun = VocabularyMorphologicalAnalysis(
+                    lemma: "record", partOfSpeech: .noun,
+                    source: .validationFixture, confidence: .usable
+                )
+                let verb = VocabularyMorphologicalAnalysis(
+                    lemma: "record", partOfSpeech: .verb,
+                    source: .validationFixture, confidence: .usable
+                )
+                if request.context.contains("noun-") { return [noun] }
+                if request.context.contains("weak") {
+                    return [VocabularyMorphologicalAnalysis(
+                        lemma: "record", partOfSpeech: .noun,
+                        source: .validationFixture, confidence: .insufficient
+                    )]
+                }
+                if request.context.contains("conflict") { return [verb] }
+                if request.context.contains("mixed") { return [noun, verb] }
+                return []
+            }
+        ))
+
+        let records = index.lexicalSummaries().filter { $0.lemmaKey == "record" }
+        let noun = try XCTUnwrap(records.first { $0.assessmentPolicy == .fullInference })
+        let residual = try XCTUnwrap(records.first { $0.assessmentPolicy == .directEvidenceOnly })
+        let anchor = VocabularyLexicalAnchorID(language: "en", basis: .resolvedLemma("record"))
+        XCTAssertEqual(records.count, 2)
+        XCTAssertEqual(noun.canonicalKey, "en|record|noun|")
+        XCTAssertEqual(noun.resolutionState, .resolvedSingle)
+        XCTAssertEqual(noun.occurrenceCount, 5)
+        XCTAssertEqual(residual.resolutionState, .resolvedSingle)
+        XCTAssertEqual(residual.occurrenceCount, 1)
+        XCTAssertEqual(residual.canonicalKey, anchor.canonicalKey + "|residual|direct|4")
+        XCTAssertEqual(residual.representativeRange.unitIndex, 4)
+        XCTAssertEqual(noun.reconciliationDiagnostics?.residualOccurrenceCount, 1)
+    }
+
+    func testResolvedSplitProjectionKeepsUnsupportedAndAmbiguousPOSAsSeparateResiduals() throws {
+        let index = try XCTUnwrap(VocabularyDocumentLemmaIndex(
+            texts: [
+                "noun-one record remains",
+                "noun-two record survives",
+                "verb-one record this",
+                "verb-two record that",
+                "bare record here",
+                "adjective-only record now",
+                "mixed record again"
+            ],
+            language: .english,
+            maximumWorkerCount: 1,
+            resolutionProvider: { surface, _, _ in
+                surface == "record"
+                    ? .resolved(lemma: "record", source: .naturalLanguage)
+                    : .unresolved(surface: surface)
+            },
+            analysisProvider: { request in
+                guard request.surface == "record" else { return [] }
+                let part: VocabularyPartOfSpeech
+                if request.context.contains("mixed") {
+                    return [.init(lemma: "record", partOfSpeech: .noun,
+                                  source: .validationFixture, confidence: .usable),
+                            .init(lemma: "record", partOfSpeech: .verb,
+                                  source: .validationFixture, confidence: .usable)]
+                }
+                if request.context.contains("noun-") { part = .noun }
+                else if request.context.contains("verb-") { part = .verb }
+                else if request.context.contains("adjective-") { part = .adjective }
+                else { return [] }
+                return [VocabularyMorphologicalAnalysis(
+                    lemma: "record", partOfSpeech: part,
+                    source: .validationFixture, confidence: .usable
+                )]
+            }
+        ))
+
+        let records = index.lexicalSummaries().filter { $0.lemmaKey == "record" }
+        let children = records.filter { $0.assessmentPolicy == .fullInference }
+        let residuals = records.filter { $0.assessmentPolicy == .directEvidenceOnly }
+        let anchor = VocabularyLexicalAnchorID(language: "en", basis: .resolvedLemma("record"))
+        XCTAssertEqual(children.count, 2)
+        XCTAssertEqual(Set(children.map(\.canonicalKey)), ["en|record|noun|", "en|record|verb|"])
+        XCTAssertTrue(children.allSatisfy {
+            $0.resolutionState == .resolvedSplit && $0.occurrenceCount == 2
+        })
+        XCTAssertEqual(residuals.count, 3)
+        XCTAssertEqual(Set(residuals.map(\.canonicalKey)), Set((4...6).map {
+            anchor.canonicalKey + "|residual|direct|\($0)"
+        }))
+        XCTAssertEqual(Set(residuals.map(\.representativeRange.unitIndex)), [4, 5, 6])
+        XCTAssertTrue(residuals.allSatisfy {
+            $0.resolutionState == .resolvedSplit && $0.occurrenceCount == 1
+        })
+        XCTAssertTrue(records.allSatisfy { $0.reconciliationDiagnostics?.residualOccurrenceCount == 3 })
     }
 
     func testAmbiguousAnchorCreatesOccurrenceScopedDirectEvidenceUnits() throws {
@@ -554,6 +739,12 @@ final class VocabularyDocumentLemmaIndexXCTests: XCTestCase {
 
 private struct VocabularyDocumentLemmaFixtureAnalyzer: VocabularyLinguisticAnalyzing {
     let lemmas: [String: String]
+    let isolatedLemmas: [String: String]
+
+    init(lemmas: [String: String], isolatedLemmas: [String: String]? = nil) {
+        self.lemmas = lemmas
+        self.isolatedLemmas = isolatedLemmas ?? lemmas
+    }
 
     func tokenEvidence(
         in text: String,
@@ -579,6 +770,6 @@ private struct VocabularyDocumentLemmaFixtureAnalyzer: VocabularyLinguisticAnaly
         for surfaceForm: String,
         language: VocabularyLanguageID
     ) -> String? {
-        lemmas[VocabularyTextPolicy.normalizedVocabularyText(surfaceForm).lowercased()]
+        isolatedLemmas[VocabularyTextPolicy.normalizedVocabularyText(surfaceForm).lowercased()]
     }
 }

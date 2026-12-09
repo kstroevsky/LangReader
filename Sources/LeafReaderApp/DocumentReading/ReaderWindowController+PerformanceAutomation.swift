@@ -2,6 +2,137 @@ import Foundation
 import LeafReaderCore
 import PDFKit
 
+enum VocabularyPreparationCaptureRecordState: String, Codable, Sendable {
+    case started
+    case terminal
+}
+
+struct VocabularyPreparationCaptureRecord: Codable, Equatable, Sendable {
+    let schemaVersion: Int
+    let captureRunID: String
+    let fixtureSlot: Int
+    let attemptIndex: Int
+    let attemptID: String
+    let requestID: String
+    let state: VocabularyPreparationCaptureRecordState
+    let outcome: VocabularyPreparationPerformanceCaptureOutcome?
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case captureRunID = "capture_run_id"
+        case fixtureSlot = "fixture_slot"
+        case attemptIndex = "attempt_index"
+        case attemptID = "attempt_id"
+        case requestID = "request_id"
+        case state, outcome
+    }
+}
+
+struct VocabularyPreparationCaptureAttempt: Equatable, Sendable {
+    let captureRunID: String
+    let fixtureSlot: Int
+    let attemptIndex: Int
+    let attemptID: UUID
+    let requestID: UUID
+    let documentID: String
+    let deadlineUptime: TimeInterval
+
+    func record(
+        state: VocabularyPreparationCaptureRecordState,
+        outcome: VocabularyPreparationPerformanceCaptureOutcome? = nil
+    ) -> VocabularyPreparationCaptureRecord {
+        VocabularyPreparationCaptureRecord(
+            schemaVersion: 1,
+            captureRunID: captureRunID,
+            fixtureSlot: fixtureSlot,
+            attemptIndex: attemptIndex,
+            attemptID: attemptID.uuidString.lowercased(),
+            requestID: requestID.uuidString.lowercased(),
+            state: state,
+            outcome: outcome
+        )
+    }
+
+    func terminalOutcome(
+        for completion: VocabularyPreparationPerformanceCaptureCompletion,
+        at uptime: TimeInterval
+    ) -> VocabularyPreparationPerformanceCaptureOutcome {
+        guard uptime < deadlineUptime else { return .incomplete }
+        guard completion.requestID == requestID else { return .cancelledOrStale }
+        return completion.outcome
+    }
+
+    static func fixtureSlot(for url: URL) -> Int? {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let prefix = "fixture-"
+        guard stem.hasPrefix(prefix),
+              let slot = Int(stem.dropFirst(prefix.count)),
+              slot >= 0 else { return nil }
+        return slot
+    }
+}
+
+actor VocabularyPreparationCaptureLogWriter {
+    static let shared = VocabularyPreparationCaptureLogWriter()
+
+    private let outputURL: URL?
+    private var startedAttemptIDs: Set<UUID> = []
+    private var terminalOutcomes: [UUID: VocabularyPreparationPerformanceCaptureOutcome] = [:]
+
+    init(outputURL: URL? = nil) {
+        self.outputURL = outputURL
+    }
+
+    func appendStarted(_ attempt: VocabularyPreparationCaptureAttempt) -> Bool {
+        if startedAttemptIDs.contains(attempt.attemptID) {
+            return true
+        }
+        guard append(attempt.record(state: .started)) else { return false }
+        startedAttemptIDs.insert(attempt.attemptID)
+        return true
+    }
+
+    func appendTerminal(
+        _ attempt: VocabularyPreparationCaptureAttempt,
+        outcome: VocabularyPreparationPerformanceCaptureOutcome
+    ) -> Bool {
+        guard startedAttemptIDs.contains(attempt.attemptID) else { return false }
+        if let existing = terminalOutcomes[attempt.attemptID] {
+            return existing == outcome
+        }
+        guard append(attempt.record(state: .terminal, outcome: outcome)) else { return false }
+        terminalOutcomes[attempt.attemptID] = outcome
+        return true
+    }
+
+    private func append(_ record: VocabularyPreparationCaptureRecord) -> Bool {
+        let url: URL
+        if let outputURL {
+            url = outputURL
+        } else {
+            guard let path = ProcessInfo.processInfo.environment["LEAFVOCAB_PREPARATION_COMPLETION_OUT"],
+                  !path.isEmpty else { return false }
+            url = URL(fileURLWithPath: path)
+        }
+        do {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            var data = try encoder.encode(record)
+            data.append(0x0A)
+            if !FileManager.default.fileExists(atPath: url.path) {
+                guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return false }
+            }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: data)
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
 /// Deterministic, opt-in interaction driving for performance captures. It is
 /// unreachable in normal launches and operates only on disposable fixture
 /// copies supplied by the capture script.
@@ -26,18 +157,108 @@ extension ReaderWindowController {
 
     private func scheduleVocabularyPreparationPerformanceAutomationIfNeeded() {
         guard ProcessInfo.processInfo.environment["LEAFVOCAB_PREPARATION_AUTOMATION"] == "1",
-              let documentID = currentFileMD5,
-              performanceVocabularyPreparationDocumentIDs.insert(documentID).inserted else { return }
+              let documentID = currentFileMD5 else { return }
+        if currentDocumentKind == .epub,
+           currentWebPlainText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return
+        }
+        guard performanceVocabularyPreparationDocumentIDs.insert(documentID).inserted else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.currentFileMD5 == documentID else { return }
-            self.vocabularyPreparationCoordinator.resetForCurrentDocument()
-            self.vocabularyPreparationCoordinator.startAnalysis()
-            self.driveVocabularyPreparationAutomation(documentID: documentID, answerIndex: 0)
+            let coordinator = self.vocabularyPreparationCoordinator!
+            coordinator.resetForCurrentDocument()
+            coordinator.startAnalysis()
+            guard let attempt = self.vocabularyPreparationCaptureAttempt(
+                documentID: documentID,
+                requestID: coordinator.performanceCaptureRequestID
+            ) else { return }
+            Task { @MainActor [weak self] in
+                guard let self, self.currentFileMD5 == documentID,
+                      await VocabularyPreparationCaptureLogWriter.shared.appendStarted(attempt) else { return }
+                self.scheduleVocabularyPreparationCaptureTimeout(attempt)
+                self.driveVocabularyPreparationAutomation(
+                    documentID: documentID,
+                    answerIndex: 0,
+                    captureAttempt: attempt
+                )
+            }
         }
     }
 
-    private func driveVocabularyPreparationAutomation(documentID: String, answerIndex: Int) {
-        guard currentFileMD5 == documentID else { return }
+    private func vocabularyPreparationCaptureAttempt(
+        documentID: String,
+        requestID: UUID
+    ) -> VocabularyPreparationCaptureAttempt? {
+        let environment = ProcessInfo.processInfo.environment
+        guard let captureRunID = environment["LEAFVOCAB_PERF_RUN_ID"],
+              !captureRunID.isEmpty,
+              let currentFileURL,
+              let fixtureSlot = VocabularyPreparationCaptureAttempt.fixtureSlot(for: currentFileURL) else {
+            return nil
+        }
+        let waitSeconds = environment["LEAFREADER_VOCABULARY_PREPARATION_WAIT"]
+            .flatMap(TimeInterval.init) ?? 90
+        return VocabularyPreparationCaptureAttempt(
+            captureRunID: captureRunID,
+            fixtureSlot: fixtureSlot,
+            attemptIndex: 0,
+            attemptID: UUID(),
+            requestID: requestID,
+            documentID: documentID,
+            deadlineUptime: ProcessInfo.processInfo.systemUptime + max(0, waitSeconds)
+        )
+    }
+
+    private func scheduleVocabularyPreparationCaptureTimeout(
+        _ attempt: VocabularyPreparationCaptureAttempt
+    ) {
+        let remainingSeconds = max(
+            0,
+            attempt.deadlineUptime - ProcessInfo.processInfo.systemUptime
+        )
+        let nanoseconds = UInt64(min(remainingSeconds, 86_400) * 1_000_000_000)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            let recordedTimeout = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                attempt,
+                outcome: .incomplete
+            )
+            guard recordedTimeout,
+                  let self,
+                  self.currentFileMD5 == attempt.documentID,
+                  self.vocabularyPreparationCoordinator.performanceCaptureRequestID == attempt.requestID else {
+                return
+            }
+            self.vocabularyPreparationCoordinator.cancel()
+        }
+    }
+
+    private func driveVocabularyPreparationAutomation(
+        documentID: String,
+        answerIndex: Int,
+        captureAttempt: VocabularyPreparationCaptureAttempt
+    ) {
+        guard currentFileMD5 == documentID,
+              documentID == captureAttempt.documentID,
+              vocabularyPreparationCoordinator.performanceCaptureRequestID == captureAttempt.requestID else {
+            Task {
+                _ = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                    captureAttempt,
+                    outcome: .cancelledOrStale
+                )
+            }
+            return
+        }
+        guard ProcessInfo.processInfo.systemUptime < captureAttempt.deadlineUptime else {
+            Task {
+                _ = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                    captureAttempt,
+                    outcome: .incomplete
+                )
+            }
+            return
+        }
+
         let coordinator = vocabularyPreparationCoordinator!
         var nextAnswerIndex = answerIndex
         switch coordinator.phase {
@@ -74,11 +295,43 @@ extension ReaderWindowController {
                let first = coordinator.results?.items.first(where: { !coordinator.alreadySavedKeys.contains($0.id) }) {
                 coordinator.updateSelection(first.id, selected: true)
             }
-            coordinator.createAndReview()
+            Task { @MainActor [weak self] in
+                guard let self, self.currentFileMD5 == documentID,
+                      coordinator.performanceCaptureRequestID == captureAttempt.requestID else {
+                    _ = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                        captureAttempt,
+                        outcome: .cancelledOrStale
+                    )
+                    return
+                }
+                let completion = await coordinator.createAndReviewForPerformanceCapture(
+                    expectedRequestID: captureAttempt.requestID
+                )
+                let outcome = captureAttempt.terminalOutcome(
+                    for: completion,
+                    at: ProcessInfo.processInfo.systemUptime
+                )
+                _ = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                    captureAttempt,
+                    outcome: outcome
+                )
+            }
             return
         case .error:
+            Task {
+                _ = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                    captureAttempt,
+                    outcome: .failure
+                )
+            }
             return
         case .predictionAudit, .predictionAuditResults:
+            Task {
+                _ = await VocabularyPreparationCaptureLogWriter.shared.appendTerminal(
+                    captureAttempt,
+                    outcome: .incomplete
+                )
+            }
             return
         case .welcome, .analyzing, .importing:
             break
@@ -86,7 +339,8 @@ extension ReaderWindowController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
             self?.driveVocabularyPreparationAutomation(
                 documentID: documentID,
-                answerIndex: nextAnswerIndex
+                answerIndex: nextAnswerIndex,
+                captureAttempt: captureAttempt
             )
         }
     }

@@ -174,7 +174,7 @@ Leaf Reader Wiki contains user and engineering documentation in English.
 ~~~sh
 ./scripts/check.sh
 ./scripts/release_pkg.sh <version>
-./scripts/publish_release.sh <version>
+./scripts/publish_release.sh <version> --receipt release/<version>/accepted-release-receipt.json
 ./scripts/update_wiki.sh --push
 ~~~
 
